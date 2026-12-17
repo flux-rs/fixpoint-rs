@@ -1,0 +1,13 @@
+---
+source: crates/fixpoint-smt/tests/print.rs
+expression: script
+---
+(declare-sort Obj$0 0)
+(declare-datatypes ((List$1 1)) ((par ($T0) ((nil$2) (cons$3 (head$4 $T0) (tail$5 (List$1 $T0)))))))
+(declare-datatypes ((Tree$6 0) (Forest$7 0)) (((node$8 (kids$9 Forest$7) (items$10 (List$1 Int)))) ((leaf$11) (grow$12 (first$13 Tree$6) (rest$14 Forest$7)))))
+(declare-fun f_T$15 (Int Obj$0) Int)
+(define-fun g$16 ((x!20 Int) (x!21 Obj$0)) Int (f_T$15 x!20 x!21))
+(declare-fun b$22 () (_ BitVec 32))
+(declare-fun lits$23 (Int Int Real (_ BitVec 8) String) Bool)
+(assert (forall ((x!18 Int) (y!19 Obj$0)) (! (>= (g$16 x!18 y!19) x!18) :pattern ((g$16 x!18 y!19)))))
+(assert (and (lits$23 (- 7) (- 123456789012345678901234567890) 2.5 (_ bv5 8) "say ""hi"" \u{5c} \u{3bb}") ((_ extract 7 0) b$22) ((_ is cons$3) (cons$3 ((as const (Array Int Int)) 0) (as nil$2 (List$1 Int))))))

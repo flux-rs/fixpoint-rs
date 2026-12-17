@@ -1,0 +1,415 @@
+//! [`TermArena`]: the [`EncodeCx`] of the process backends.
+
+use indexmap::IndexSet;
+use rustc_hash::{FxBuildHasher, FxHashMap};
+
+use crate::cx::{
+    DataCtor, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, LitKind, Op, Quantifier, SortDesc,
+};
+use crate::{Error, Result, check_arity, sanitize_hint};
+
+/// A term of a [`TermArena`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct TermId(u32);
+
+/// A sort of a [`TermArena`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct SmtSort(u32);
+
+/// A function of a [`TermArena`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct FunId(u32);
+
+/// A declared sort symbol of a [`TermArena`]: an uninterpreted sort or a datatype.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct SortCtorId(u32);
+
+/// A definition of a [`TermArena`]: the function it is printed as.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct DefId(FunId);
+
+impl TermId {
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+fn to_u32(i: usize) -> u32 {
+    u32::try_from(i).expect("more than u32::MAX items")
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum TermKind {
+    Lit(LitKind),
+    /// A bound variable, with its unique symbol `hint!N`.
+    Var(Box<str>, SmtSort),
+    Op(&'static str, Box<[TermId]>),
+    App(Head, Box<[TermId]>),
+    Quant(Quantifier, Box<[TermId]>, TermId, Box<[Box<[TermId]>]>),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Head {
+    Fun(FunId),
+    Tester(FunId),
+    /// A theory function, as `(as .. sort)` if a sort is given.
+    Builtin(&'static str, Box<[u32]>, Option<SmtSort>),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum SortKind {
+    Builtin(&'static str, Box<[u32]>, Box<[SmtSort]>),
+    /// An uninterpreted sort or a datatype, by index in `TermArena::sort_ctors`.
+    Ctor(u32, Box<[SmtSort]>),
+    Param(u32),
+}
+
+#[derive(Debug)]
+pub(crate) struct SortCtor {
+    pub symbol: Box<str>,
+    pub arity: u32,
+    pub ctors: Box<[FunId]>,
+}
+
+#[derive(Debug)]
+pub(crate) enum FunKind {
+    Declared(Box<[SmtSort]>, SmtSort),
+    /// A definition not applied yet.
+    Unapplied(Box<[SmtSort]>, SmtSort),
+    /// A definition whose body is being built.
+    Building,
+    Defined(Box<[TermId]>, SmtSort, TermId),
+    Ctor(Box<[FunId]>),
+    /// A constructor at an instance of its datatype, printed `(as ctor sort)`; its symbol is the constructor's.
+    Instance(SmtSort),
+    Selector(SmtSort),
+}
+
+/// A declaration, printed as one command.
+#[derive(Debug)]
+pub(crate) enum Decl {
+    Sort(u32),
+    Datatypes(Box<[u32]>),
+    Fun(FunId),
+}
+
+/// Calls `f` on each child of a term, with whether it is in a pattern. Binder variables are not children.
+pub(crate) fn for_each_child(kind: &TermKind, mut f: impl FnMut(TermId, bool)) {
+    match kind {
+        TermKind::Lit(_) | TermKind::Var(..) => {}
+        TermKind::Op(_, args) | TermKind::App(_, args) => args.iter().for_each(|&a| f(a, false)),
+        TermKind::Quant(_, _, body, patterns) => {
+            f(*body, false);
+            patterns.iter().flatten().for_each(|&p| f(p, true));
+        }
+    }
+}
+
+/// The datatypes being defined, for the sorts of the fields of the `dt`-th one. The first one will be
+/// `sort_ctors[base]`.
+struct Defining<'a, 'b> {
+    defs: &'a [DatatypeDef<'b, TermArena>],
+    dt: usize,
+    base: u32,
+}
+
+const NOT_DEFINING: &str = "only field sorts mention `Rec` or parameters";
+
+/// Hash-consed terms and sorts, and an append-only list of declarations, for one problem.
+#[derive(Debug, Default)]
+pub struct TermArena {
+    terms: IndexSet<TermKind, FxBuildHasher>,
+    sorts: IndexSet<SortKind, FxBuildHasher>,
+    pub(crate) sort_ctors: Vec<SortCtor>,
+    pub(crate) funs: Vec<(Box<str>, FunKind)>,
+    pub(crate) decls: Vec<Decl>,
+    /// The instances of constructors, from [`EncodeCx::instantiate`].
+    instances: FxHashMap<(FunId, SmtSort), FunId>,
+    next_symbol: u32,
+}
+
+impl TermArena {
+    /// An empty arena.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn kind(&self, t: TermId) -> &TermKind {
+        &self.terms[t.index()]
+    }
+
+    pub(crate) fn sort_kind(&self, s: SmtSort) -> &SortKind {
+        &self.sorts[s.0 as usize]
+    }
+
+    pub(crate) fn fun(&self, f: FunId) -> &(Box<str>, FunKind) {
+        &self.funs[f.0 as usize]
+    }
+
+    fn intern(&mut self, kind: TermKind) -> TermId {
+        TermId(to_u32(self.terms.insert_full(kind).0))
+    }
+
+    fn intern_sort(&mut self, kind: SortKind) -> SmtSort {
+        SmtSort(to_u32(self.sorts.insert_full(kind).0))
+    }
+
+    fn symbol(&mut self, hint: &str, default: &str, sep: char) -> Box<str> {
+        self.next_symbol += 1;
+        format!(
+            "{}{sep}{}",
+            sanitize_hint(hint, default),
+            self.next_symbol - 1
+        )
+        .into()
+    }
+
+    fn push_fun(&mut self, hint: &str, default: &str, kind: FunKind) -> FunId {
+        let symbol = self.symbol(hint, default, '$');
+        self.funs.push((symbol, kind));
+        FunId(to_u32(self.funs.len() - 1))
+    }
+
+    fn push_sort_ctor(&mut self, sort_ctor: SortCtor) -> u32 {
+        self.sort_ctors.push(sort_ctor);
+        to_u32(self.sort_ctors.len() - 1)
+    }
+
+    /// Pushes a constructor, then its selectors, whose ids follow its own.
+    fn push_ctor(&mut self, c: &DataCtorDef<'_, Self>, sorts: Box<[SmtSort]>) -> DataCtor<FunId> {
+        let next = self.funs.len() + 1;
+        let selectors: Vec<FunId> = (next..next + sorts.len())
+            .map(|i| FunId(to_u32(i)))
+            .collect();
+        let ctor = self.push_fun(c.hint, "C", FunKind::Ctor(selectors.clone().into()));
+        for (&(hint, _), s) in c.fields.iter().zip(sorts) {
+            self.push_fun(hint, "sel", FunKind::Selector(s));
+        }
+        DataCtor { ctor, selectors }
+    }
+
+    /// The sorts of the fields of each constructor of each datatype of `defs`.
+    fn field_sorts(&mut self, defs: &[DatatypeDef<'_, Self>]) -> Result<Vec<Vec<Box<[SmtSort]>>>> {
+        let base = to_u32(self.sort_ctors.len());
+        let mut sorts = Vec::new();
+        for (dt, def) in defs.iter().enumerate() {
+            let defining = Defining { defs, dt, base };
+            let ctors = def.ctors.iter().map(|c| {
+                let fields = c.fields.iter().map(|(_, fs)| fs);
+                self.translate_all(fields, Some(&defining))
+            });
+            sorts.push(ctors.collect::<Result<_>>()?);
+        }
+        Ok(sorts)
+    }
+
+    /// The sort `fs` describes; `defining` resolves `Rec` and `Param` in the sort of a field.
+    fn translate(
+        &mut self,
+        fs: &FieldSort<Self>,
+        defining: Option<&Defining<'_, '_>>,
+    ) -> Result<SmtSort> {
+        let theory = |name, indices: &[u32], args| SortKind::Builtin(name, indices.into(), args);
+        let kind = match fs {
+            FieldSort::Bool => theory("Bool", &[], [].into()),
+            FieldSort::Int => theory("Int", &[], [].into()),
+            FieldSort::Real => theory("Real", &[], [].into()),
+            FieldSort::String => theory("String", &[], [].into()),
+            FieldSort::BitVec(n) => theory("BitVec", &[n.get()], [].into()),
+            FieldSort::Array(kv) => theory("Array", &[], self.translate_all(&**kv, defining)?),
+            FieldSort::App(c, args) => {
+                let ctor = &self.sort_ctors[c.0 as usize];
+                check_arity(&ctor.symbol, ctor.arity, args.len())?;
+                SortKind::Ctor(c.0, self.translate_all(args, defining)?)
+            }
+            FieldSort::Rec(i, args) => {
+                let dts = defining.expect(NOT_DEFINING);
+                let Some(def) = dts.defs.get(*i) else {
+                    return Err(Error::NoSuchRec(dts.defs[dts.dt].hint.to_string(), *i));
+                };
+                check_arity(def.hint, def.arity, args.len())?;
+                SortKind::Ctor(dts.base + to_u32(*i), self.translate_all(args, defining)?)
+            }
+            FieldSort::Param(i) => {
+                let dts = defining.expect(NOT_DEFINING);
+                if *i >= dts.defs[dts.dt].arity {
+                    return Err(Error::NoSuchParam(dts.defs[dts.dt].hint.to_string(), *i));
+                }
+                SortKind::Param(*i)
+            }
+        };
+        Ok(self.intern_sort(kind))
+    }
+
+    fn translate_all<'f>(
+        &mut self,
+        fss: impl IntoIterator<Item = &'f FieldSort<Self>>,
+        defining: Option<&Defining<'_, '_>>,
+    ) -> Result<Box<[SmtSort]>> {
+        fss.into_iter()
+            .map(|fs| self.translate(fs, defining))
+            .collect()
+    }
+
+    /// A fresh bound variable.
+    fn var(&mut self, hint: &str, sort: SmtSort) -> TermId {
+        let symbol = self.symbol(hint, "x", '!');
+        self.intern(TermKind::Var(symbol, sort))
+    }
+}
+
+impl EncodeCx for TermArena {
+    type Term = TermId;
+    type Sort = SmtSort;
+    type SortCtor = SortCtorId;
+    type Fun = FunId;
+    type Def = DefId;
+
+    fn sort(&mut self, d: &SortDesc<Self>) -> Result<SmtSort> {
+        self.translate(&d.clone().into(), None)
+    }
+
+    fn declare_sort(&mut self, hint: &str) -> Result<SortCtorId> {
+        let symbol = self.symbol(hint, "S", '$');
+        let c = self.push_sort_ctor(SortCtor {
+            symbol,
+            arity: 0,
+            ctors: [].into(),
+        });
+        self.decls.push(Decl::Sort(c));
+        Ok(SortCtorId(c))
+    }
+
+    fn define_datatypes(
+        &mut self,
+        defs: &[DatatypeDef<'_, Self>],
+    ) -> Result<Vec<(SortCtorId, Vec<DataCtor<FunId>>)>> {
+        // The arena may outlive a failed query and print all its declarations, so a failed definition must add
+        // nothing: translate all field sorts before anything is pushed.
+        let field_sorts = self.field_sorts(defs)?;
+        // Datatype symbols come first, then each constructor's and its selectors'.
+        let symbols: Vec<Box<str>> = defs
+            .iter()
+            .map(|def| self.symbol(def.hint, "S", '$'))
+            .collect();
+        let mut dts = Vec::new();
+        let mut result = Vec::new();
+        for ((def, symbol), sorts) in defs.iter().zip(symbols).zip(field_sorts) {
+            let ctors: Vec<DataCtor<FunId>> = def
+                .ctors
+                .iter()
+                .zip(sorts)
+                .map(|(c, sorts)| self.push_ctor(c, sorts))
+                .collect();
+            let dt = self.push_sort_ctor(SortCtor {
+                symbol,
+                arity: def.arity,
+                ctors: ctors.iter().map(|c| c.ctor).collect(),
+            });
+            dts.push(dt);
+            result.push((SortCtorId(dt), ctors));
+        }
+        self.decls.push(Decl::Datatypes(dts.into()));
+        Ok(result)
+    }
+
+    fn declare_fun(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> Result<FunId> {
+        let f = self.push_fun(hint, "f", FunKind::Declared(params.into(), ret));
+        self.decls.push(Decl::Fun(f));
+        Ok(f)
+    }
+
+    fn declare_def(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> Result<DefId> {
+        Ok(DefId(self.push_fun(
+            hint,
+            "f",
+            FunKind::Unapplied(params.into(), ret),
+        )))
+    }
+
+    /// The first application defines the function, which is declared then; every application is a call.
+    fn apply_def(
+        &mut self,
+        def: DefId,
+        args: &[TermId],
+        body: impl FnOnce(&mut Self, &[TermId]) -> Result<TermId>,
+    ) -> Result<TermId> {
+        let f = def.0;
+        let slot = &mut self.funs[f.0 as usize];
+        match std::mem::replace(&mut slot.1, FunKind::Building) {
+            FunKind::Unapplied(params, ret) => {
+                let vars: Vec<TermId> = params.iter().map(|&s| self.var("x", s)).collect();
+                let t = body(self, &vars);
+                self.funs[f.0 as usize].1 = match t {
+                    Ok(t) => FunKind::Defined(vars.into(), ret, t),
+                    Err(_) => FunKind::Unapplied(params, ret),
+                };
+                t?;
+                self.decls.push(Decl::Fun(f));
+            }
+            FunKind::Building => return Err(Error::Recursive(slot.0.to_string())),
+            kind => slot.1 = kind,
+        }
+        self.app(f, args)
+    }
+
+    fn lit(&mut self, lit: Lit) -> Result<TermId> {
+        Ok(self.intern(TermKind::Lit(lit.0)))
+    }
+
+    fn op(&mut self, op: Op<'_, SmtSort, TermId>) -> Result<TermId> {
+        let builtin = |indices: &[u32], as_sort| Head::Builtin(op.name(), indices.into(), as_sort);
+        let kind = match op {
+            Op::And([]) | Op::Distinct([] | [_]) => TermKind::Lit(LitKind::Bool(true)),
+            Op::Or([]) => TermKind::Lit(LitKind::Bool(false)),
+            Op::Extract(hi, lo, t) => TermKind::App(builtin(&[hi, lo], None), [t].into()),
+            Op::ConstArray(s, v) => TermKind::App(builtin(&[], Some(s)), [v].into()),
+            _ => TermKind::Op(op.name(), op.args().into()),
+        };
+        Ok(self.intern(kind))
+    }
+
+    fn app(&mut self, f: FunId, args: &[TermId]) -> Result<TermId> {
+        Ok(self.intern(TermKind::App(Head::Fun(f), args.into())))
+    }
+
+    fn instantiate(&mut self, ctor: FunId, sort: SmtSort) -> Result<FunId> {
+        if let Some(&f) = self.instances.get(&(ctor, sort)) {
+            return Ok(f);
+        }
+        let (symbol, kind) = self.fun(ctor);
+        let instance = match (kind, self.sort_kind(sort)) {
+            (FunKind::Ctor(_), SortKind::Ctor(c, args)) => {
+                let sort_ctor = &self.sort_ctors[*c as usize];
+                sort_ctor.ctors.contains(&ctor) && args.len() == sort_ctor.arity as usize
+            }
+            _ => false,
+        };
+        if !instance {
+            return Err(Error::NotAnInstance(symbol.to_string()));
+        }
+        self.funs.push((symbol.clone(), FunKind::Instance(sort)));
+        let f = FunId(to_u32(self.funs.len() - 1));
+        self.instances.insert((ctor, sort), f);
+        Ok(f)
+    }
+
+    fn tester(&mut self, ctor: FunId, t: TermId) -> Result<TermId> {
+        Ok(self.intern(TermKind::App(Head::Tester(ctor), [t].into())))
+    }
+
+    fn quant(
+        &mut self,
+        q: Quantifier,
+        vars: &[(&str, SmtSort)],
+        body: impl FnOnce(&mut Self, &[TermId]) -> Result<(TermId, Vec<Vec<TermId>>)>,
+    ) -> Result<TermId> {
+        let vars: Vec<TermId> = vars.iter().map(|&(h, s)| self.var(h, s)).collect();
+        let (body, patterns) = body(self, &vars)?;
+        if vars.is_empty() {
+            return Ok(body);
+        }
+        let patterns = patterns.into_iter().map(Into::into).collect();
+        Ok(self.intern(TermKind::Quant(q, vars.into(), body, patterns)))
+    }
+}

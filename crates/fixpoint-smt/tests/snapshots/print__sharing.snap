@@ -1,0 +1,7 @@
+---
+source: crates/fixpoint-smt/tests/print.rs
+expression: out
+---
+(assert (> (+ (! (+ (! (+ c$0 c$0) :named $2) $2) :named $3) $3) c$0))
+(assert (forall ((x!2 Int)) (< (+ (+ (+ x!2 x!2) (+ x!2 x!2)) (+ d$1 d$1)) (+ (+ $3 $3) (+ d$1 d$1)))))
+(assert (> (+ (! (+ d$1 d$1) :named $6) $6) (+ $3 $3)))

@@ -1,0 +1,493 @@
+//! The [`EncodeCx`] trait and the values it takes.
+
+use std::fmt::{self, Debug};
+use std::hash::{Hash, Hasher};
+use std::num::NonZeroU32;
+
+use crate::{Error, Result};
+
+/// Builds terms, sorts and declarations in a solver backend's representation. Handles are opaque and
+/// hash-consed: building the same term twice gives the same handle. Every method may fail: an ill-sorted term, for
+/// example, is an error where it is built, in a backend that checks sorts.
+pub trait EncodeCx {
+    /// A term.
+    type Term: Copy + Eq + Hash + Debug;
+    /// A sort, made only by [`sort`](Self::sort).
+    type Sort: Copy + Eq + Hash + Debug;
+    /// A declared sort symbol: an uninterpreted sort (of arity 0) or a datatype.
+    type SortCtor: Copy + Eq + Hash + Debug;
+    /// A declared or defined function or constant, datatype constructor or selector.
+    type Fun: Copy + Eq + Hash + Debug;
+    /// A definition.
+    type Def: Copy + Eq + Hash + Debug;
+
+    /// The sort `d` describes; the only way to get a [`Sort`](Self::Sort). A declared sort applied to the wrong
+    /// number of sorts is an error.
+    fn sort(&mut self, d: &SortDesc<Self>) -> Result<Self::Sort>;
+    /// Declares an uninterpreted sort, of arity 0.
+    fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor>;
+    /// Defines datatypes, possibly mutually recursive; returns each one with its constructors. A field over a
+    /// parameter its datatype doesn't have, over a datatype of the same call that doesn't exist, or over a
+    /// datatype applied to the wrong number of sorts is an error.
+    #[allow(clippy::type_complexity)]
+    fn define_datatypes(
+        &mut self,
+        defs: &[DatatypeDef<'_, Self>],
+    ) -> Result<Vec<(Self::SortCtor, Vec<DataCtor<Self::Fun>>)>>;
+
+    /// Declares a function, or a constant if `params` is empty.
+    fn declare_fun(
+        &mut self,
+        hint: &str,
+        params: &[Self::Sort],
+        ret: Self::Sort,
+    ) -> Result<Self::Fun>;
+    /// Declares a non-recursive definition, to apply with [`apply_def`](Self::apply_def).
+    fn declare_def(
+        &mut self,
+        hint: &str,
+        params: &[Self::Sort],
+        ret: Self::Sort,
+    ) -> Result<Self::Def>;
+    /// `def` applied to `args`; `body` builds its body over terms for the parameters. By default the definition is
+    /// expanded: `body` gets `args`.
+    fn apply_def(
+        &mut self,
+        def: Self::Def,
+        args: &[Self::Term],
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<Self::Term>,
+    ) -> Result<Self::Term> {
+        let _ = def;
+        body(self, args)
+    }
+    /// A literal.
+    fn lit(&mut self, lit: Lit) -> Result<Self::Term>;
+    /// A theory operator. SMT-LIB has no `and`/`or` without arguments and no `distinct` of fewer than two terms,
+    /// so those are `true`, `false` and `true`. Nothing else is simplified.
+    fn op(&mut self, op: Op<'_, Self::Sort, Self::Term>) -> Result<Self::Term>;
+    /// `f` applied to `args` (none for a constant).
+    fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term>;
+    /// The constructor `ctor` at the instance `sort` of its datatype: `(as ctor sort)`.
+    fn instantiate(&mut self, ctor: Self::Fun, sort: Self::Sort) -> Result<Self::Fun>;
+    /// `((_ is ctor) t)`.
+    fn tester(&mut self, ctor: Self::Fun, t: Self::Term) -> Result<Self::Term>;
+    /// A quantifier over `vars`, given by hint and sort. `body` builds the body and multi-patterns over the bound
+    /// variables, which the backend makes.
+    #[allow(clippy::type_complexity)]
+    fn quant(
+        &mut self,
+        q: Quantifier,
+        vars: &[(&str, Self::Sort)],
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>)>,
+    ) -> Result<Self::Term>;
+
+    /// Declares a constant and returns it as a term.
+    fn declare_const(&mut self, hint: &str, sort: Self::Sort) -> Result<Self::Term> {
+        let c = self.declare_fun(hint, &[], sort)?;
+        self.app(c, &[])
+    }
+    /// `(and ts..)`.
+    fn and(&mut self, ts: &[Self::Term]) -> Result<Self::Term> {
+        self.op(Op::And(ts))
+    }
+    /// `(or ts..)`.
+    fn or(&mut self, ts: &[Self::Term]) -> Result<Self::Term> {
+        self.op(Op::Or(ts))
+    }
+    /// `(not t)`.
+    fn not(&mut self, t: Self::Term) -> Result<Self::Term> {
+        self.op(Op::Not(t))
+    }
+    /// `(=> a b)`.
+    fn implies(&mut self, a: Self::Term, b: Self::Term) -> Result<Self::Term> {
+        self.op(Op::Implies(a, b))
+    }
+    /// `(= a b)`.
+    fn eq(&mut self, a: Self::Term, b: Self::Term) -> Result<Self::Term> {
+        self.op(Op::Eq(a, b))
+    }
+}
+
+/// `forall` or `exists`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Quantifier {
+    /// `forall`.
+    Forall,
+    /// `exists`.
+    Exists,
+}
+
+macro_rules! ops {
+    ($($op:ident($($ty:ident),*) $name:literal ($($arg:ident),*),)* ; $($nary:ident $nname:literal,)*) => {
+        /// The operators of the SMT-LIB theories, with their arguments: `Core`, `Ints` and `Reals` (`IntDiv` is
+        /// `div` and `Div` is `/`), `extract` and constant arrays.
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+        #[allow(missing_docs)]
+        pub enum Op<'a, S, T> {
+            $($op($($ty),*),)*
+            $($nary(&'a [T]),)*
+            /// `((_ extract hi lo) t)`: bits `hi` down to `lo` of a bitvector.
+            Extract(u32, u32, T),
+            /// `((as const s) v)`: the array of sort `s` that maps every index to `v`.
+            ConstArray(S, T),
+        }
+
+        impl<S, T: Copy> Op<'_, S, T> {
+            /// The SMT-LIB name, without the indices of `Extract` or the sort of `ConstArray`.
+            pub(crate) fn name(&self) -> &'static str {
+                match self {
+                    $(Op::$op(..) => $name,)* $(Op::$nary(_) => $nname,)*
+                    Op::Extract(..) => "extract",
+                    Op::ConstArray(..) => "const",
+                }
+            }
+
+            /// The term arguments.
+            pub(crate) fn args(&self) -> Vec<T> {
+                match *self {
+                    $(Op::$op($($arg),*) => vec![$($arg),*],)* $(Op::$nary(ts) => ts.to_vec(),)*
+                    Op::Extract(_, _, t) | Op::ConstArray(_, t) => vec![t],
+                }
+            }
+        }
+    };
+}
+
+ops! {
+    Not(T) "not" (a), Neg(T) "-" (a), Abs(T) "abs" (a), ToReal(T) "to_real" (a), ToInt(T) "to_int" (a),
+    IsInt(T) "is_int" (a), Ite(T, T, T) "ite" (a, b, c),
+    Implies(T, T) "=>" (a, b), Xor(T, T) "xor" (a, b), Eq(T, T) "=" (a, b), Add(T, T) "+" (a, b),
+    Sub(T, T) "-" (a, b), Mul(T, T) "*" (a, b), IntDiv(T, T) "div" (a, b), Mod(T, T) "mod" (a, b),
+    Div(T, T) "/" (a, b), Lt(T, T) "<" (a, b), Le(T, T) "<=" (a, b), Gt(T, T) ">" (a, b), Ge(T, T) ">=" (a, b),;
+    And "and", Or "or", Distinct "distinct",
+}
+
+/// A literal, validated when made.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Lit(pub(crate) LitKind);
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum LitKind {
+    Bool(bool),
+    /// `-?(0|[1-9][0-9]*)`, never `-0`.
+    Int(Box<str>),
+    /// `-?(0|[1-9][0-9]*)\.[0-9]+`.
+    Real(Box<str>),
+    BitVec(u128, u32),
+    /// Every character is at most U+2FFFF.
+    String(Box<str>),
+}
+
+impl Lit {
+    /// `true` or `false`.
+    pub fn bool(b: bool) -> Lit {
+        Lit(LitKind::Bool(b))
+    }
+
+    /// An integer.
+    pub fn int(n: i128) -> Lit {
+        Lit(LitKind::Int(n.to_string().into()))
+    }
+
+    /// An integer of any size, from `-?[0-9]+`.
+    pub fn int_decimal(s: &str) -> Result<Lit> {
+        let (neg, digits) = s.strip_prefix('-').map_or((false, s), |d| (true, d));
+        let digits = canonical_digits(digits).ok_or_else(|| invalid("Int", s))?;
+        let sign = if neg && digits != "0" { "-" } else { "" };
+        Ok(Lit(LitKind::Int(format!("{sign}{digits}").into())))
+    }
+
+    /// A real, from `-?[0-9]+(\.[0-9]+)?`.
+    pub fn real_decimal(s: &str) -> Result<Lit> {
+        let (neg, rest) = s.strip_prefix('-').map_or((false, s), |d| (true, d));
+        let (int, frac) = rest.split_once('.').unwrap_or((rest, "0"));
+        let int = canonical_digits(int).ok_or_else(|| invalid("Real", s))?;
+        if frac.is_empty() || !frac.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(invalid("Real", s));
+        }
+        let sign = if neg { "-" } else { "" };
+        Ok(Lit(LitKind::Real(format!("{sign}{int}.{frac}").into())))
+    }
+
+    /// A bitvector `value` of `width` bits; `value` must fit.
+    pub fn bitvec(value: u128, width: u32) -> Result<Lit> {
+        if width == 0 || (width < 128 && value >> width != 0) {
+            return Err(invalid("BitVec", &format!("{value} (width {width})")));
+        }
+        Ok(Lit(LitKind::BitVec(value, width)))
+    }
+
+    /// A string; characters above U+2FFFF can't be represented in SMT-LIB.
+    pub fn string(s: &str) -> Result<Lit> {
+        if s.chars().any(|c| c > '\u{2FFFF}') {
+            return Err(invalid("String", s));
+        }
+        Ok(Lit(LitKind::String(s.into())))
+    }
+}
+
+fn canonical_digits(digits: &str) -> Option<&str> {
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let d = digits.trim_start_matches('0');
+    Some(if d.is_empty() { "0" } else { d })
+}
+
+fn invalid(kind: &'static str, text: &str) -> Error {
+    Error::InvalidLiteral {
+        kind,
+        text: text.to_string(),
+    }
+}
+
+/// One of the datatypes defined together by [`EncodeCx::define_datatypes`].
+pub struct DatatypeDef<'a, C: EncodeCx + ?Sized> {
+    /// Name hint.
+    pub hint: &'a str,
+    /// Number of sort parameters.
+    pub arity: u32,
+    /// Its constructors.
+    pub ctors: Vec<DataCtorDef<'a, C>>,
+}
+
+/// A constructor in a [`DatatypeDef`].
+pub struct DataCtorDef<'a, C: EncodeCx + ?Sized> {
+    /// Name hint.
+    pub hint: &'a str,
+    /// Name hint and sort of each field.
+    pub fields: Vec<(&'a str, FieldSort<C>)>,
+}
+
+impl<C: EncodeCx + ?Sized> Clone for DatatypeDef<'_, C> {
+    fn clone(&self) -> Self {
+        let hint = self.hint;
+        let arity = self.arity;
+        let ctors = self.ctors.clone();
+        DatatypeDef { hint, arity, ctors }
+    }
+}
+
+impl<C: EncodeCx + ?Sized> Debug for DatatypeDef<'_, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("DatatypeDef");
+        d.field("hint", &self.hint).field("arity", &self.arity);
+        d.field("ctors", &self.ctors).finish()
+    }
+}
+
+impl<C: EncodeCx + ?Sized> Clone for DataCtorDef<'_, C> {
+    fn clone(&self) -> Self {
+        let hint = self.hint;
+        let fields = self.fields.clone();
+        DataCtorDef { hint, fields }
+    }
+}
+
+impl<C: EncodeCx + ?Sized> Debug for DataCtorDef<'_, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("DataCtorDef");
+        d.field("hint", &self.hint)
+            .field("fields", &self.fields)
+            .finish()
+    }
+}
+
+/// A sort.
+pub enum SortDesc<C: EncodeCx + ?Sized> {
+    /// `Bool`.
+    Bool,
+    /// `Int`.
+    Int,
+    /// `Real`.
+    Real,
+    /// `String`.
+    String,
+    /// `(_ BitVec n)`.
+    BitVec(NonZeroU32),
+    /// `(Array k v)`: the key and value sorts, in that order.
+    Array(Box<[Self; 2]>),
+    /// A declared sort (uninterpreted, or a datatype) applied to sorts.
+    App(C::SortCtor, Vec<Self>),
+}
+
+/// A field's sort in a datatype definition: like [`SortDesc`], plus the datatypes being defined and parameters.
+/// Keep its variants in sync with `SortDesc` (the `From` conversion below enforces one direction).
+pub enum FieldSort<C: EncodeCx + ?Sized> {
+    /// `Bool`.
+    Bool,
+    /// `Int`.
+    Int,
+    /// `Real`.
+    Real,
+    /// `String`.
+    String,
+    /// `(_ BitVec n)`.
+    BitVec(NonZeroU32),
+    /// `(Array k v)`: the key and value sorts, in that order.
+    Array(Box<[Self; 2]>),
+    /// A declared sort (uninterpreted, or a datatype) applied to field sorts.
+    App(C::SortCtor, Vec<Self>),
+    /// The `i`-th datatype of the same `define_datatypes` call (a recursive reference), applied to field sorts.
+    Rec(usize, Vec<Self>),
+    /// The `i`-th parameter of the datatype being defined.
+    Param(u32),
+}
+
+impl<C: EncodeCx + ?Sized> SortDesc<C> {
+    /// `(Array k v)`.
+    pub fn array(k: Self, v: Self) -> Self {
+        SortDesc::Array(Box::new([k, v]))
+    }
+}
+
+impl<C: EncodeCx + ?Sized> FieldSort<C> {
+    /// `(Array k v)`.
+    pub fn array(k: Self, v: Self) -> Self {
+        FieldSort::Array(Box::new([k, v]))
+    }
+}
+
+impl<C: EncodeCx + ?Sized> From<SortDesc<C>> for FieldSort<C> {
+    fn from(d: SortDesc<C>) -> Self {
+        let all = |ds: Vec<SortDesc<C>>| ds.into_iter().map(Self::from).collect();
+        match d {
+            SortDesc::Bool => FieldSort::Bool,
+            SortDesc::Int => FieldSort::Int,
+            SortDesc::Real => FieldSort::Real,
+            SortDesc::String => FieldSort::String,
+            SortDesc::BitVec(n) => FieldSort::BitVec(n),
+            SortDesc::Array(kv) => FieldSort::Array(Box::new(kv.map(Into::into))),
+            SortDesc::App(c, args) => FieldSort::App(c, all(args)),
+        }
+    }
+}
+
+// `derive` would require `C` itself, rather than `C::SortCtor`, to implement each trait.
+
+impl<C: EncodeCx + ?Sized> Clone for SortDesc<C> {
+    fn clone(&self) -> Self {
+        match self {
+            SortDesc::Bool => SortDesc::Bool,
+            SortDesc::Int => SortDesc::Int,
+            SortDesc::Real => SortDesc::Real,
+            SortDesc::String => SortDesc::String,
+            SortDesc::BitVec(n) => SortDesc::BitVec(*n),
+            SortDesc::Array(kv) => SortDesc::Array(kv.clone()),
+            SortDesc::App(c, args) => SortDesc::App(*c, args.clone()),
+        }
+    }
+}
+
+impl<C: EncodeCx + ?Sized> PartialEq for SortDesc<C> {
+    fn eq(&self, other: &Self) -> bool {
+        use SortDesc::*;
+        match (self, other) {
+            (Bool, Bool) | (Int, Int) | (Real, Real) | (String, String) => true,
+            (BitVec(n), BitVec(m)) => n == m,
+            (Array(kv), Array(kv2)) => kv == kv2,
+            (App(c, args), App(c2, args2)) => c == c2 && args == args2,
+            _ => false,
+        }
+    }
+}
+
+impl<C: EncodeCx + ?Sized> Eq for SortDesc<C> {}
+
+impl<C: EncodeCx + ?Sized> Hash for SortDesc<C> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        std::mem::discriminant(self).hash(h);
+        match self {
+            SortDesc::Bool | SortDesc::Int | SortDesc::Real | SortDesc::String => {}
+            SortDesc::BitVec(n) => n.hash(h),
+            SortDesc::Array(kv) => kv.hash(h),
+            SortDesc::App(c, args) => (c, args).hash(h),
+        }
+    }
+}
+
+impl<C: EncodeCx + ?Sized> Debug for SortDesc<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SortDesc::Bool => f.write_str("Bool"),
+            SortDesc::Int => f.write_str("Int"),
+            SortDesc::Real => f.write_str("Real"),
+            SortDesc::String => f.write_str("String"),
+            SortDesc::BitVec(n) => f.debug_tuple("BitVec").field(n).finish(),
+            SortDesc::Array(kv) => f.debug_tuple("Array").field(kv).finish(),
+            SortDesc::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
+        }
+    }
+}
+
+impl<C: EncodeCx + ?Sized> Clone for FieldSort<C> {
+    fn clone(&self) -> Self {
+        match self {
+            FieldSort::Bool => FieldSort::Bool,
+            FieldSort::Int => FieldSort::Int,
+            FieldSort::Real => FieldSort::Real,
+            FieldSort::String => FieldSort::String,
+            FieldSort::BitVec(n) => FieldSort::BitVec(*n),
+            FieldSort::Array(kv) => FieldSort::Array(kv.clone()),
+            FieldSort::App(c, args) => FieldSort::App(*c, args.clone()),
+            FieldSort::Rec(i, args) => FieldSort::Rec(*i, args.clone()),
+            FieldSort::Param(i) => FieldSort::Param(*i),
+        }
+    }
+}
+
+impl<C: EncodeCx + ?Sized> PartialEq for FieldSort<C> {
+    fn eq(&self, other: &Self) -> bool {
+        use FieldSort::*;
+        match (self, other) {
+            (Bool, Bool) | (Int, Int) | (Real, Real) | (String, String) => true,
+            (BitVec(n), BitVec(m)) => n == m,
+            (Array(kv), Array(kv2)) => kv == kv2,
+            (App(c, args), App(c2, args2)) => c == c2 && args == args2,
+            (Rec(i, args), Rec(i2, args2)) => i == i2 && args == args2,
+            (Param(i), Param(i2)) => i == i2,
+            _ => false,
+        }
+    }
+}
+
+impl<C: EncodeCx + ?Sized> Eq for FieldSort<C> {}
+
+impl<C: EncodeCx + ?Sized> Hash for FieldSort<C> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        std::mem::discriminant(self).hash(h);
+        match self {
+            FieldSort::Bool | FieldSort::Int | FieldSort::Real | FieldSort::String => {}
+            FieldSort::BitVec(n) => n.hash(h),
+            FieldSort::Array(kv) => kv.hash(h),
+            FieldSort::App(c, args) => (c, args).hash(h),
+            FieldSort::Rec(i, args) => (i, args).hash(h),
+            FieldSort::Param(i) => i.hash(h),
+        }
+    }
+}
+
+impl<C: EncodeCx + ?Sized> Debug for FieldSort<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FieldSort::Bool => f.write_str("Bool"),
+            FieldSort::Int => f.write_str("Int"),
+            FieldSort::Real => f.write_str("Real"),
+            FieldSort::String => f.write_str("String"),
+            FieldSort::BitVec(n) => f.debug_tuple("BitVec").field(n).finish(),
+            FieldSort::Array(kv) => f.debug_tuple("Array").field(kv).finish(),
+            FieldSort::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
+            FieldSort::Rec(i, args) => f.debug_tuple("Rec").field(i).field(args).finish(),
+            FieldSort::Param(i) => f.debug_tuple("Param").field(i).finish(),
+        }
+    }
+}
+
+/// A defined datatype constructor and its selectors.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DataCtor<F> {
+    /// The constructor.
+    pub ctor: F,
+    /// One selector per field.
+    pub selectors: Vec<F>,
+}

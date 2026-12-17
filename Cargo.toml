@@ -14,6 +14,10 @@ fixpoint-core = { path = "crates/fixpoint-core" }
 fixpoint-lang = { path = "crates/fixpoint-lang" }
 anyhow = "1"
 xflags = "0.3.2"
+indexmap = "2"
+rustc-hash = "2"
+thiserror = "2"
+insta = "1"
 
 [workspace.lints.rust]
 missing_docs = "warn"

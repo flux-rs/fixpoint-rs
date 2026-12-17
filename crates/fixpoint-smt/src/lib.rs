@@ -1,1 +1,90 @@
-//! SMT term IR, declarations, the solver interface and its backends.
+//! SMT term building, declarations and printing.
+//!
+//! [`EncodeCx`] is how clients build terms, sorts and declarations; each backend implements it.
+//! [`TermArena`] implements it for process solvers, and prints SMT-LIB 2.6.
+//!
+//! Clients never choose symbols; they give a hint, reduced to `[A-Za-z0-9_]`. Declarations are printed
+//! `hint$N`, bound variables `hint!N`, names of shared terms `$N` and datatype parameters `$TN`. The names of
+//! theory sorts and operators contain neither `$` nor `!`, so no symbols clash.
+
+mod arena;
+mod cx;
+mod print;
+
+pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
+pub use cx::{
+    DataCtor, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, Op, Quantifier, SortDesc,
+};
+pub use print::Names;
+
+/// Errors of this crate.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Writing the output failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// A literal that can't be written in SMT-LIB.
+    #[error("invalid {kind} literal `{text}`")]
+    InvalidLiteral {
+        /// `Int`, `Real`, `BitVec` or `String`.
+        kind: &'static str,
+        /// The rejected input.
+        text: String,
+    },
+    /// A definition applied in its own body.
+    #[error("definition `{0}` is applied in its own body")]
+    Recursive(String),
+    /// [`EncodeCx::instantiate`] of a function that isn't a constructor, or at a sort that isn't an instance of
+    /// its datatype.
+    #[error("`{0}` is not a constructor of the datatype of the sort")]
+    NotAnInstance(String),
+    /// A field over a parameter its datatype doesn't have.
+    #[error("datatype `{0}` has no parameter {1}")]
+    NoSuchParam(String, u32),
+    /// A field of a datatype over a datatype of its `define_datatypes` call that doesn't exist.
+    #[error("datatype `{0}` refers to datatype {1} of its definition, which doesn't exist")]
+    NoSuchRec(String, usize),
+    /// A declared sort applied to the wrong number of sorts: its name, its arity and the number of sorts.
+    #[error("sort `{0}` takes {1} arguments, not {2}")]
+    WrongArity(String, u32, usize),
+    /// A bound variable used outside its binders.
+    #[error("variable `{0}` is used outside its binder")]
+    Unbound(String),
+}
+
+/// Result type of this crate.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// An error unless a declared sort of `arity` is applied to `args` sorts.
+pub(crate) fn check_arity(name: &str, arity: u32, args: usize) -> Result<()> {
+    if args == arity as usize {
+        Ok(())
+    } else {
+        Err(Error::WrongArity(name.to_string(), arity, args))
+    }
+}
+
+/// The stem of a generated symbol: runs of characters outside `[A-Za-z0-9]` become one `_`, at most 32
+/// characters, never starting with a digit, and `default` if empty.
+pub(crate) fn sanitize_hint(hint: &str, default: &str) -> String {
+    let mut s = String::new();
+    for c in hint.chars() {
+        if s.len() >= 32 {
+            break;
+        } else if c.is_ascii_alphanumeric() {
+            s.push(c);
+        } else if !s.is_empty() && !s.ends_with('_') {
+            s.push('_');
+        }
+    }
+    while s.ends_with('_') {
+        s.pop();
+    }
+    if s.is_empty() {
+        s.push_str(default);
+    }
+    if s.starts_with(|c: char| c.is_ascii_digit()) {
+        s.insert(0, '_');
+    }
+    s
+}

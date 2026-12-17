@@ -1,0 +1,32 @@
+# Horn regression tests
+
+`pos/` and `neg/` are the Horn tests of [liquid-fixpoint](https://github.com/ucsd-progsys/liquid-fixpoint) at commit
+`6e57b83`, under its license (`LICENSE`). We have changed them:
+
+- Each file starts with a directive line (below).
+- The PLE tests (`ple*`) are removed, since PLE is out of scope (PLAN.md), and so is the `define` in
+  `neg/irregular_adt_00`, which only PLE uses.
+- LF's command-line options in `(fixpoint "--flag")` lines are rewritten as our options, `(set-option :name value)`,
+  or removed: `--scrape=X` is `:scrape X`, `--allowhoqs` is `:higher-order-qualifiers true`, `--eliminate=horn` is
+  the default, and `--allowho` is not needed (higher-order values are always allowed). `pos/constant` and
+  `pos/icfp17-ex2` set `:padding scope` (PLAN.md 1.5).
+- LF's `constant`, `define_fun` and `datatype` items are written with SMT-LIB's names, `declare-const`, `define-fun`
+  and `declare-datatype`, and a datatype with SMT-LIB's syntax: `(declare-datatype List (par (T) ((nil) (cons (head T)
+  (tail (List T))))))` for LF's `(datatype (List 1) ((nil ()) (cons ((head @(0)) (tail (List @(0)))))))`.
+
+## Directives
+
+A directive is a comment line starting with `;@`, in the form `;@ name` or `;@ name: value`. In the spirit of rustc's
+compiletest, they say what a file should do:
+
+| Directive | Meaning |
+|---|---|
+| `safe`, `unsafe` | The expected verdict. |
+| `error` | The input must be rejected. |
+
+Every file has exactly one of these directives. Its value is a free-text note, e.g. `;@ error: unbound variable`.
+Unknown directives are an error.
+
+LF only checks exit codes, and it exits with 1 for both "unsafe" and errors, so several `neg/` files pass there through
+an error. The directives record the outcome each file should actually have. For example `neg/test03` is `unsafe` here,
+although LF crashes on it.

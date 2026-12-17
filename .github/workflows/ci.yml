@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  # Pinned solver versions. Each solver's binary and the library its bindings link (z3-sys's Z3_SYS_Z3_VERSION, the
+  # cvc5 release archive) use the same version. The experiments in experiments/ were run with z3 4.15.3 and cvc5 1.2.1.
+  Z3_VERSION: 5.4.1
+  CVC5_VERSION: 1.5.0
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo x clippy -- --all-targets
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install z3 and cvc5
+        run: |
+          mkdir -p "$HOME/solvers/bin"
+          cd "$HOME/solvers"
+          curl -fsSL -o z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VERSION/z3-$Z3_VERSION-x64-glibc-2.39.zip"
+          unzip -q z3.zip
+          cp "z3-$Z3_VERSION-x64-glibc-2.39/bin/z3" bin/
+          curl -fsSL -o cvc5.zip "https://github.com/cvc5/cvc5/releases/download/cvc5-$CVC5_VERSION/cvc5-Linux-x86_64-static.zip"
+          unzip -q cvc5.zip
+          cp cvc5-Linux-x86_64-static/bin/cvc5 bin/
+          echo "$HOME/solvers/bin" >> "$GITHUB_PATH"
+      - name: Check solver versions
+        run: |
+          z3 --version | grep -F "$Z3_VERSION"
+          cvc5 --version | grep -F "cvc5 $CVC5_VERSION"
+      - run: cargo x build -- --all-targets
+      - run: cargo x test

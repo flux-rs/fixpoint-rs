@@ -1,0 +1,13 @@
+[package]
+name = "fixpoint-core"
+description = "Horn constraint solving for fixpoint-rs: constraint tree, fusion, predicate abstraction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fixpoint-smt.workspace = true

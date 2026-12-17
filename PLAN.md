@@ -350,18 +350,23 @@ from C1.
 
 - Turn the package into a workspace with the four crates of 1.1, empty. CI: build, `clippy`, `fmt`, tests, with z3 and
   cvc5 installed at pinned versions.
-- Copy `tests/horn/{pos,neg}` from LF into `tests/horn/`, with LF's license.
-- Add `tests/horn/expected.toml` with one entry per file: `safe`, `unsafe`, `error` or `unsupported`, plus options
-  such as `padding = "scope"`. Contents:
-  - `unsupported` (12): the 11 `ple*` files, and `neg/irregular_adt_00`, which uses `define`.
-  - `error` (2): `neg/T523` (unbound variable) and `neg/test04` (ill-sorted guard).
-  - `padding = "scope"` (2): `pos/constant`, `pos/icfp17-ex2`.
+- An xtask: `cargo x <build|check|test|clippy> [-- args..]` runs that cargo command on the workspace with every
+  feature the tests need, after fetching what those features link (S4, S5). CI uses it.
+- Copy `tests/horn/{pos,neg}` from LF into `tests/horn/`, with LF's license, and edit them (`tests/horn/README.md`):
+  - Leave out the 11 PLE files (`ple*`), and remove the `define` from `neg/irregular_adt_00`.
+  - Rewrite LF's `(fixpoint "--flag")` lines as our options (L2): `--scrape=X` as `(set-option :scrape X)`,
+    `--allowhoqs` as `(set-option :higher-order-qualifiers true)`. Remove `--eliminate=horn`, our default, and
+    `--allowho`. `pos/constant` and `pos/icfp17-ex2` get `(set-option :padding scope)` (1.5).
+- Annotate each test file with a compiletest-style `;@` directive (`tests/horn/README.md`), its outcome: `safe`,
+  `unsafe` or `error`. Contents:
+  - `error` (3): `neg/T523` (unbound variable), `neg/test04` (ill-sorted guard) and `neg/irregular_adt_00`
+    (irregular datatype).
   - All others: `safe` in `pos/` (56 in total), `unsafe` in `neg/` (18 in total).
 
-The manifest is needed because LF only checks exit codes, so in LF several `neg` tests "pass" through an error.
+The directives are needed because LF only checks exit codes, so in LF several `neg` tests "pass" through an error.
 `neg/test03` even passes because LF crashes; its correct result is `unsafe`.
 
-*Accept:* CI is green; a test checks that the manifest and directory list the same 88 files.
+*Accept:* CI is green; a test checks that all 77 files have valid directives, with the counts above.
 
 ---
 
@@ -684,7 +689,7 @@ abstraction. Nesting in real files is deep, so recursion must not overflow.
 `define_fun`, `datatype`, `numeric`, `cut`, `axiom`, and `(fixpoint "option")`. `define`, `match` and PLE options give
 an *unsupported* error. Other unknown options are an error, not silently ignored.
 
-*Accept:* every file in `tests/horn` either parses or is reported unsupported, exactly as in the manifest.
+*Accept:* every file in `tests/horn` either parses or is reported unsupported, exactly as their directives say.
 
 ### L3. Sorts and unification — M
 *Depends on: L1.*
@@ -751,10 +756,10 @@ Quantified axioms with `:pattern`, and unquantified ones. `preamble` returns the
   scraping once F5 is merged. Options in the file's
   `(fixpoint ..)` lines apply too. Exit codes: 0 safe, 1 unsafe, 2 error.
 - LF's `--eliminate` values map as follows: `horn` and `some` eliminate the acyclic kvars; `none` turns fusion off.
-- The harness runs every manifest entry on z3 and cvc5 and compares the **outcome kind**. Files that need an unmerged
+- The harness runs every test file on z3 and cvc5 and compares the **outcome kind**. Files that need an unmerged
   task (F5, F6, L6, L7) go in an explicit list that fails if an entry starts passing.
 
-*Accept:* everything outside that list passes. After F5, F6, L6 and L7 the list is empty: 76 of 88 files supported.
+*Accept:* everything outside that list passes. After F5, F6, L6 and L7 the list is empty.
 
 ### T2. Printing solutions, and JSON — M
 *Depends on: T1.*
@@ -801,8 +806,8 @@ Work can start with these defaults. Each is cheap to change before the task in b
 
 1. **Explicit padding fails two LF tests** (`pos/constant`, `pos/icfp17-ex2`), which therefore run with
    `Padding::Scope`. [P1]
-2. **`define` and `match` are rejected**, since they only exist for PLE. This gives up `neg/irregular_adt_00`, which is
-   replaced by a copy without `define`. [L2]
+2. **`define` and `match` are rejected**, since they only exist for PLE. `neg/irregular_adt_00` has its `define`
+   removed. [P1]
 3. **Kvars with self arguments start from all candidates, not from `false`**, as in LF. Starting from `false` would be
    sound and prove slightly more, but `pos/self02` documents the current behaviour as intended. [F1]
 4. **Cut sets follow LF's heuristic**, so verdicts stay comparable, even where a smaller cut set exists. [C3]

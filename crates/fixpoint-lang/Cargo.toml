@@ -1,0 +1,14 @@
+[package]
+name = "fixpoint-lang"
+description = "The built-in .smt2 constraint language of fixpoint-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fixpoint-smt.workspace = true
+fixpoint-core.workspace = true

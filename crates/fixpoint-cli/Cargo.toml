@@ -1,0 +1,19 @@
+[package]
+name = "fixpoint-cli"
+description = "The fixpoint command-line tool and regression harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fixpoint-smt.workspace = true
+fixpoint-core.workspace = true
+fixpoint-lang.workspace = true
+
+[[bin]]
+name = "fixpoint"
+path = "src/main.rs"

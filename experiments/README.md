@@ -26,7 +26,7 @@ exits with 1 for errors as well as for unsafe results.
 
 | Decision in PLAN.md | Evidence |
 |---|---|
-| Expected outcomes in the test manifest (P1) | 01 |
+| Expected outcomes in the test directives (P1) | 01 |
 | `Padding::Explicit` by default; `pos/constant` and `pos/icfp17-ex2` run with `Padding::Scope` (1.5, Part 3 item 1) | 02 |
 | Shared-instance encoding of eliminated kvars, with `define-fun` as a fallback (1.6, Z2) | 03 |
 | cvc5 runs with `--decision=internal` (S2) | 03 |
@@ -68,7 +68,7 @@ The four errors are not unsafe verdicts:
 | `neg/test04` | Cannot unify | The test intends this |
 | `neg/test03` | `called elim on cyclic constraint` | LF crashes because of `--eliminate=horn`. Without that line it is unsafe. |
 
-**Supports.** The manifest in P1. It records outcomes rather than exit codes: `error` for `T523` and `test04`,
+**Supports.** The test directives in P1. They record outcomes rather than exit codes: `error` for `T523` and `test04`,
 `unsafe` for `test03`. It also gives the list of PLE files (the 11 `ple*` files use `--rewrite`) and of
 `irregular_adt_00`, which uses `define`.
 

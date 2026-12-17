@@ -1,0 +1,103 @@
+# date: 2026-12-17
+# liquid-fixpoint: 6e57b83, binary: fixpoint 0.9.6.3.9 (UNKNOWN)
+# z3: Z3 version 4.15.3 - 64 bit
+# cvc5: This is cvc5 version 1.2.1 [git tag 1.2.1 branch HEAD]
+# timeout: 60s
+# file | z3 | cvc5 | features | options in file
+pos/abs02-re.smt2 | safe | safe | | 
+pos/arbitrary-kvar-arg-cyclic-anf.smt2 | safe | safe | datatype constant qualif func-sort | 
+pos/arbitrary-kvar-arg-cyclic.smt2 | safe | safe | datatype constant qualif func-sort | 
+pos/arbitrary-kvar-arg.smt2 | safe | safe | datatype constant qualif func-sort | 
+pos/axiom00.smt2 | safe | safe | axiom constant func-sort | --eliminate=horn 
+pos/axiom01.smt2 | safe | safe | axiom constant func-sort | --eliminate=horn 
+pos/bitv128.smt2 | safe | safe | bitvec | 
+pos/bitv8.smt2 | safe | safe | bitvec | 
+pos/bitvec-ii.smt2 | safe | safe | bitvec | 
+pos/bitv.smt2 | safe | safe | bitvec | 
+pos/bool-neq.smt2 | safe | safe | | 
+pos/comment.smt2 | safe | safe | constant qualif func-sort | 
+pos/constant.smt2 | safe | safe | constant qualif func-sort | 
+pos/define_fun01.smt2 | safe | safe | define_fun constant func-sort | 
+pos/define_fun02.smt2 | safe | safe | define_fun set/map | 
+pos/define_fun03.smt2 | safe | safe | define_fun set/map | 
+pos/define_fun04.smt2 | safe | safe | define_fun qualif | 
+pos/exists_oddity.smt2 | safe | safe | | 
+pos/flux-no-anf-append.smt2 | safe | safe | set/map | 
+pos/flux-no-anf-dup.smt2 | safe | safe | datatype constant qualif func-sort set/map | 
+pos/hof_qual.smt2 | safe | safe | func-sort | --allowho --allowhoqs --scrape=head 
+pos/icfp17-ex1.smt2 | safe | safe | | --eliminate=horn 
+pos/icfp17-ex2.smt2 | safe | safe | | --eliminate=horn 
+pos/icfp17-ex3.smt2 | safe | safe | | --eliminate=horn 
+pos/issue-701.smt2 | safe | safe | datatype set/map | 
+pos/issue-738.smt2 | safe | safe | datatype set/map | 
+pos/kut00.smt2 | safe | safe | qualif cut | --eliminate=horn 
+pos/let-binding00.smt2 | safe | safe | | 
+pos/maps00.smt2 | safe | safe | set/map | --eliminate=horn 
+pos/mod00.smt2 | safe | safe | | 
+pos/numeric-sort-00.smt2 | safe | safe | qualif numeric | 
+pos/numeric-sort-01.smt2 | safe | safe | qualif numeric | 
+pos/numeric-sort-02.smt2 | safe | safe | qualif numeric | 
+pos/numeric-sort-03.smt2 | safe | safe | qualif numeric | 
+pos/parse750.smt2 | safe | safe | define_fun | 
+pos/ple0.smt2 | safe | safe | define constant func-sort | --rewrite 
+pos/ple_list00.smt2 | safe | safe | match constant func-sort | --rewrite 
+pos/ple_list01_adt.smt2 | safe | safe | define datatype constant func-sort | --rewrite 
+pos/ple_sum_fuel.4.smt2 | safe | safe | define constant func-sort | --fuel=4 --interpreter=false --rewrite 
+pos/ple_sum.smt2 | safe | safe | define constant func-sort | --rewrite 
+pos/qual-datatype-poly.smt2 | safe | safe | datatype qualif | 
+pos/qual-datatype-sel.smt2 | safe | safe | datatype qualif | 
+pos/qual-poly-constant.smt2 | safe | safe | constant qualif func-sort | --allowhoqs 
+pos/scrape00.smt2 | safe | safe | datatype | --scrape=both 
+pos/scrape01.smt2 | safe | safe | datatype qualif | --scrape=head 
+pos/scrape02.smt2 | safe | safe | datatype constant func-sort bitvec | --scrape=both 
+pos/scrape03.smt2 | safe | safe | datatype bitvec | --scrape=both 
+pos/self01.smt2 | safe | safe | qualif :self | 
+pos/self02.smt2 | safe | safe | :self | 
+pos/self03.smt2 | safe | safe | | 
+pos/self04.smt2 | safe | safe | | 
+pos/str00.smt2 | safe | safe | | --eliminate=horn 
+pos/str01.smt2 | safe | safe | | 
+pos/sum-rec-ok.smt2 | safe | safe | qualif | 
+pos/sum-rec.smt2 | safe | safe | qualif | 
+pos/test00.smt2 | safe | safe | qualif | --eliminate=horn 
+pos/test01.smt2 | safe | safe | | --eliminate=horn 
+pos/test02.smt2 | safe | safe | qualif | --eliminate=horn 
+pos/test03.smt2 | safe | safe | qualif | 
+pos/wild_lits00.smt2 | safe | safe | qualif cut | --allowhoqs 
+pos/wild_lits01.smt2 | safe | safe | datatype qualif cut set/map | --allowhoqs --scrape=both 
+neg/abs02-re.smt2 | unsafe | unsafe | | --eliminate=horn 
+neg/axiom00.smt2 | unsafe | unsafe | axiom constant func-sort | --eliminate=horn 
+neg/axiom01.smt2 | unsafe | unsafe | axiom constant func-sort | --eliminate=horn 
+neg/bitv128.smt2 | unsafe | unsafe | bitvec | 
+neg/bitv8.smt2 | unsafe | unsafe | bitvec | 
+neg/define00.smt2 | unsafe | unsafe | define_fun | 
+neg/irregular_adt_00.smt2 | error | error | define datatype constant func-sort | 
+neg/numeric-sort-00.smt2 | unsafe | unsafe | qualif numeric | 
+neg/numeric-sort-03.smt2 | unsafe | unsafe | qualif numeric | 
+neg/ple0.smt2 | unsafe | unsafe | define constant func-sort | --rewrite 
+neg/ple_list00.smt2 | unsafe | unsafe | match constant func-sort | --rewrite 
+neg/ple_list01_adt.smt2 | unsafe | unsafe | define datatype constant func-sort | --rewrite 
+neg/ple_list03.smt2 | unsafe | unsafe | define match constant func-sort | --rewrite 
+neg/ple_sum_fuel.3.smt2 | unsafe | unsafe | define constant func-sort | --fuel=3 --interpreter=false --rewrite 
+neg/ple_sum.smt2 | unsafe | unsafe | define constant func-sort | --rewrite 
+neg/qual-poly-constant.smt2 | unsafe | unsafe | constant qualif func-sort | --allowhoqs 
+neg/self01.smt2 | unsafe | unsafe | qualif | 
+neg/self02.smt2 | unsafe | unsafe | qualif :self | 
+neg/self03.smt2 | unsafe | unsafe | | 
+neg/self04.smt2 | unsafe | unsafe | | 
+neg/T523.smt2 | error | error | | 
+neg/tag00.smt2 | unsafe | unsafe | | --eliminate=horn 
+neg/test00.smt2 | unsafe | unsafe | | --eliminate=horn 
+neg/test01.smt2 | unsafe | unsafe | | --eliminate=horn 
+neg/test02.smt2 | unsafe | unsafe | qualif | --eliminate=horn 
+neg/test03.smt2 | error | error | qualif | --eliminate=horn 
+neg/test04.smt2 | error | error | constant func-sort | --eliminate=horn 
+
+## Files that end in an error, with LF's message
+neg/irregular_adt_00.smt2: Non-regular datatype declaration FingerTree 1 = [
+neg/T523.smt2: Constraint with free vars
+neg/test03.smt2: called elim on cyclic constraint
+neg/test04.smt2: Cannot unify func(0 , [int; bool]) with bool  
+
+## neg/test03 without its (fixpoint "--eliminate=horn") line
+neg/test03 (pragma removed): unsafe

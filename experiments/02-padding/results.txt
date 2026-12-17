@@ -1,0 +1,15 @@
+# date: 2026-12-17
+# liquid-fixpoint: 6e57b83, binary: fixpoint 0.9.6.3.9 (UNKNOWN)
+# z3: Z3 version 4.15.3 - 64 bit
+# cvc5: This is cvc5 version 1.2.1 [git tag 1.2.1 branch HEAD]
+# timeout: 60s
+
+## Example: padding-example.smt2
+LF, original:            safe
+LF, clausified:          unsafe
+z3 Horn engine (as CHC): unsat (sat = safe, unsat = unsafe)
+
+## Regression suite: original vs clausified verdict (z3)
+CHANGED pos/constant.smt2: safe -> unsafe
+CHANGED pos/icfp17-ex2.smt2: safe -> unsafe
+2 of 88 files changed verdict

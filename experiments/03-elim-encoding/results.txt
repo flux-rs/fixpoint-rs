@@ -1,0 +1,58 @@
+# date: 2026-12-17
+# liquid-fixpoint: 6e57b83, binary: fixpoint 0.9.6.3.9 (UNKNOWN)
+# z3: Z3 version 4.15.3 - 64 bit
+# cvc5: This is cvc5 version 1.2.1 [git tag 1.2.1 branch HEAD]
+# timeout: 60s
+# columns: n | encoding | valid: seconds answer | invalid: seconds answer
+4 | liquid-fixpoint (z3) | 0.014 safe | 0.014 unsafe
+4 | z3, define-fun+exists | 0.006 unsat | 0.006 sat
+4 | cvc5, define-fun+exists | 0.004 unsat | 0.004 sat
+4 | z3, shared instances | 0.005 unsat | 0.005 sat
+4 | cvc5, shared instances | 0.004 unsat | 0.004 sat
+4 | cvc5 --decision=internal, shared instances | 0.004 unsat | 0.004 sat
+8 | liquid-fixpoint (z3) | 0.159 safe | 0.098 unsafe
+8 | z3, define-fun+exists | 0.039 unsat | 0.037 sat
+8 | cvc5, define-fun+exists | 0.004 unsat | 0.005 sat
+8 | z3, shared instances | 0.005 unsat | 0.004 sat
+8 | cvc5, shared instances | 0.008 unsat | 0.009 sat
+8 | cvc5 --decision=internal, shared instances | 0.005 unsat | 0.006 sat
+10 | liquid-fixpoint (z3) | 1.380 safe | 1.058 unsafe
+10 | z3, define-fun+exists | 0.346 unsat | 0.200 sat
+10 | cvc5, define-fun+exists | 0.005 unsat | 0.004 sat
+10 | z3, shared instances | 0.006 unsat | 0.004 sat
+10 | cvc5, shared instances | 0.024 unsat | 0.023 sat
+10 | cvc5 --decision=internal, shared instances | 0.007 unsat | 0.005 sat
+12 | liquid-fixpoint (z3) | 30.627 safe | 21.718 unsafe
+12 | z3, define-fun+exists | 5.523 unsat | 2.022 sat
+12 | cvc5, define-fun+exists | 0.005 unsat | 0.004 sat
+12 | z3, shared instances | 0.005 unsat | 0.005 sat
+12 | cvc5, shared instances | 0.094 unsat | 0.092 sat
+12 | cvc5 --decision=internal, shared instances | 0.007 unsat | 0.007 sat
+14 | liquid-fixpoint (z3) | 60.056 timeout | 60.058 timeout
+14 | z3, define-fun+exists | 60.010 timeout | 60.009 timeout
+14 | cvc5, define-fun+exists | 0.005 unsat | 0.006 sat
+14 | z3, shared instances | 0.005 unsat | 0.005 sat
+14 | cvc5, shared instances | 0.435 unsat | 0.437 sat
+14 | cvc5 --decision=internal, shared instances | 0.008 unsat | 0.008 sat
+16 | liquid-fixpoint (z3) | 60.143 timeout | 60.152 timeout
+16 | z3, define-fun+exists | 60.021 timeout | 60.021 timeout
+16 | cvc5, define-fun+exists | 0.006 unsat | 0.005 sat
+16 | z3, shared instances | 0.006 unsat | 0.005 sat
+16 | cvc5, shared instances | 2.853 unsat | 2.810 sat
+16 | cvc5 --decision=internal, shared instances | 0.008 unsat | 0.008 sat
+32 | cvc5, define-fun+exists | 0.009 unsat | 0.009 sat
+32 | z3, shared instances | 0.011 unsat | 0.010 sat
+32 | cvc5 --decision=internal, shared instances | 0.020 unsat | 0.022 sat
+64 | cvc5, define-fun+exists | 0.020 unsat | 0.020 sat
+64 | z3, shared instances | 0.035 unsat | 0.028 sat
+64 | cvc5 --decision=internal, shared instances | 0.067 unsat | 0.070 sat
+128 | cvc5, define-fun+exists | 0.058 unsat | 0.057 sat
+128 | z3, shared instances | 0.208 unsat | 0.209 sat
+128 | cvc5 --decision=internal, shared instances | 0.294 unsat | 0.297 sat
+
+## cvc5 options on shared instances, n=16 valid
+options []: 2.785 unsat
+options [--decision=justification]: 2.773 unsat
+options [--decision=internal]: 0.009 unsat
+options [--arith-rewrite-equalities]: 0.005 unsat
+options [--no-static-learning]: 2.790 unsat

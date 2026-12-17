@@ -1,0 +1,108 @@
+# date: 2026-12-17
+# liquid-fixpoint: 6e57b83e, binary: fixpoint 0.9.6.3.9 (UNKNOWN)
+# z3: Z3 version 4.15.3 - 64 bit
+# cvc5: This is cvc5 version 1.2.1 [git tag 1.2.1 branch HEAD]
+# timeout: 20s
+# reps: 3 (median shown), seconds
+# z3 options: -smt2 auto_config=false smt.mbqi=false
+# cvc5 options: --lang smt2 --incremental --arrays-exp --term-db-mode=relevant --decision=internal
+
+## A. One assertion over an exponential-tree DAG
+# family | n | encoding | bytes | z3 valid | z3 invalid | cvc5 valid | cvc5 invalid
+dbl | 10 | tree | 6K | 0.003 | 0.003 | 0.002 | 0.002
+dbl | 10 | let | 350B | 0.003 | 0.003 | 0.002 | 0.002
+dbl | 10 | define-fun | 450B | 0.003 | 0.004 | 0.002 | 0.002
+dbl | 10 | named | 319B | 0.003 | 0.003 | 0.002 | 0.002
+dbl | 20 | tree | 6.3M | 0.172 | 0.172 | 0.529 | 0.524
+dbl | 20 | let | 643B | 0.003 | 0.004 | 0.197 | 0.197
+dbl | 20 | define-fun | 843B | 0.003 | 0.003 | 0.201 | 0.198
+dbl | 20 | named | 572B | 0.003 | 0.003 | 0.199 | 0.198
+dbl | 100 | let | 3K | 0.003 | 0.004 | timeout | timeout
+dbl | 100 | define-fun | 4K | 0.004 | 0.004 | timeout | timeout
+dbl | 100 | named | 3K | 0.004 | 0.004 | timeout | timeout
+dbl | 1000 | let | 32K | 0.005 | 0.005 | timeout | timeout
+dbl | 1000 | define-fun | 42K | 0.006 | 0.006 | timeout | timeout
+dbl | 1000 | named | 27K | 0.005 | 0.005 | timeout | timeout
+dbl | 5000 | let | 173K | 0.013 | 0.013 | timeout | timeout
+dbl | 5000 | define-fun | 223K | 0.018 | 0.018 | timeout | timeout
+dbl | 5000 | named | 144K | 0.017 | 0.017 | timeout | timeout
+bool | 10 | tree | 33K | 0.004 | 0.004 | 0.003 | 0.003
+bool | 10 | let | 1K | 0.003 | 0.003 | 0.002 | 0.002
+bool | 10 | define-fun | 1K | 0.003 | 0.003 | 0.002 | 0.002
+bool | 10 | named | 1K | 0.003 | 0.003 | 0.002 | 0.002
+bool | 20 | let | 2K | 0.004 | 0.003 | 0.002 | 0.002
+bool | 20 | define-fun | 3K | 0.004 | 0.003 | 0.003 | 0.002
+bool | 20 | named | 2K | 0.004 | 0.004 | 0.002 | 0.002
+bool | 100 | let | 12K | 0.009 | 0.004 | 0.006 | 0.003
+bool | 100 | define-fun | 13K | 0.009 | 0.004 | 0.006 | 0.003
+bool | 100 | named | 12K | 0.009 | 0.004 | 0.006 | 0.003
+bool | 1000 | let | 128K | 0.286 | 0.011 | 0.082 | 0.017
+bool | 1000 | define-fun | 139K | 0.288 | 0.012 | 0.089 | 0.021
+bool | 1000 | named | 123K | 0.289 | 0.012 | 0.082 | 0.017
+bool | 5000 | let | 680K | 13.188 | 0.048 | 0.963 | 0.077
+bool | 5000 | define-fun | 735K | 13.239 | 0.056 | 1.026 | 0.101
+bool | 5000 | named | 651K | 13.269 | 0.052 | 0.961 | 0.078
+ite | 10 | tree | 857K | 0.030 | 0.024 | 0.060 | 0.059
+ite | 10 | let | 820B | 0.005 | 0.006 | 0.006 | 0.005
+ite | 10 | define-fun | 920B | 0.005 | 0.005 | 0.005 | 0.006
+ite | 10 | named | 789B | 0.005 | 0.005 | 0.006 | 0.006
+ite | 20 | let | 2K | 0.006 | 0.006 | 0.011 | 0.012
+ite | 20 | define-fun | 2K | 0.006 | 0.006 | 0.011 | 0.012
+ite | 20 | named | 2K | 0.006 | 0.005 | 0.013 | 0.011
+ite | 100 | let | 8K | 0.030 | 0.030 | 0.242 | 0.244
+ite | 100 | define-fun | 9K | 0.029 | 0.031 | 0.242 | 0.244
+ite | 100 | named | 8K | 0.029 | 0.032 | 0.242 | 0.243
+ite | 1000 | let | 85K | 1.516 | 0.609 | timeout | timeout
+ite | 1000 | define-fun | 95K | 1.511 | 0.613 | timeout | timeout
+ite | 1000 | named | 81K | 1.513 | 0.614 | timeout | timeout
+ite | 5000 | let | 453K | 17.580 | 18.866 | timeout | timeout
+ite | 5000 | define-fun | 503K | 17.572 | 19.078 | timeout | timeout
+ite | 5000 | named | 425K | 17.680 | 19.019 | timeout | timeout
+
+## B. m queries (push/pop) over one shared hypothesis (Boolean chain, node n); every answer unsat
+# n | m | variant | bytes | z3 | cvc5
+1000 | 100 | let, resent every query | 6.1M | 0.137 | 0.244
+1000 | 100 | let, resent every query, :global-declarations on | 6.1M | 0.137 | 0.243
+1000 | 100 | named, reintroduced every query | 5.6M | 0.181 | 0.275
+1000 | 100 | named, kept across pop (:global-declarations) | 116K | 0.050 | 0.070
+1000 | 100 | define-fun inside each push, resent every query | 7.2M | 0.195 | 0.788
+1000 | 100 | define-fun in the first push, kept (:global-declarations) | 132K | 0.051 | 0.138
+1000 | 100 | define-fun at top level, before any push | 132K | 0.051 | 0.141
+1000 | 1000 | let, resent every query | 60.6M | 1.336 | 2.522
+1000 | 1000 | let, resent every query, :global-declarations on | 60.6M | 1.344 | 2.542
+1000 | 1000 | named, reintroduced every query | 55.7M | 1.750 | 2.859
+1000 | 1000 | named, kept across pop (:global-declarations) | 192K | 0.446 | 0.709
+1000 | 1000 | define-fun inside each push, resent every query | 71.6M | 1.905 | 7.789
+1000 | 1000 | define-fun in the first push, kept (:global-declarations) | 208K | 0.447 | 1.415
+1000 | 1000 | define-fun at top level, before any push | 208K | 0.447 | 1.430
+5000 | 100 | let, resent every query | 32.7M | 0.771 | 1.244
+5000 | 100 | let, resent every query, :global-declarations on | 32.7M | 0.772 | 1.244
+5000 | 100 | named, reintroduced every query | 29.8M | 1.036 | 1.429
+5000 | 100 | named, kept across pop (:global-declarations) | 572K | 0.298 | 0.334
+5000 | 100 | define-fun inside each push, resent every query | 38.2M | 1.111 | 5.580
+5000 | 100 | define-fun in the first push, kept (:global-declarations) | 656K | 0.296 | 0.710
+5000 | 100 | define-fun at top level, before any push | 656K | 0.296 | 0.781
+
+## C. m queries, each introducing k new names; kept across pop or dropped. Every answer unsat
+# m | k | encoding | names | bytes | z3 | cvc5
+1000 | 20 | named | dropped at pop | 1.2M | 0.045 | 0.119
+1000 | 20 | named | kept (:global-declarations) | 1.2M | 0.060 | 0.122
+1000 | 20 | define-fun | dropped at pop | 1.5M | 0.051 | 0.210
+1000 | 20 | define-fun | kept (:global-declarations) | 1.5M | 0.063 | 0.240
+4000 | 20 | named | dropped at pop | 4.9M | 0.182 | 0.527
+4000 | 20 | named | kept (:global-declarations) | 4.9M | 0.313 | 0.571
+4000 | 20 | define-fun | dropped at pop | 6.4M | 0.190 | 0.885
+4000 | 20 | define-fun | kept (:global-declarations) | 6.4M | 0.326 | 1.247
+16000 | 20 | named | dropped at pop | 20.0M | 0.695 | 2.786
+16000 | 20 | named | kept (:global-declarations) | 20.0M | 1.528 | 2.561
+16000 | 20 | define-fun | dropped at pop | 26.1M | 0.745 | 3.569
+16000 | 20 | define-fun | kept (:global-declarations) | 26.1M | 1.583 | 5.736
+
+## D. Doubling chain (define-fun encoding, valid variant) as n grows
+# n | z3 | cvc5
+16 | 0.004 | 0.016
+18 | 0.003 | 0.057
+20 | 0.003 | 0.198
+22 | 0.003 | 0.780
+24 | 0.003 | 3.098
+

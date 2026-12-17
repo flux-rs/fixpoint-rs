@@ -33,6 +33,7 @@ exits with 1 for errors as well as for unsafe results.
 | Uses that hold at the same time get separate instances (1.6, Z2) | 04 |
 | Batched weakening via `check-sat-assuming` and models (F3); lazy declarations through `:global-declarations` (S2) | 05 |
 | Batched weakening (F3) and scope reuse (F4) are worth doing | 06 |
+| Repeated closed subterms are shared with `:named`, and names are kept across `pop` (S1, S2) | 07 |
 
 Some decisions don't rest on an experiment, so this directory doesn't cover them:
 - candidate generation and how self arguments are used, taken from LF's source;
@@ -202,3 +203,73 @@ asserting its whole left-hand side again.
 
 **Supports.** That batching (F3) and scope reuse (F4) address real costs. These files are small, so the numbers show
 the pattern, not the size of the gain; B1 measures that.
+
+## 07. Sharing repeated subterms: `let`, `define-fun` or `:named`
+
+**Question.** S1's printer must not expand a DAG into a tree. Which SMT-LIB construct should carry the sharing, and
+does it pay to keep shared names across `pop` (with `:global-declarations`) instead of sending them again?
+
+**Method.** `run.py` generates every file; times are the median of 3 runs, with the solver options S2 plans. The
+encodings: `let` (one nested `let` per shared node), `define-fun` (a nullary definition per node), `:named` (the first
+occurrence is `(! t :named n)`, later ones use `n`), and the plain tree as a baseline.
+- **A.** One assertion over a DAG whose tree is exponential: an arithmetic doubling chain (`dbl`), a Boolean
+  multiplexer chain checked against an equivalent linear chain (`bool`), and an arithmetic chain with case splits
+  (`ite`). Valid and invalid variants; n up to 5000.
+- **B.** m queries, each in its own `push`/`pop`, that all assert the same large hypothesis (a Boolean chain of n
+  nodes, cheap to solve, so the times measure sending it). The shared nodes are either sent again in every query, or
+  introduced once and kept.
+- **C.** m queries that each introduce 20 new names, kept across `pop` or dropped, to see whether names piling up slow
+  a solver down. This is the worst case for keeping names: none is ever used again.
+- **D.** cvc5 on the doubling chain as n grows.
+
+**Result.** Every answer was correct.
+
+A: the three encodings take the same time, to within noise, on every family and size, on both solvers. For example:
+
+| Family, n | z3 valid (`let` / `define-fun` / `:named`) | cvc5 valid (same order) |
+|---|---|---|
+| `bool`, 5000 | 13.19 / 13.24 / 13.27 | 0.96 / 1.03 / 0.96 |
+| `ite`, 1000 | 1.52 / 1.51 / 1.51 | timeout (all three) |
+| `dbl`, 5000 | 0.013 / 0.018 / 0.017 | timeout (all three) |
+
+B (seconds for all m queries):
+
+| Variant | n=1000, m=1000: z3 | cvc5 | n=5000, m=100: z3 | cvc5 |
+|---|---|---|---|---|
+| `let`, sent again every query | 1.34 | 2.52 | 0.77 | 1.24 |
+| `:named`, introduced again every query | 1.75 | 2.86 | 1.04 | 1.43 |
+| `define-fun` inside each `push`, sent again | 1.91 | 7.79 | 1.11 | 5.58 |
+| **`:named`, kept across `pop`** | **0.45** | **0.71** | **0.30** | **0.33** |
+| `define-fun`, kept across `pop` | 0.45 | 1.42 | 0.30 | 0.71 |
+| `define-fun` at top level | 0.45 | 1.43 | 0.30 | 0.78 |
+
+Turning on `:global-declarations` by itself changes nothing (`let` with the option on: 1.34 and 2.54).
+
+C (seconds for all m queries):
+
+| m (names created) | `:named` dropped: z3 | kept: z3 | dropped: cvc5 | kept: cvc5 |
+|---|---|---|---|---|
+| 1000 (20K) | 0.045 | 0.060 | 0.12 | 0.12 |
+| 4000 (80K) | 0.18 | 0.31 | 0.53 | 0.57 |
+| 16000 (320K) | 0.70 | 1.53 | 2.79 | 2.56 |
+
+`define-fun` behaves like `:named` on z3, and is slower on cvc5 (16000 queries: 3.6 s dropped, 5.7 s kept).
+
+D: cvc5 takes 0.016, 0.057, 0.20, 0.78 and 3.1 s for n = 16, 18, 20, 22, 24; z3 takes 0.003 s throughout.
+
+**Supports.**
+- Inside one assertion the choice doesn't matter: both solvers build the same internal DAG from all three.
+- Across queries, keeping shared terms in the solver is 3 to 4 times faster than sending them again, on both solvers.
+  `:named` is the fastest way to do it on cvc5 (2x faster than `define-fun`), ties on z3, and needs no sort, so S1's
+  terms don't have to carry sorts. Hence: share repeated closed subterms with `:named`, keep the names across `pop`
+  with `:global-declarations`, and remember in the solver session which terms already have names (S1, S2).
+- Names that pile up cost z3 something (about twice as slow after 320K unused names) and cost cvc5 nothing. Only
+  subterms that actually repeat should get names; this is not a reason to drop them at `pop`.
+- `define-fun` sent again in every scope is the worst option on cvc5.
+- D is a separate finding: cvc5 expands a shared arithmetic sum into a tree internally (its time doubles with each
+  step of n), whatever the encoding. No textual sharing avoids that. Worth remembering when B1 compares the solvers.
+
+**Caveats.** Synthetic families. In B, the hypothesis is asserted again in every query; F4 avoids much of that with
+solver scopes that follow the tree, so B shows the cost per resend, not how often resends happen. `:named` can't be
+introduced inside a binder on cvc5 ("Cannot name a term in a binder"); z3 accepts it. Names introduced earlier may
+be used inside binders on both.

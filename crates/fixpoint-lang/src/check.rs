@@ -1,4 +1,5 @@
-//! Sort checking: elaborated sorts, unification and the environment, all owned by a per-task [`Context`].
+//! Sort checking and elaboration: elaborated sorts, unification, the environment and the elaborated IR, all owned
+//! by a per-task [`Context`].
 //!
 //! Elaborated sorts are separate from the parsed sorts of [`crate::syntax::sort`]: they have no spans and their names
 //! are resolved. A [`Sort`] is a `Copy` handle to a sort hash-consed in a [`Context`], so equal sorts are equal
@@ -12,9 +13,19 @@
 //!
 //! The context also has the sort constructors, declared by name, and the environment of global names ([`Global`]).
 //! Parsed sorts become sorts of the context by [`Context::lower_sort`] and [`Context::lower_scheme`].
+//!
+//! Elaboration turns the parsed expressions of an item into the IR of [`ir`], in the context's [`ir::Arena`], in
+//! three steps: check infers the sorts of each expression and records them, resolve resolves them once for the
+//! item, and build translates each expression. No expression is checked twice. [`Context::elab_expr`] elaborates
+//! one expression as an item of its own. Once elaboration is done, [`Context::take_arena`] moves the IR out.
 
+mod build;
+mod elab;
 mod env;
+mod infer;
+pub mod ir;
 mod lower;
+mod scope;
 mod unify;
 
 pub use env::{DataCtor, Field, Global, GlobalKind};
@@ -111,8 +122,8 @@ pub struct Scheme {
     pub sort: Sort,
 }
 
-/// The state of sort checking for one task: the hash-consed sorts, the inference variables, the sort
-/// constructors and the environment.
+/// The state of sort checking and elaboration for one task: the hash-consed sorts, the inference variables, the
+/// sort constructors, the environment and the elaborated IR.
 pub struct Context {
     /// The sorts: [`Sort`] `n` is the `n`th.
     sorts: IndexSet<SortKind, FxBuildHasher>,
@@ -126,6 +137,12 @@ pub struct Context {
     globals: IndexMap<Symbol, Global, FxBuildHasher>,
     /// The constructors of the datatypes defined so far.
     datatypes: FxHashMap<SortCtor, Vec<DataCtor>>,
+    /// The IR elaborated so far.
+    arena: ir::Arena,
+    /// The variables in scope where elaboration is.
+    scope: scope::Scope,
+    /// What the check step found about the nodes of the task being elaborated.
+    facts: elab::Facts,
 }
 
 /// The handle of the entry at `index` of one of the context's tables.
@@ -149,6 +166,9 @@ impl Context {
             sort_ctors: IndexMap::default(),
             globals: IndexMap::default(),
             datatypes: FxHashMap::default(),
+            arena: ir::Arena::default(),
+            scope: scope::Scope::default(),
+            facts: elab::Facts::default(),
         };
         for (sort, kind) in [
             (Sort::INT, SortKind::Int),
@@ -159,6 +179,16 @@ impl Context {
             debug_assert_eq!(made, sort);
         }
         cx
+    }
+
+    /// The IR elaborated so far.
+    pub fn arena(&self) -> &ir::Arena {
+        &self.arena
+    }
+
+    /// Moves out the IR elaborated so far, leaving an empty arena.
+    pub fn take_arena(&mut self) -> ir::Arena {
+        std::mem::take(&mut self.arena)
     }
 
     /// The sort of `kind`.

@@ -731,11 +731,11 @@ context's; an undeclared sort name is an opaque constructor, as in LF.
 2. Qualifiers, whose sort variables stay abstract, and constraints.
 3. Global checks: unbound variables, duplicate names, irregular datatypes.
 
-Each expression goes through three steps: *check* walks it once, unifying, and records each node's sort and what its
-names refer to in side tables indexed by the parser's `NodeId`s; *resolve* resolves each recorded sort, defaulting
-integer literals to `Int`; *build* translates it into the IR from these final facts. LF's `elab` infers the same
-subexpression repeatedly; don't copy that. Elaboration extends L3's `check::Context`, and declares datatypes before it
-lowers any sort.
+The expressions of each item go through three steps: *check* walks each once, unifying, and records each node's sort
+and what its names refer to in side tables indexed by the parser's `NodeId`s; *resolve*, once per item, resolves each
+recorded sort, defaulting integer literals to `Int`; *build* translates each into the IR from these final facts. LF's
+`elab` infers the same subexpression repeatedly; don't copy that. Elaboration extends L3's `check::Context`, and
+declares datatypes before it lowers any sort.
 
 *Refs:* LF `SortCheck.hs` (`elab*`, `check*`), `Solver/Sanitize.hs`.
 *Accept:* `neg/T523` and `neg/test04` give the right error and position; `neg/irregular_adt_00` is rejected.

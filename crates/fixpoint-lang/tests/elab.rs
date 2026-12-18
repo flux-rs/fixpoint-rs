@@ -1,0 +1,252 @@
+//! Tests of the elaboration of expressions, one per rule. The IR is printed as `Arena::display` writes it: `^n` is
+//! a bound variable, `f[sort..]` an instance, and `(apply f e)` an application of a function-sorted value.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::parse_one;
+use fixpoint_lang::check::{Context, Global, GlobalKind, Sort};
+use fixpoint_lang::symbol::Symbol;
+
+/// The globals of the tests, and their sorts.
+const GLOBALS: &[(&str, &str)] = &[
+    ("b", "bool"),
+    ("i", "int"),
+    ("x", "real"),
+    ("f", "(func 0 (int) int)"),
+    ("g", "(func 0 (int int) int)"),
+    ("r", "(func 0 (real) real)"),
+    ("id", "(func 1 (@(0)) @(0))"),
+    ("zero", "(func 1 () @(0))"),
+];
+
+/// A context with the [`GLOBALS`].
+fn context() -> Context {
+    let mut cx = Context::new();
+    for (name, src) in GLOBALS {
+        let sort = parse_one(src, |p, e| p.sort(e)).unwrap();
+        let sort = cx.lower_scheme(&sort).unwrap();
+        let kind = GlobalKind::Constant;
+        cx.add_global(Symbol::intern(name), Global { sort, kind })
+            .unwrap();
+    }
+    cx
+}
+
+/// Elaborates `src` expecting `expected`, and prints the IR and its sort, or the error with its position.
+fn elab(src: &str, expected: Option<Sort>) -> Result<[String; 2], String> {
+    let mut cx = context();
+    let e = parse_one(src, |p, e| p.expr(e)).unwrap();
+    let id = cx
+        .elab_expr(&e, expected)
+        .map_err(|err| err.display(src).to_string())?;
+    let arena = cx.take_arena();
+    let sort = cx.display(arena.sort(id)).to_string();
+    Ok([arena.display(&cx, id).to_string(), sort])
+}
+
+/// Checks that each `(src, printed)` elaborates to `printed`, and each `(src, error)` of `errors` fails so.
+fn check(cases: &[(&str, &str)], errors: &[(&str, &str)]) {
+    for (src, printed) in cases {
+        let [ir, _] = elab(src, None).unwrap_or_else(|err| panic!("{src}: {err}"));
+        assert_eq!(&ir, printed, "{src}");
+    }
+    for (src, error) in errors {
+        assert_eq!(&elab(src, None).unwrap_err(), error, "{src}");
+    }
+}
+
+/// The sort of `src`, where a value of `expected` is expected if given.
+fn sort(src: &str, expected: Option<Sort>) -> String {
+    let [_, sort] = elab(src, expected).unwrap();
+    sort
+}
+
+/// A variable bound around it is its de Bruijn index, the innermost 0; any other is a global.
+#[test]
+fn variables() {
+    let cases = [
+        (
+            "(forall ((y Int) (z Int)) (< y z))",
+            "(forall ((y Int) (z Int)) (< ^1 ^0))",
+        ),
+        (
+            "(exists ((i Bool)) (forall ((y Int)) i))",
+            "(exists ((i Bool)) (forall ((y Int)) ^1))",
+        ),
+        (
+            "(and b (let ((y 1)) (= y i)))",
+            "(and b (let ((y 1)) (= ^0 i)))",
+        ),
+    ];
+    let errors = [(
+        "(and b\n  (forall ((y Int)) true) (= y 1))",
+        "2:30: unbound variable `y`",
+    )];
+    check(&cases, &errors);
+}
+
+/// A polymorphic global is instantiated at the sorts its uses take. A sort left open is an error, unlike in LF,
+/// which takes it as `Int`.
+#[test]
+fn instances() {
+    let cases = [
+        (
+            "(= (id b) (id (id true)))",
+            "(= (id[Bool] b) (id[Bool] (id[Bool] true)))",
+        ),
+        ("(= zero x)", "(= zero[Real] x)"),
+    ];
+    let errors = [("(= zero zero)", "1:4: cannot infer sort")];
+    check(&cases, &errors);
+}
+
+/// Arithmetic takes numbers of one sort, `Int` or `Real`, which is its sort; `mod` takes `Int`s. `Int` and
+/// `Real` don't mix.
+#[test]
+fn arithmetic() {
+    let cases = [
+        ("(+ i 1)", "(+ i 1)"),
+        ("(- x 1)", "(- x 1)"),
+        ("(/ x 2.0)", "(/ x 2.0)"),
+        ("(mod i 2)", "(mod i 2)"),
+        ("(- x)", "(- x)"),
+    ];
+    let errors = [
+        ("(+ i x)", "1:6: cannot unify `Real` with `Int`"),
+        ("(+ b b)", "1:4: expected a number, found `Bool`"),
+        ("(- b)", "1:4: expected a number, found `Bool`"),
+        ("(mod x 2)", "1:6: cannot unify `Real` with `Int`"),
+    ];
+    check(&cases, &errors);
+    assert_eq!(sort("(* 2 x)", None), "Real");
+    assert_eq!(sort("(mod 7 2)", None), "Int");
+}
+
+/// An integer literal is of the numeric sort its context gives it, else `Int`.
+#[test]
+fn integer_literals() {
+    assert_eq!(sort("1", Some(Sort::REAL)), "Real");
+    assert_eq!(sort("(+ x 1)", None), "Real");
+    assert_eq!(sort("1", None), "Int");
+    assert_eq!(sort("(let ((y 1)) (- y))", None), "Int");
+    let error = "1:1: expected a number, found `Bool`";
+    assert_eq!(elab("1", Some(Sort::BOOL)).unwrap_err(), error);
+}
+
+/// Comparisons take two numbers of one sort.
+#[test]
+fn comparisons() {
+    let cases = [("(< i 1)", "(< i 1)"), ("(>= 1 x)", "(>= 1 x)")];
+    let errors = [
+        ("(< b 1)", "1:4: expected a number, found `Bool`"),
+        ("(> x i)", "1:6: cannot unify `Int` with `Real`"),
+    ];
+    check(&cases, &errors);
+}
+
+/// Equality unifies its operands.
+#[test]
+fn equality() {
+    let cases = [("(= i 1)", "(= i 1)"), ("(!= x 1)", "(!= x 1)")];
+    let errors = [
+        ("(= b 1)", "1:1: expected a number, found `Bool`"),
+        ("(= i x)", "1:1: cannot unify `Int` with `Real`"),
+    ];
+    check(&cases, &errors);
+}
+
+/// Operands of connectives, conditions and bodies of quantifiers are Booleans, unified at their own span.
+#[test]
+fn booleans() {
+    let cases = [
+        ("(=> b (not b))", "(=> b (not b))"),
+        ("(<=> (and) (or b false))", "(<=> (and) (or b false))"),
+    ];
+    let errors = [
+        ("(and b i)", "1:8: cannot unify `Int` with `Bool`"),
+        ("(if i 1 2)", "1:5: cannot unify `Int` with `Bool`"),
+        (
+            "(forall ((y Int)) y)",
+            "1:19: cannot unify `Int` with `Bool`",
+        ),
+    ];
+    check(&cases, &errors);
+    let error = "1:1: cannot unify `Int` with `Bool`";
+    assert_eq!(elab("(+ i 1)", Some(Sort::BOOL)).unwrap_err(), error);
+}
+
+/// The branches of `if` unify.
+#[test]
+fn ite() {
+    let cases = [("(if b i 1)", "(if b i 1)")];
+    let errors = [("(if b 1 true)", "1:1: expected a number, found `Bool`")];
+    check(&cases, &errors);
+    assert_eq!(sort("(if b 1 x)", None), "Real");
+}
+
+/// A global applied to all the arguments of its sort is a call; any other application applies a function-sorted
+/// value to one argument.
+#[test]
+fn applications() {
+    let cases = [
+        ("(g i 1)", "(g i 1)"),
+        ("(f (f i))", "(f (f i))"),
+        ("(g i)", "(apply g i)"),
+        ("(r 1)", "(r 1)"),
+        ("(id f 1)", "(apply (id[(func 0 (Int) Int)] f) 1)"),
+        (
+            "(forall ((h (func 0 (int) int))) (= (h 1) 2))",
+            "(forall ((h (func 0 (Int) Int))) (= (apply ^0 1) 2))",
+        ),
+    ];
+    let errors = [
+        ("(f b)", "1:4: cannot unify `Bool` with `Int`"),
+        ("(r i)", "1:4: cannot unify `Int` with `Real`"),
+        ("(i 1)", "1:2: cannot unify `Int` with `(func 0 (?0) ?1)`"),
+    ];
+    check(&cases, &errors);
+    assert_eq!(sort("(g 1)", None), "(func 0 (Int) Int)");
+}
+
+/// `let` binds its value's sort; `lam` makes a function.
+#[test]
+fn binders() {
+    let cases = [
+        ("(let ((y i)) (+ y 1))", "(let ((y i)) (+ ^0 1))"),
+        (
+            "(let ((y 1)) (let ((y b)) y))",
+            "(let ((y 1)) (let ((y b)) ^0))",
+        ),
+        ("((lam (y Int) y) 1)", "(apply (lam (y Int) ^0) 1)"),
+    ];
+    check(&cases, &[]);
+    assert_eq!(sort("(lam (y Int) (> y 0))", None), "(func 0 (Int) Bool)");
+}
+
+/// A coercion is unchecked but for its source.
+#[test]
+fn coercions() {
+    let cases = [("(coerce Int Bool i)", "(coerce Int Bool i)")];
+    let errors = [(
+        "(coerce Int Bool b)",
+        "1:18: cannot unify `Bool` with `Int`",
+    )];
+    check(&cases, &errors);
+}
+
+/// Literals: strings are of sort `Str`, and solver literals of the sort they are written with.
+#[test]
+fn literals() {
+    let cases = [
+        ("(= \"s\" \"t\")", "(= \"s\" \"t\")"),
+        (
+            "(lit \"#x01\" (BitVec Size8))",
+            "(lit \"#x01\" (BitVec Size8))",
+        ),
+    ];
+    check(&cases, &[]);
+    assert_eq!(sort("\"s\"", None), "Str");
+    assert_eq!(sort("2.5", None), "Real");
+}

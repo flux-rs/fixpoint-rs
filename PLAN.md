@@ -17,8 +17,9 @@ PR-sized tasks that can be delegated independently.
 
 The experiments behind the decisions below are in `experiments/`; its README maps each decision to its evidence.
 
-**Out of scope:** PLE and everything that only serves it (`define`, `match`, `--rewrite`, `--fuel`, the interpreter),
-the `.fq` format, `--eliminate=existentials`, and proof certificates.
+**Out of scope:** PLE and everything that only serves it (the `define` and `match` items, `--rewrite`, `--fuel`, the
+interpreter), LF's `(fixpoint "--flag")` option lines, the `.fq` format, `--eliminate=existentials`, and proof
+certificates.
 
 ---
 
@@ -84,7 +85,7 @@ trait Embedding {
     type Tag:  Clone;
     type SortSubst: Default + Clone;
 
-    /// Declarations the problem needs (datatypes, constants, define-funs); returns its axioms, which the core asserts
+    /// Declarations the task needs (datatypes, constants, define-funs); returns its axioms, which the core asserts
     /// before any push.
     fn preamble<C: EncodeCx>(&self, cx: &mut C) -> Result<Vec<C::Term>>;
     fn encode_sort<C: EncodeCx>(&self, s: &Self::Sort, cx: &mut C) -> Result<C::Sort>;
@@ -170,7 +171,7 @@ generic; its encoding methods are, so the core is monomorphized once per backend
 
 `EncodeCx` contains no solver operations (those are S2's `Solver`) and no core state (that goes in `Env`, which the
 core builds). In particular it has no axioms: an axiom is an assertion the core makes. `preamble` returns the
-problem's axioms, and an axiom found while encoding (L6) is handed to the core through `Env`.
+task's axioms, and an axiom found while encoding (L6) is handed to the core through `Env`.
 
 **Lifetime.** An `EncodeCx` (an arena, a z3 context, a cvc5 term manager) lives for one fixpoint solve: the driver
 (D1) makes a fresh one for each solve, and the preamble is declared again. Nothing is freed while it lives; terms,
@@ -200,9 +201,10 @@ The difference is observable. This is *safe* in LF and must be *unsafe* with `Ex
   (forall ((y Int) ($k y)) ((= y x))))))
 ```
 
-**Effect on the regression suite.** I rewrote every test so that no two heads share binders (which removes padding)
-and ran LF on the result (`experiments/02-padding`). Exactly two verdicts changed: `pos/constant.smt2` and `pos/icfp17-ex2.smt2`. Those two need
-`Padding::Scope`; every other test should pass with the default.
+**Effect on the regression suite.** I rewrote every test so that no two heads share binders (which removes padding) and
+ran LF on the result (`experiments/02-padding`). Exactly two verdicts changed: `pos/constant.smt2` and
+`pos/icfp17-ex2.smt2`. Those two need `Padding::Scope`, which they set with `(set-option :padding scope)` (L2); every
+other test should pass with the default.
 
 Padding applies only to eliminated kvars. Cut kvars always range over their declared arguments.
 
@@ -584,7 +586,7 @@ prefix too.
 *Depends on: C2.*
 
 `Qualifier` (parameters with sorts and wildcard flags, and a body) and the candidate table of 1.8, encoded through
-`Env`. Function-sorted arguments are used only if an option allows it, as with LF's `--allowhoqs`.
+`Env`. Function-sorted arguments are used only if the option `:higher-order-qualifiers` allows it (LF's `--allowhoqs`).
 
 *Refs:* LF `Solver/Solution.hs`.
 *Accept:* candidate lists for `self_args` of 0, 1, 2 and all; repeated sort variables; duplicate removal. Wildcards
@@ -634,8 +636,8 @@ bytes sent.
 ### F5. Scraping qualifiers — M
 *Depends on: F2.*
 
-`Inspect`, and scraping from nothing, heads, or heads and guards. At most 3 parameters, as in LF. Deduplicate up to
-renaming of parameters.
+`Inspect`, and scraping from nothing, heads, or heads and guards, as the option `:scrape none|head|both` says (L2). At
+most 3 parameters, as in LF. Deduplicate up to renaming of parameters.
 
 *Refs:* LF `Horn/Info.hs`. The paper describes additional levels; leave room in the option type but don't build them.
 *Accept:* toy versions of `scrape00` to `scrape03`.
@@ -684,14 +686,26 @@ Each parsed expression gets a `NodeId`, dense within a task, which indexes L4's 
 *Refs:* LF `Horn/Parse.hs`, as a reference for the syntax.
 *Accept:* round trip through a printer; good error positions.
 
-### L2. Problems — M
+### L2. Tasks — M
 *Depends on: L1.*
 
-`qualif`, `constraint` (several are conjoined), `var` with `:self` (default `min(1, arity)`), `constant`, `distinct`,
-`define_fun`, `datatype`, `numeric`, `cut`, `axiom`, and `(fixpoint "option")`. `define`, `match` and PLE options give
-an *unsupported* error. Other unknown options are an error, not silently ignored.
+`qualif`, `constraint` (several are conjoined), `var` with `:self` (default `min(1, arity)`), `declare-const`,
+`distinct`, `define-fun`, `declare-datatype`, `cut`, `axiom`, and options, parsed into a `Task`: its items in source
+order, with spans and unresolved names. LF's `constant`, `define_fun` and `datatype` are written with SMT-LIB's names,
+and a datatype with SMT-LIB's syntax, `par` included. Kvar applications occur only in constraints, never in expressions.
 
-*Accept:* every file in `tests/horn` either parses or is reported unsupported, exactly as their directives say.
+Options use SMT-LIB's command syntax, with our own options and typed values, one way to write each:
+
+- `(set-option :eliminate-non-cut true|false)`, by default `true`: the kvars that aren't cut are eliminated.
+- `(set-option :padding explicit|scope)`, by default `explicit` (1.5).
+- `(set-option :scrape none|head|both)`, by default `none` (F5).
+- `(set-option :higher-order-qualifiers true|false)`, by default `false` (F1).
+
+An unknown option or value, or an option set twice, is an error. So is any other item, `define` and `match` (PLE),
+LF's `numeric` sorts and LF's `fixpoint` option lines included: there is no separate kind of error for unsupported
+input; the tests that use `numeric` are in `tests/horn/pending/`.
+
+*Accept:* every file in `tests/horn/{pos,neg}` parses. The three `error` files parse; their errors come from L4.
 
 ### L3. Sorts and unification — M
 *Depends on: L1.*
@@ -715,8 +729,7 @@ One pass infers into mutable sort variables and one pass resolves them. LF's `el
 repeatedly; don't copy that.
 
 *Refs:* LF `SortCheck.hs` (`elab*`, `check*`), `Solver/Sanitize.hs`.
-*Accept:* `neg/T523` and `neg/test04` give the right error and position; a PLE-free copy of `irregular_adt_00` is
-rejected; a deeply nested expression elaborates in linear time.
+*Accept:* `neg/T523` and `neg/test04` give the right error and position; `neg/irregular_adt_00` is rejected.
 
 ### L5. Encoding the built-in language — M
 *Depends on: L4, C2.*
@@ -754,12 +767,13 @@ Quantified axioms with `:pattern`, and unquantified ones. `preamble` returns the
 ### T1. CLI and regression harness — M
 *Depends on: D1, L5. Commits: (1) CLI; (2) harness.*
 
-- `fixpoint [options] file`: solver choice and path, padding, elimination, timeout, and
-  scraping once F5 is merged. Options in the file's
-  `(fixpoint ..)` lines apply too. Exit codes: 0 safe, 1 unsafe, 2 error.
-- LF's `--eliminate` values map as follows: `horn` and `some` eliminate the acyclic kvars; `none` turns fusion off.
-- The harness runs every test file on z3 and cvc5 and compares the **outcome kind**. Files that need an unmerged
-  task (F5, F6, L6, L7) go in an explicit list that fails if an entry starts passing.
+- `fixpoint [options] file`: solver choice and path, padding, elimination, timeout, and scraping once F5 is merged.
+  The file's `set-option`s (L2) apply too, and the command line overrides them. Exit codes: 0 safe, 1 unsafe, 2 error.
+- Elimination of the kvars that aren't cut is on by default (`:eliminate-non-cut`); off, every kvar is solved by
+  predicate abstraction.
+- The harness runs every test file on z3 and cvc5 and compares the **outcome kind**. It passes no options: files set
+  their own. Files that need an unmerged task (F5, F6, L6, L7) go in an explicit list that fails if an entry starts
+  passing.
 
 *Accept:* everything outside that list passes. After F5, F6, L6 and L7 the list is empty.
 
@@ -780,7 +794,7 @@ global, constructor), application with sort arguments, quantifiers. No string na
 
 This is the real test of 1.4, so do it right after D1. Changes it forces in `Embedding` go in separate PRs.
 
-*Accept:* it solves a problem with cut and eliminated kvars; the PR lists every place where the trait was awkward.
+*Accept:* it solves a task with cut and eliminated kvars; the PR lists every place where the trait was awkward.
 
 ### B1. Benchmarks and encoding defaults — M
 *Depends on: T1.*
@@ -797,7 +811,7 @@ binders (1.7). Measure F3's batched weakening against one query per candidate, a
 ### B2. Differential testing against LF — M
 *Depends on: T1.*
 
-Generate random well-sorted `.smt2` problems, compare with LF using `Padding::Scope`, and shrink disagreements. Known
+Generate random well-sorted `.smt2` tasks, compare with LF using `Padding::Scope`, and shrink disagreements. Known
 and intended differences are listed in the repository with reasons.
 
 ---

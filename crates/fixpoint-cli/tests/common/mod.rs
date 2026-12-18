@@ -17,11 +17,14 @@ pub fn horn_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/horn")
 }
 
-/// Every `.smt2` file under `tests/horn/{pos,neg}`, as paths relative to `tests/horn`, sorted.
+/// Every `.smt2` file under `tests/horn/{pos,neg}` and `tests/horn/pending/{pos,neg}`, as paths relative to
+/// `tests/horn`, sorted. A pending directory may be missing, when no test is pending.
 pub fn test_files() -> Vec<String> {
     let mut files = Vec::new();
-    for dir in ["pos", "neg"] {
-        let entries = std::fs::read_dir(horn_dir().join(dir)).expect("read test directory");
+    for dir in ["pos", "neg", "pending/pos", "pending/neg"] {
+        let Ok(entries) = std::fs::read_dir(horn_dir().join(dir)) else {
+            continue;
+        };
         for entry in entries {
             let name = entry.expect("directory entry").file_name();
             let name = name.into_string().expect("UTF-8 file name");

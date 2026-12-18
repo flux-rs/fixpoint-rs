@@ -1,15 +1,16 @@
-//! What the parsers of sorts and expressions share: [`Parser`], identifiers and keywords.
+//! What the parsers share: [`Parser`], identifiers and keywords.
 
 use std::cell::Cell;
 use std::fmt;
 
 use super::expr::NodeId;
-use super::lexer::AtomKind;
+use super::lexer::{AtomKind, unescape};
 use super::sexp::{SExpr, SExprKind, SExprs};
 use super::span::{Error, Result, Span};
 use crate::symbol::Symbol;
 
-/// Parses sorts and expressions out of the s-expressions of one source, numbering the expressions.
+/// Parses sorts, expressions, constraints and tasks out of the s-expressions of one source, numbering the
+/// expressions.
 pub struct Parser<'a> {
     file: &'a SExprs<'a>,
     /// The number of expressions parsed so far.
@@ -114,6 +115,25 @@ impl<'a> Parser<'a> {
             ));
         }
         Ok(Ident { name, span: e.span })
+    }
+
+    /// `e` as a kvar `$k`, named `k`.
+    pub fn kvar(&self, e: &SExpr) -> Result<Ident> {
+        match self.atom(e) {
+            Some((AtomKind::KVar, text)) => Ok(Ident {
+                name: Symbol::intern(&text[1..]),
+                span: e.span,
+            }),
+            _ => Err(self.expected("a kvar `$k`", e)),
+        }
+    }
+
+    /// The contents of the string literal `e`, unescaped.
+    pub fn string(&self, e: &SExpr) -> Result<String> {
+        match self.atom(e) {
+            Some((AtomKind::Str, text)) => Ok(unescape(text)),
+            _ => Err(self.expected("a string", e)),
+        }
     }
 
     /// `e` as a numeral that fits a `u32`.

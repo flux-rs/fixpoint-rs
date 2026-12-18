@@ -4,6 +4,8 @@
 mod parse;
 mod print;
 
+pub(crate) use print::List;
+
 use super::parser::Ident;
 use super::sort::Sort;
 use super::span::Span;
@@ -157,7 +159,7 @@ impl Quantifier {
     }
 }
 
-/// `(x sort)`: a variable bound by a quantifier or `lam`.
+/// `(x sort)`: a variable bound by a quantifier or `lam`, or a parameter or field of a declaration.
 #[derive(Debug)]
 pub struct Binder {
     /// The variable.

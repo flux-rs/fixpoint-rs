@@ -185,6 +185,7 @@ symbols! {
         ge: ">=",
         imp: "=>",
         iff: "<=>",
+        bang: "!",
     }
     others {
         Int: "Int",
@@ -193,6 +194,18 @@ symbols! {
         int: "int",
         bool: "bool",
         real: "real",
+        qualif: "qualif",
+        constraint: "constraint",
+        var: "var",
+        declare_const: "declare-const",
+        distinct: "distinct",
+        define_fun: "define-fun",
+        declare_datatype: "declare-datatype",
+        par: "par",
+        cut: "cut",
+        axiom: "axiom",
+        set_option: "set-option",
+        tag: "tag",
     }
 }
 

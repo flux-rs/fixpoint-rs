@@ -154,7 +154,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `((x sort)..)`
-    fn binders(&self, e: &'a SExpr) -> Result<Vec<Binder>> {
+    pub(crate) fn binders(&self, e: &'a SExpr) -> Result<Vec<Binder>> {
         let items = self
             .list(e)
             .ok_or_else(|| self.expected("a list of binders `(x sort)`", e))?;
@@ -162,7 +162,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `(x sort)`
-    fn binder(&self, e: &'a SExpr) -> Result<Binder> {
+    pub(crate) fn binder(&self, e: &'a SExpr) -> Result<Binder> {
         match self.list(e) {
             Some([name, sort]) => Ok(Binder {
                 name: self.ident(name)?,

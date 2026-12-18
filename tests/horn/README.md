@@ -30,3 +30,8 @@ Unknown directives are an error.
 LF only checks exit codes, and it exits with 1 for both "unsafe" and errors, so several `neg/` files pass there through
 an error. The directives record the outcome each file should actually have. For example `neg/test03` is `unsafe` here,
 although LF crashes on it.
+
+## Pending tests
+
+`pending/pos` and `pending/neg` hold tests that need something not supported, such as LF's `numeric` sorts. A pending
+test must not have its expected outcome yet, so the tests fail when it does: then move it back to `pos/` or `neg/`.

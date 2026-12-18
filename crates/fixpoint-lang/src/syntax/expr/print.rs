@@ -18,11 +18,9 @@ impl fmt::Display for Expr {
             ExprKind::Ite(es) => write!(f, "(if {} {} {})", es[0], es[1], es[2]),
             ExprKind::App(fun, args) => list(f, fun, args),
             ExprKind::Quant(q, binders, body) => {
-                write!(f, "({} ", q.as_str())?;
-                fmt_binders(f, binders)?;
-                write!(f, " {body})")
+                write!(f, "({} {} {body})", q.as_str(), List(binders))
             }
-            ExprKind::Lam(Binder { name, sort }, body) => write!(f, "(lam ({name} {sort}) {body})"),
+            ExprKind::Lam(binder, body) => write!(f, "(lam {binder} {body})"),
             ExprKind::Let(x, es) => write!(f, "(let (({x} {})) {})", es[0], es[1]),
             ExprKind::Coerce(sorts, e) => write!(f, "(coerce {} {} {e})", sorts[0], sorts[1]),
         }
@@ -35,14 +33,24 @@ impl fmt::Debug for Expr {
     }
 }
 
-/// Writes `((x sort)..)`.
-fn fmt_binders(f: &mut fmt::Formatter<'_>, binders: &[Binder]) -> fmt::Result {
-    f.write_str("(")?;
-    for (i, Binder { name, sort }) in binders.iter().enumerate() {
-        let sep = if i > 0 { " " } else { "" };
-        write!(f, "{sep}({name} {sort})")?;
+impl fmt::Display for Binder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "({} {})", self.name, self.sort)
     }
-    f.write_str(")")
+}
+
+/// Displays `(a b ..)`.
+pub(crate) struct List<'a, T>(pub &'a [T]);
+
+impl<T: fmt::Display> fmt::Display for List<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(")?;
+        for (i, item) in self.0.iter().enumerate() {
+            let sep = if i > 0 { " " } else { "" };
+            write!(f, "{sep}{item}")?;
+        }
+        f.write_str(")")
+    }
 }
 
 /// Writes `(head es..)`.

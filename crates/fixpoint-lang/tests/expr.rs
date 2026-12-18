@@ -105,7 +105,7 @@ fn errors() {
         ("(f\n  $k0)", "2:3: expected an expression, found `$k0`"),
         (
             "(! x :pattern)",
-            "1:6: expected an expression, found `:pattern`",
+            "1:2: expected an identifier, found the keyword `!`",
         ),
         ("(f @(0))", "1:4: expected an expression, found `@(0)`"),
         (

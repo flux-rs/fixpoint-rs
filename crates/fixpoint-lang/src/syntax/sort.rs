@@ -45,7 +45,7 @@ pub enum SortKind {
 }
 
 /// The built-in sorts named by a symbol.
-fn builtin(name: Symbol) -> Option<SortKind> {
+pub(super) fn builtin(name: Symbol) -> Option<SortKind> {
     match name {
         sym::Int | sym::int => Some(SortKind::Int),
         sym::Bool | sym::bool => Some(SortKind::Bool),
@@ -118,28 +118,44 @@ impl<'a> Parser<'a> {
     }
 }
 
-impl fmt::Display for Sort {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
+impl Sort {
+    /// The sort written with the sort variable `@(i)` as `params[i]`, as in the fields of a datatype, whose
+    /// parameters are named; a variable past `params` is written `@(i)`.
+    pub fn display_with<'s>(&'s self, params: &'s [Ident]) -> impl fmt::Display + 's {
+        fmt::from_fn(move |f| match &self.kind {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
             SortKind::Real => f.write_str("Real"),
-            SortKind::Var(n) => write!(f, "@({n})"),
+            SortKind::Var(n) => match params.get(*n as usize) {
+                Some(param) => write!(f, "{param}"),
+                None => write!(f, "@({n})"),
+            },
             SortKind::App(ctor, args) if args.is_empty() => write!(f, "{ctor}"),
             SortKind::App(ctor, args) => {
                 write!(f, "({ctor}")?;
-                args.iter().try_for_each(|arg| write!(f, " {arg}"))?;
+                args.iter()
+                    .try_for_each(|arg| write!(f, " {}", arg.display_with(params)))?;
                 f.write_str(")")
             }
-            SortKind::Func { params, args, ret } => {
-                write!(f, "(func {params} (")?;
+            SortKind::Func {
+                params: n,
+                args,
+                ret,
+            } => {
+                write!(f, "(func {n} (")?;
                 for (i, arg) in args.iter().enumerate() {
                     let sep = if i > 0 { " " } else { "" };
-                    write!(f, "{sep}{arg}")?;
+                    write!(f, "{sep}{}", arg.display_with(params))?;
                 }
-                write!(f, ") {ret})")
+                write!(f, ") {})", ret.display_with(params))
             }
-        }
+        })
+    }
+}
+
+impl fmt::Display for Sort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.display_with(&[]))
     }
 }
 

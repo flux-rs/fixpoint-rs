@@ -1,8 +1,8 @@
-//! The surface syntax of the `.smt2` Horn format: lexer, s-expression reader, and parsers and printers for sorts and
-//! expressions.
+//! The surface syntax of the `.smt2` Horn format: lexer, s-expression reader, and parsers and printers for sorts,
+//! expressions, constraints and tasks.
 //!
 //! liquid-fixpoint's parser (LF, `Horn/Parse.hs`) is the reference for the syntax only. Here a source is first read
-//! into s-expressions ([`sexp::read`]), and sorts and expressions are parsed from those.
+//! into s-expressions ([`sexp::read`]), and everything else is parsed from those; [`parse`] does both.
 //!
 //! # Lexical grammar
 //!
@@ -66,20 +66,84 @@
 //! number of arguments it is an error, never an application. `(- e)` is negation and `(- e1 e2)` subtraction. A
 //! list of one item is that item in parentheses: `(f)` is `f`, as LF has it and the corpus relies on.
 //!
+//! # Tasks
+//!
+//! ```text
+//! task       ::= item*
+//! item       ::= '(' 'qualif' name '(' param* ')' expr ')'          a qualifier
+//!              | '(' 'var' kvar '(' sort* ')' (':self' numeral)? ')'  a kvar and its sorts
+//!              | '(' 'constraint' constraint ')'
+//!              | '(' 'declare-const' name sort ')'
+//!              | '(' 'distinct' name sort ')'                     a constant distinct from the other distinct ones
+//!              | '(' 'define-fun' name '(' binder* ')' sort expr ')'
+//!              | '(' 'declare-datatype' name datatype ')'
+//!              | '(' 'cut' kvar ')'
+//!              | '(' 'axiom' axiom ')'
+//!              | '(' 'set-option' option ')'                      an option (below)
+//! option     ::= ':eliminate-non-cut' ('true' | 'false')
+//!              | ':padding' ('explicit' | 'scope')
+//!              | ':scrape' ('none' | 'head' | 'both')
+//!              | ':higher-order-qualifiers' ('true' | 'false')
+//! param      ::= '(' name sort ')'                                `x#` is a wildcard, named `x`
+//! datatype   ::= '(' ctor+ ')'
+//!              | '(' 'par' '(' name+ ')' '(' ctor+ ')' ')'        with sort parameters
+//! ctor       ::= '(' name binder* ')'                             a constructor and its fields
+//! axiom      ::= '(' 'forall' '(' binder* ')' '(' '!' expr (':pattern' '(' expr* ')')* ')' ')'
+//!              | expr
+//!
+//! constraint ::= '(' 'and' constraint* ')'
+//!              | '(' 'forall' '(' binder pred ')' constraint ')'
+//!              | '(' 'tag' pred string ')'                        a head with a tag
+//!              | pred                                             a head
+//! pred       ::= '(' expr ')'
+//!              | '(' kvar expr* ')'
+//!              | '(' 'and' pred* ')'
+//! ```
+//!
+//! The constraint of a task is the conjunction of its `constraint` items. `:self n` says that the first `n`
+//! arguments of the kvar are its self arguments; by default, `min(1, arity)`. Kvars occur only in predicates, never
+//! inside expressions, and a predicate `(and p..)` is flattened into its conjuncts.
+//!
+//! `declare-const`, `define-fun` and `declare-datatype` are SMT-LIB's commands, over the sorts and expressions
+//! above. As in SMT-LIB, the sort parameters of a datatype are named by `par`, and its fields refer to them by name,
+//! never as `@(n)`; the parser replaces the `i`th parameter by `@(i)`.
+//!
+//! An item not in the grammar is an error, `define` and `match` (which only PLE uses), LF's `numeric` and LF's
+//! `fixpoint` included.
+//!
+//! The options, [`TaskOption`], say how to solve the task; the CLI (T1) overrides the ones set in the file. Each may
+//! be set once, and an unknown option or value is an error.
+//!
+//! - `:eliminate-non-cut`: whether the kvars that aren't cut are solved exactly, by elimination (`true`, the
+//!   default), or, like the cut ones, by predicate abstraction (`false`).
+//! - `:padding`: the [`Padding`] of eliminated kvars, `explicit` (the default) or `scope` (PLAN 1.5).
+//! - `:scrape`: where qualifiers are scraped from: `none` (the default), `head`s, or `both` heads and guards (F5).
+//! - `:higher-order-qualifiers`: whether qualifier parameters range over function-sorted arguments too (F1); by
+//!   default, `false`. It replaces LF's `--allowhoqs`; LF's `--allowho` has no equivalent, since higher-order
+//!   values are always allowed (L6).
+//!
 //! # Keywords
 //!
-//! The words with a meaning in the grammar can't be names: `true false if let lit coerce not and or forall exists
-//! lam mod func`, and the operators `+ - * / = != < <= > >= => <=>`.
+//! The words with a meaning in the grammar of expressions can't be names: `true false if let lit coerce not and or
+//! forall exists lam mod func`, and the operators `+ - * / = != < <= > >= => <=>`. Nor can `!`, which marks the
+//! patterns of an axiom. The words that start items, and `tag`, can.
 
+pub mod constraint;
 pub mod expr;
 pub mod lexer;
 pub mod parser;
 pub mod sexp;
 pub mod sort;
 pub mod span;
+pub mod task;
 
+pub use constraint::{Constraint, ConstraintKind, KVarApp, Pred};
 pub use expr::{BinOp, Binder, Expr, ExprKind, Lit, NodeId, Quantifier};
 pub use parser::{Ident, Parser};
 pub use sexp::{SExpr, SExprKind, SExprs, read};
 pub use sort::{Sort, SortKind};
 pub use span::{Error, Result, Span};
+pub use task::{
+    Axiom, ConstDecl, DataCtor, DataDecl, DefineFun, Item, ItemKind, KVarDecl, Padding, QualParam,
+    Qualifier, Scrape, Task, TaskOption, parse,
+};

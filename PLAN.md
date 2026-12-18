@@ -28,9 +28,10 @@ the `.fq` format, `--eliminate=existentials`, and proof certificates.
 
 ```
 crates/
-  fixpoint-smt/    SMT term IR, declarations, solver trait, z3/cvc5 process backends, z3 bindings (feature)
-  fixpoint-core/   Lang trait, constraint tree, graph, zap (fusion), fix (predicate abstraction), driver
-  fixpoint-lang/   built-in language: .smt2 parser, sorts, sort checking/elaboration, impl of Lang
+  fixpoint-smt/    EncodeCx trait, term arena and printer, solver trait, z3/cvc5 process backends, z3 and cvc5
+                   bindings (features)
+  fixpoint-core/   Embedding trait, constraint tree, graph, zap (fusion), fix (predicate abstraction), driver
+  fixpoint-lang/   built-in language: .smt2 parser, sorts, sort checking/elaboration, impl of Embedding
   fixpoint-cli/    the `fixpoint` binary and the regression harness
 ```
 
@@ -46,7 +47,8 @@ crates/
 | Solutions of eliminated kvars are re-expanded as a new expression tree at every use | Solutions stay as a shared DAG and are encoded once per needed instance (1.6) |
 | Substitution rewrites expressions, with renaming passes (`uniq`, `renameAll`, `wfcUniqify`) to avoid capture | Never substitute into expressions. Encode them under an environment (1.4). |
 | Names are strings with structure encoded in them (`nnf_arg$##k##0##k`) | Dense integer ids inside; client names are an associated type |
-| One solver round trip per candidate qualifier | One query for all candidates of a head, with models to discard many at once (F3) |
+| One solver round trip per candidate qualifier | Optionally one query for all candidates of a head, with models to discard many at once (F3), kept if B1 shows it pays off |
+| Expressions are printed as trees; only binder predicates are named once (`bind$i`) | Repeated closed subterms are named once per solver session with `:named` (1.7) |
 | Every constraint resends its full left-hand side | Solver scopes follow the tree, so sibling heads share their prefix (F4) |
 | Kvars are always padded with the scope during fusion | `Padding::Explicit` by default, `Padding::Scope` on request (1.5) |
 | One expression type with casts, kvars, substitutions and elaboration artefacts | Parsed AST and elaborated IR are different types; kvars are part of constraints, not expressions |
@@ -58,7 +60,7 @@ crates/
 c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. guards → c        guard ::= p | κ(e..)
 ```
 
-- `Constraint<L: Lang>` owns flat vectors indexed by `NodeId`, `BinderId`, `KVarId`, `HeadId`. Nodes store their
+- `Constraint<E: Embedding>` owns flat vectors indexed by `NodeId`, `BinderId`, `KVarId`, `HeadId`. Nodes store their
   parent, depth and pre/post-order numbers, so ancestor tests are O(1) and paths need no allocation.
 - It is **immutable once built**. Passes return side tables indexed by id (sets, assignments, solutions), not
   modified copies. "Eliminated" and "sliced away" are bitsets.
@@ -68,45 +70,114 @@ c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. guards → c    
 
 ## 1.4 Abstracting over expressions and names
 
-This is the most important interface. Sketch; C1 settles the exact form:
+This is the most important interface. An `Embedding` describes the client's expression language and how to encode
+it into SMT; an `EncodeCx` is what it encodes into, provided by the solver backend (S1, S4, S5). Sketch; C1 settles the
+exact form of `Embedding`, S1 that of `EncodeCx`:
 
 ```rust
-trait Lang {
+trait Embedding {
     type Var:  Clone + Eq + Hash;   // free variables: constraint binders, qualifier parameters, globals
+    type Local: Clone + Eq;         // variables bound inside an expression; () with de Bruijn indices
     type KVar: Clone + Eq + Hash;
     type Sort: Clone + Eq + Hash;
     type Expr;                      // no Clone bound
     type Tag:  Clone;
     type SortSubst: Default + Clone;
 
-    /// Declarations and axioms the problem needs: datatypes, constants, define-funs.
-    fn preamble(&self, cx: &mut EncodeCx) -> Result<()>;
-    fn encode_sort(&self, s: &Self::Sort, cx: &mut EncodeCx) -> Result<SmtSort>;
-    fn encode_expr(&self, e: &Self::Expr, env: &Env<Self>, cx: &mut EncodeCx) -> Result<TermId>;
+    /// Declarations the problem needs (datatypes, constants, define-funs); returns its axioms, which the core asserts
+    /// before any push.
+    fn preamble<C: EncodeCx>(&self, cx: &mut C) -> Result<Vec<C::Term>>;
+    fn encode_sort<C: EncodeCx>(&self, s: &Self::Sort, cx: &mut C) -> Result<C::Sort>;
+    fn encode_expr<C: EncodeCx>(&self, e: &Self::Expr, env: &mut Env<Self, C>, cx: &mut C) -> Result<C::Term>;
     fn free_vars(&self, e: &Self::Expr, f: &mut dyn FnMut(&Self::Var));
     /// One-way matching of a qualifier parameter sort against an actual sort.
     fn match_sort(&self, pat: &Self::Sort, s: &Self::Sort, su: &mut Self::SortSubst) -> bool;
 }
 
 /// Only needed for scraping and for wildcard (literal) qualifier parameters.
-trait Inspect: Lang { /* conjuncts(e), literals(e), build a qualifier body from an expression */ }
+trait Inspect: Embedding { /* conjuncts(e), literals(e), build a qualifier body from an expression */ }
+
+/// Implemented by each solver backend (in fixpoint-smt): building terms and sorts, declarations, theory operations in
+/// the backend's dialect.
+trait EncodeCx {
+    type Term: Copy + Eq + Hash;    // opaque handle
+    type Sort: Copy + Eq + Hash;    // any sort; made only by `sort`
+    type SortCtor: Copy + Eq + Hash;  // a declared sort symbol: uninterpreted (arity 0) or a datatype
+    type Fun:  Copy + Eq + Hash;
+    type Def: Copy + Eq + Hash;       // a non-recursive definition
+    fn and(&mut self, ts: &[Self::Term]) -> Result<Self::Term>;
+    /// Theory operations, indexed (`extract`) and sort-annotated (`as const`) ones included, are `Op` variants.
+    fn op(&mut self, op: Op<'_, Self::Sort, Self::Term>) -> Result<Self::Term>;
+    /// The only way to make a `Sort`: from a description (`Int`, `(_ BitVec 32)`, `(Array k v)`, a declared sort
+    /// applied to sorts), one way to write each sort. A declared sort at the wrong number of arguments is an error.
+    fn sort(&mut self, d: &SortDesc<Self>) -> Result<Self::Sort>;
+    fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor>;
+    fn declare_fun(&mut self, hint: &str, args: &[Self::Sort], ret: Self::Sort) -> Result<Self::Fun>;
+    fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term>;
+    /// The constructor `ctor` at the instance `sort` of its datatype: `(as ctor sort)`.
+    fn instantiate(&mut self, ctor: Self::Fun, sort: Self::Sort) -> Result<Self::Fun>;
+    /// `body` builds the body and patterns over the bound variables, which the backend makes.
+    fn quant(&mut self, q: Quantifier, vars: &[(&str, Self::Sort)],
+             body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>)>)
+             -> Result<Self::Term>;
+    fn declare_def(&mut self, hint: &str, params: &[Self::Sort], ret: Self::Sort) -> Result<Self::Def>;
+    /// `def` applied to `args`; `body` builds its body over terms for the parameters. By default, expanded.
+    fn apply_def(&mut self, def: Self::Def, args: &[Self::Term],
+                 body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<Self::Term>) -> Result<Self::Term> {
+        body(self, args)
+    }
+    // `define_datatypes` gives each datatype it defines as a `SortCtor`, with its constructors. Field sorts are
+    // `FieldSort` descriptions: a `SortDesc` that may also mention the datatypes being defined, by position, and
+    // their parameters.
+    // ...
+}
 ```
 
 Rules that follow:
 
-1. **The core never looks inside an expression and never substitutes into one.** `Env` maps a `Var` to a `TermId`
+1. **The core never looks inside an expression and never substitutes into one.** `Env` maps a `Var` to a `C::Term`
    (and carries the `SortSubst` when encoding a polymorphic qualifier body). Instantiating a qualifier, applying a
-   kvar solution, or taking a fresh copy of a binder is encoding the same `&Expr` under a different `Env`.
+   kvar solution, or taking a fresh copy of a binder is encoding the same `&Expr` under a different `Env`. No backend
+   substitutes either (rule 8).
 2. **Kvar arguments are arbitrary expressions.** An argument that isn't a constant or variable is named once with a
    fresh SMT constant, and then used by name.
 3. **Names are the client's problem only at the edges.** The core uses ids. SMT symbols are generated by
    `fixpoint-smt` from an id plus an optional sanitized hint, so a structured `Var` like flux's enum works and no
    client name can clash with a generated one.
-4. Variables bound *inside* an expression (quantifiers, `let`, de Bruijn indices) are handled inside `encode_expr`.
+4. **Variables bound *inside* an expression** (quantifiers, `let`, definition parameters, de Bruijn indices) are
+   handled inside `encode_expr`, through `Env`'s locals: `env.with_locals(binds, f)` binds them while `f` encodes a
+   body, and `with_only_locals` hides the outer ones, for a definition body. A `let` is inlined: its value is encoded
+   once and its handle bound, which hash-consing and 1.7's sharing make as compact as printing a `let`.
 
-`encode_expr` produces terms in a small **hash-consed SMT term arena** (`TermId`), not text. That lets the process
-backend print them and the bindings backend translate them without making `Lang` generic over a backend. It also
-gives the core cheap equality (deduplicating candidates) and sharing (emitting a repeated subterm once).
+5. **Terms are opaque handles.** `encode_expr` returns a `C::Term`, not text, and nothing outside the backend looks
+   inside one. The core only needs handle equality (deduplicating candidates, identical instance arguments).
+   Handles are hash-consed: equal terms get equal handles.
+6. **Determinism.** Handles may be pointers (S4, S5), so no result may depend on the iteration order of a hash map keyed
+   by handles.
+7. **Every `EncodeCx` method returns `Result`.** A backend that checks sorts as it builds (S4, S5) returns an
+   ill-sorted term as an error where it is built, and so do failed calls into a solver's API. The process backends
+   check less: an ill-sorted term fails when the solver reads it (S2). Ill-sorted terms are a bug in the
+   `Embedding`.
+8. **Binders take closures.** `quant` and `apply_def` make terms for the bound positions and call a closure that
+   builds the body over them, so each backend chooses to bind or to inline: the process backends print a quantifier
+   and, the first time a definition is applied, a `define-fun`; the z3 bindings expand a definition by calling the
+   closure on the arguments. Nothing substitutes into a finished term, and `EncodeCx` has no `let`.
+
+`EncodeCx` is a trait rather than a struct so that each backend builds terms in its own representation, with no
+translation step: the process backends (S2) use a hash-consed arena (`TermId`) that they print, and the z3 and cvc5
+bindings (S4, S5) build the solver's own terms directly, relying on its hash-consing. `Embedding` itself is not
+generic; its encoding methods are, so the core is monomorphized once per backend.
+
+`EncodeCx` contains no solver operations (those are S2's `Solver`) and no core state (that goes in `Env`, which the
+core builds). In particular it has no axioms: an axiom is an assertion the core makes. `preamble` returns the
+problem's axioms, and an axiom found while encoding (L6) is handed to the core through `Env`.
+
+**Lifetime.** An `EncodeCx` (an arena, a z3 context, a cvc5 term manager) lives for one fixpoint solve: the driver
+(D1) makes a fresh one for each solve, and the preamble is declared again. Nothing is freed while it lives; terms,
+sorts and declarations go when it is dropped, so memory is bounded by the largest solve rather than the whole run.
+A z3 context with a flux-sized preamble (about 50 datatypes and 100 functions) took about 1 ms to make, declare and
+drop in a spike, small next to a solve. Freeing inside a living context (scoped sessions that release what they made)
+is left out until profiling asks for it.
 
 ## 1.5 Fusion and padding
 
@@ -173,7 +244,37 @@ binders, and the assertion `g ⇒ (cube_1 ∨ .. ∨ cube_m)`. Inside a cube, a 
 Constraints that repeatedly use a kvar twice in one cube still need exponentially many instances. Above a
 configurable limit, fall back to the `define-fun` encoding, which loses no precision.
 
-## 1.7 Predicate abstraction
+## 1.7 Sending terms to a process solver
+
+What the process backends print must not expand a DAG into a tree (experiment 07):
+
+- **Repeated closed subterms are shared with `:named`.** A subterm that occurs more than once is printed as
+  `(! t :named n)` at its first occurrence outside every binder, and as `n` everywhere after. Such a subterm is
+  closed: a variable outside its binder is an error. Unlike `define-fun`, this
+  needs no sort, so terms don't carry sorts. Within one assertion, `let`, `define-fun` and `:named` are equally fast
+  on both solvers.
+- **Names are kept across `pop`.** With `:global-declarations true`, declarations and names survive `pop` (only
+  assertions are removed), so a name is printed in full once per solver session, and later queries use it by name.
+  This is 3 to 4 times faster than sending the shared terms again. The session keeps the map from terms to names.
+- **Never introduce a name inside a binder**: cvc5 rejects it, under a quantifier, a `let` or a definition. A subterm
+  whose first occurrence is under a quantifier is printed in full there; names introduced earlier may be used inside
+  binders. Subterms that mention bound variables are printed in full for now. If quantifier bodies turn out large
+  (Z2's `exists` fallback, B1), the printer will bind a node that repeats inside a binder with a `let` at the
+  innermost binder enclosing all its occurrences, found from the DAG, with no change to `EncodeCx`.
+- **No `let` from the client.** It is inlined (1.4, rule 4). Printed, it would be a binder, and block names in its
+  whole body; inlined, its value is shared by name like any repeated subterm, also across queries.
+- **A definition is printed once**, as a `define-fun`, when it is first applied, and called by name after.
+- **One constant per binder, for the whole solve.** A `BinderId` is the same SMT constant every time a scope enters
+  it, never a fresh one per visit, so names over it stay meaningful when the scope is rebuilt. The requirement behind
+  this is that binders that can be in scope at the same time have distinct constants; sharing one constant between
+  sibling binders would also be sound, and is a possible optimization for B1.
+
+Names that are never used again accumulate. They cost cvc5 nothing and z3 about a factor of two after 320K of them,
+so only subterms that actually repeat get names.
+
+Separately, cvc5 expands a shared arithmetic sum into a tree internally, whatever the encoding (experiment 07, D).
+
+## 1.8 Predicate abstraction
 
 - **Candidates.** As in LF (`Solver/Solution.hs`, `instKSig`): the first non-wildcard parameter of a qualifier ranges
   over the **self arguments**, i.e. the first `self_args` of the kvar. Every other parameter ranges over any argument
@@ -188,7 +289,7 @@ configurable limit, fall back to the `define-fun` encoding, which loses no preci
   hypotheses mention `κ` directly **or through eliminated kvars**.
 - `unknown` from the solver always means "not proved".
 
-## 1.8 Pipeline
+## 1.9 Pipeline
 
 ```
 parse → elaborate → Constraint → slice → partition → zap (acyclic) → fix (cut) → check concrete heads → Outcome
@@ -217,24 +318,26 @@ lists the commits it must be split into, each compiling and passing tests by its
 ## Order
 
 ```
-P1 ─┬─ S1 ── S2 ──┬────────────── S4
-    │   └─── S3 ──┼──────────────────────────┐
-    └─ C1 ────────┼─ C2 ─┬─ Z1 ── Z2 ── Z3   │        (C1 needs S1)
-                  │      ├─ C3 ── C4         │
-                  │      └─ F1 ── F2 ─┬─ F3 ─ F4
-                  │                   └─ F5  │
-                  │            Z2+C4+F2 ─ D1 ┤
-       L1 ── L2   │                          │
-        └─── L3 ── L4 ── L5 ─────────────────┴─ T1 ─ L6, L7, T2, T3, B1, B2 ...
+P1 ─┬─ S1 ── S4 ── S5 ── S2 ──┐
+    │   └─── S3 ──────────────┼──────────────────────────┐
+    └─ C1 ────────────────────┼─ C2 ─┬─ Z1 ── Z2 ── Z3   │        (C1 needs S1)
+                              │      ├─ C3 ── C4         │
+                              │      └─ F1 ── F2 ─┬─ F3 ─ F4
+                              │                   └─ F5  │
+                              │            Z2+C4+F2 ─ D1 ┤
+       L1 ── L2               │                          │
+        └─── L3 ── L4 ──────── L5 ───────────────────────┴─ T1 ─ L6, L7, T2, T3, B1, B2 ...
+
 ```
 
 The diagram is an overview; each task's *Depends on* line is authoritative (for example, L4 also needs S3).
 
-Three tracks run in parallel after P1, S1 and C1: **solver** (S), **algorithms** (C, Z, F, D) and **language** (L).
-L1 needs only P1. The algorithm track doesn't wait for the language track: it uses a toy language from C1.
+Three tracks run in parallel after P1, S1, S4, S5 and C1: **solver** (S), **algorithms** (C, Z, F, D) and
+**language** (L). L1 needs only P1. The algorithm track doesn't wait for the language track: it uses a toy language
+from C1.
 
-> **Review checkpoint.** S1 and C1 fix the interfaces everything else uses. Review and merge both before starting
-> anything that depends on them.
+> **Review checkpoint.** S1 and C1 fix the interfaces everything else uses, and S4 and S5 check that `EncodeCx` can
+> be implemented without an arena. Review and merge all four before starting anything that depends on them.
 
 **First usable milestone:** T1, the CLI running the regression suite.
 
@@ -267,30 +370,104 @@ The manifest is needed because LF only checks exit codes, so in LF several `neg`
 ### S1. SMT terms and printing — M
 *Depends on: P1.*
 
-- Hash-consed `TermArena` with `TermId`, interned `SmtSort`, operators, quantifiers with patterns, `let`, literals, and
-  `(_ f n)` / `(as f s)` identifiers. Cheap local simplification of `and`/`or`/`not`/`=>` with `true`/`false`.
-- `Decls`: an ordered registry of datatypes, functions, definitions and axioms, with generated, escaped symbols.
-- SMT-LIB printer that writes to `io::Write` and introduces `let` for repeated subterms. It must not recurse deeply
-  enough to overflow the stack on long chains.
+- The `EncodeCx` trait (1.4): operators, literals, `(_ f n)` identifiers, constructors at an instance
+  (`(as f s)`), sorts from `SortDesc` descriptions, declarations of sorts, datatypes and functions, and the
+  binders, quantifiers with patterns and definitions, which take closures (1.4, rule 8). No `let`. Terms are built
+  as given, without simplification. Every method returns `Result` (1.4, rule 7).
+- The arena that implements it for the process backends: hash-consed terms (`TermId`), interned sorts, and an
+  append-only registry of declarations with generated, escaped symbols. The representation is private to
+  `fixpoint-smt`.
+- SMT-LIB printer that writes to `io::Write` and shares repeated closed subterms with `:named`, using a name table
+  that outlives one assertion (1.7). `let`s inside binders (1.7) are left for when they are needed.
 
-*Refs:* LF `Smt/Serialize.hs`; flux `lib/liquid-fixpoint/src/smt_fmt.rs`.
-*Accept:* snapshot tests; a term with exponential tree size but linear DAG size prints in linear size, including
-under a quantifier, where shared subterms that mention bound variables must stay inside the binder.
+*Refs:* LF `Smt/Serialize.hs`; flux `lib/liquid-fixpoint/src/smt_fmt.rs`; experiment 07.
+*Accept:* snapshot tests; a term with exponential tree size but linear DAG size prints in linear size; a second
+assertion uses the names introduced by the first; no name is introduced inside a binder; a definition applied many
+times is printed once; z3 and cvc5 accept the output.
 
-### S2. Solver interface and process backend — M
+### S4. z3 bindings backend — M
 *Depends on: S1.*
 
-- `trait Solver`: `push`, `pop`, `declare`, `assert`, `check`, `check_assuming`, and reading Boolean values from a
-  model. Results are `Sat | Unsat | Unknown`.
+Done right after S1, to check that `EncodeCx` works on a backend with its own terms before anything builds on it.
+
+- Cargo feature `z3-bindings` of `fixpoint-smt`, off by default, using `z3-sys`. Implements `EncodeCx` by building z3
+  ASTs directly, with no arena and no translation: a term is a `Z3_ast` pointer, which z3's hash-consing makes equal
+  for equal terms. The context isn't reference counted (`Z3_mk_context`): every AST lives until the context is
+  deleted (1.4, lifetime), so a pointer is never reused while handles to it exist. Solvers, params and models are
+  still reference counted.
+- Each `SortDesc` and `Op` variant maps to its `Z3_mk_*`; S3 adds variants for each theory.
+- Handles are tied to their context by a lifetime brand (the context is used through a closure), so mixing contexts or
+  using a handle after its context is dropped doesn't compile.
+- An ill-sorted term, or any other error z3 reports, is returned where it is built (1.4, rule 7).
+- Nothing is substituted: definitions use `apply_def`'s default expansion, and quantifiers make their bound
+  variables (1.4, rule 8). A constructor at an instance is z3's own (`Z3_get_datatype_sort_constructor`).
+- z3's API can't define a parametric datatype among mutually recursive ones; that is an error. A lone parametric
+  datatype, and mutually recursive monomorphic ones, work.
+- The `unsafe` code stays in this module: the workspace lint is `deny`, and only this module allows it.
+- Build without a system libz3: `cargo x` (P1) downloads the release's `libz3.a`, alone, into `solvers/z3/lib`, and
+  `.cargo/config.toml` points z3-sys there. The library and the CI's z3 binary are the same version, 5.4.1;
+  z3 4.15.3, used in the experiments, can't declare parametric datatypes through its API.
+
+*Accept:* the terms and declarations of S1's tests build through this backend, and z3 gives the same answers when
+they are asserted through its API as when S1's printed output is sent to the z3 binary; this includes a parametric
+datatype, mutually recursive datatypes, quantifiers with patterns, definitions and the theory sorts and operators S1
+tests; CI has a job with the feature enabled. Anything in `EncodeCx` that doesn't fit z3 is changed in S1's trait,
+not worked around.
+
+### S5. cvc5 bindings backend — M
+*Depends on: S4.*
+
+The same as S4 for cvc5, so that both solvers can be used without a process.
+
+- Cargo feature `cvc5-bindings` of `fixpoint-smt`, off by default, using `cvc5-sys` (cvc5's official crate, whose
+  bindings are generated from cvc5's C API header). Implements `EncodeCx` by building cvc5 terms directly: a term
+  is a `Cvc5Term`, hash-consed by cvc5's term manager. Terms are never released before the term manager is dropped.
+- As in S4: `SortDesc` and `Op` variants mapped to cvc5's kinds and sorts, handles tied to their term manager by a
+  lifetime brand, errors returned where they happen (1.4, rule 7), definitions by `apply_def`'s default expansion, a
+  constructor at an instance from cvc5 (`getInstantiatedTerm` in the C++ API), and the `unsafe` code confined to the
+  module.
+- Mutually recursive parametric datatypes are accepted if cvc5's API can declare them, unlike S4.
+- cvc5 1.5.0 rejects nested-recursive datatypes (a datatype under another sort constructor in its own fields, e.g.
+  `Tree` with a field `Array Int Tree`: "Cannot handle nested-recursive datatype") unless `dt-nested-rec` is set; the
+  bindings set it, as the processes do (S2). z3 5.4.1 handles them (4.15.3 hangs).
+- Errors: since cvc5 1.4.0, a failed C API call records the error in thread-local state (`cvc5_has_error`,
+  `cvc5_get_error_message`) and returns a default, instead of printing it and exiting the process as earlier
+  versions do. The backend checks it after each call, as S4 does with z3's error code. It checks only what cvc5
+  accepts silently: a constructor of a parametric datatype applied at no instance, an instance at another datatype's
+  sort, and a field over a parameter the datatype doesn't have.
+- The library and the CI's cvc5 binary are the same version, 1.5.0: link the `libcvc5.a` and headers of the release
+  archive, which `cargo x cvc5` (and every `cargo x` command) downloads into `solvers/cvc5`, and `.cargo/config.toml`
+  points `CVC5_LIB_DIR` at; no build from source. The experiments were run with cvc5 1.2.1.
+
+*Accept:* as S4, with the cvc5 binary: the terms of S1's tests and the random terms give the same answers through
+cvc5's API as when S1's printed output is sent to the cvc5 binary; CI has a job with the feature enabled.
+
+### S2. Solver interface and process backend — M
+*Depends on: S5.*
+
+- `trait Solver`: `push`, `pop`, `assert`, `check` and `check_assuming`. Reading values from a model waits for F3.
+  Results are `Sat | Unsat | Unknown`. A solver gives access to its `EncodeCx`; declarations made through it are
+  sent when needed, before the next command that uses them.
 - Process backend for z3 and cvc5: buffered writes, flushed only when an answer is needed; stderr drained on a thread;
   timeouts; solver path option; clear errors when the binary is missing, dies or reports an error. Kill the child on
   drop. Optional transcript to a file.
 - Start from LF's options: z3 `-smt2 -in`, `auto-config false`, `smt.mbqi false`; cvc5 `-L smtlib2 --incremental
-  --arrays-exp --term-db-mode=relevant`. Add cvc5 `--decision=internal` (see 1.6). On both, set `:global-declarations
-  true` so declarations discovered late survive `pop`.
+  --arrays-exp --term-db-mode=relevant`. Add cvc5 `--decision=internal` (see 1.6). cvc5 1.5.0 needs `--arrays-exp` for
+  any constant array, and `--dt-nested-rec` for a nested-recursive datatype (S5); add it. Check that these options still
+  exist and mean the same in the pinned versions (z3 5.4.1, cvc5 1.5.0; LF and the experiments used z3 4.15.3 and cvc5
+  1.2.1). On both, set `:global-declarations true` so declarations discovered late, and names (1.7), survive `pop`. The
+  session owns the name table.
+
+- Implement `Solver` for the z3 and cvc5 bindings too, on the contexts of S4 and S5. The process backends report an
+  ill-sorted term, which they don't check while building it (1.4, rule 7), at the solver's next command.
+- An arena lives for one solve (1.4, lifetime). If one is ever shared across queries, roll a failed query back to a
+  checkpoint: the arena is append-only, except that `apply_def` gives an earlier definition its body, which needs an
+  undo entry. `define_datatypes` then needn't be atomic by itself. Handles made after the checkpoint dangle after a
+  rollback, and the name table (`Names`) and the solver (`pop`) must roll back with the arena.
 
 *Refs:* LF `Smt/Interface.hs`, `Solver/Monad.hs`; flux `z3_subprocess.rs`.
-*Accept:* the same test suite on both solvers, including a killed solver, a missing binary, and a timeout.
+*Accept:* the same test suite on z3 and cvc5 processes and on both bindings, including (for the processes) a killed
+solver, a missing binary, and a timeout.
 
 ### S3. Theories — L
 *Depends on: S1 (S2 for the tests). Commits, one per theory:*
@@ -301,31 +478,25 @@ under a quantifier, where shared subterms that mention bound variables must stay
 4. Strings.
 5. Bitvectors, including conversions (`(_ bv2nat n)` and `bv2nat` differ between solvers) and indexed operators.
 
-The table maps a theory operation to its sort signature and its term per dialect. It lives here so external languages
-can use it too. Finite fields are left out, since no Horn test uses them.
+The table maps a theory operation to its sort signature and its term per dialect, including the z3 and cvc5 bindings
+(S4, S5); each theory adds its `Op` and `SortDesc` (and `FieldSort`) variants.
+It lives here so external languages can use it too: `EncodeCx` builds theory operations in its backend's dialect.
+Finite fields are left out, since no Horn test uses them.
 
 *Refs:* LF `Smt/Theories.hs`. Check `bv8_to_int` and `bv16_to_int` against the SMT-LIB meaning instead of copying
 them: LF's table appears to give them widths 32 and 64.
 *Accept:* for each operation and solver, one valid and one invalid query.
 
-### S4. z3 bindings backend — M
-*Depends on: S2. Can wait until after D1.*
-
-- Cargo feature `z3-bindings`, off by default, using the `z3` crate. Implements `Solver` by translating `TermId`s to
-  z3 ASTs, memoized.
-- Provide a way to build without a system libz3 (the crate's bundled build), and document both.
-
-*Accept:* S2's test suite passes on this backend; CI has a job with the feature enabled.
-
 ---
 
 ## Algorithm track (`fixpoint-core`)
 
-### C1. `Lang` trait and constraint tree — M
+### C1. `Embedding` trait and constraint tree — M
 *Depends on: S1. Commits:*
 
-1. `Lang`, `Env`, `EncodeCx`, and a toy language for tests (integers, `+`, comparisons, Booleans), available to the
-   other modules' tests.
+1. `Embedding`, `Env` (with locals, 1.4 rule 4), and a toy language for tests (integers, `+`, comparisons,
+   Booleans, `let`), written against any `C: EncodeCx` and tested on S1's arena, available to the other modules'
+   tests.
 2. `Constraint`, its builder and validation, traversal and ancestor queries, and a debug printer (1.3).
 
 *Accept:* builder error tests; a compile-only test with a structured variable type, a hash-consed expression type and
@@ -334,8 +505,9 @@ no `Clone` on `Expr`.
 ### C2. Checking constraints without kvars — S
 *Depends on: C1, S2.*
 
-Walk the tree, opening a solver scope per binder, and check each concrete head. Return every failing head with its
-tag. This is the smallest end-to-end path, and the base for later tasks.
+Walk the tree, opening a solver scope per binder, and check each concrete head. Each binder gets one SMT constant for
+the whole solve (1.7). Return every failing head with its tag. This is the smallest end-to-end path, and the base for
+later tasks.
 
 *Accept:* valid and invalid toy constraints on both solvers; the transcript shows that siblings share one prefix.
 
@@ -374,7 +546,8 @@ Kvars with no remaining heads are solved to `false`.
 
 1. Instance allocation as a pure function from a set of uses to a list of instances, with no solver involved.
 2. The encoder.
-3. The `define-fun` encoder and the fallback limit.
+3. The `define-fun` encoder and the fallback limit. If its `exists` bodies get large, add the printer's `let`s
+   inside binders (1.7).
 4. Differential tests.
 
 *Accept:*
@@ -405,7 +578,7 @@ prefix too.
 ### F1. Qualifiers and candidates — M
 *Depends on: C2.*
 
-`Qualifier` (parameters with sorts and wildcard flags, and a body) and the candidate table of 1.7, encoded through
+`Qualifier` (parameters with sorts and wildcard flags, and a body) and the candidate table of 1.8, encoded through
 `Env`. Function-sorted arguments are used only if an option allows it, as with LF's `--allowhoqs`.
 
 *Refs:* LF `Solver/Solution.hs`.
@@ -426,12 +599,22 @@ independent pass in tests.
 ### F3. Batched weakening — M
 *Depends on: F2.*
 
-Ask whether *any* remaining candidate fails. `unsat` proves them all at once. `sat` gives a model, and every candidate
-false in it is dropped before asking again. On `unknown`, or if the model drops nothing, use one query per candidate,
-so results never get weaker than F2's.
+An option, off by default: whether it pays off is unmeasured, and B1 decides. LF never reads a model: it sends one
+query per candidate, as F2 does.
 
-*Accept:* same solutions as F2 on random toy constraints; a test with a quantified hypothesis that takes the
-`unknown` path; query counts reported in statistics and lower than F2's on a loop with many qualifiers.
+With the option on, ask whether *any* remaining candidate of a head fails: assert the hypotheses and
+`(or (not q1) .. (not qn))`. `unsat` proves them all at once. `sat` gives a model, which falsifies at least one
+candidate; every candidate false in it is dropped before asking again. For example, with hypotheses `x >= 0` and
+`y = x + 1` and candidates `y >= 0`, `y > 0`, `y = 0`, `y < 0`, `y = 1`, `y <= 10`, `y >= x`, `y = x`, a model
+`x = 0, y = 1` drops `y = 0`, `y < 0` and `y = x` at once. On `unknown`, or if the model drops nothing (it may
+leave a candidate undecided under quantifiers), use one query per candidate, so results never get weaker than F2's.
+
+Adds reading Boolean values from a model to `Solver` (S2 leaves it out). The process backends print `get-value`
+terms without introducing names: cvc5 rejects `:named` there.
+
+*Accept:* same solutions as F2, with the option on and off, on random toy constraints; a test with a quantified
+hypothesis that takes the `unknown` path; query counts in the statistics. B1 measures it against F2 (queries, solver
+time, total time, per solver) and sets the default from the result.
 
 ### F4. Reusing solver context — M
 *Depends on: F3.*
@@ -462,8 +645,9 @@ Wildcard parameters range over the constraint's literals of matching sort.
 ### D1. Driver — M
 *Depends on: Z2, C4, F2.*
 
-`solve(constraint, qualifiers, config, solver) -> Result<Outcome>` following 1.8. The config has the padding,
+`solve(constraint, qualifiers, config, solver) -> Result<Outcome>` following 1.9. The config has the padding,
 elimination on or off, and limits; F5 adds scraping. `Outcome` has statistics and the solutions for both kinds of kvars.
+A solver and its `EncodeCx` serve one call (1.4, lifetime).
 
 *Accept:* toy constraints mixing cut and eliminated kvars, in particular a cut kvar whose readers see it only through
 an eliminated one; with elimination on or off, a verdict never goes from safe to unsafe by turning it on.
@@ -484,10 +668,13 @@ Results must not depend on scheduling.
 ### L1. Lexer, sorts and expressions — M
 *Depends on: P1. Commits: (1) lexer and s-expression reader with source spans; (2) sorts; (3) expressions.*
 
-Comments are `;` and `/* */`. The parsed AST keeps spans and has no elaboration artefacts. Cover the full expression
-grammar of LF except type application and abstraction. Nesting in real files is deep, so recursion must not overflow.
+Written from scratch: LF's parser is a reference for the surface syntax only, not for its structure. Its problems
+(backtracking with `try`, which loses error positions; overlapping alternatives; the block comment that only opens with
+`/* ` followed by a space) are not reproduced. Comments are `;` only; `/* */` is not supported. The parsed AST keeps
+spans and has no elaboration artefacts. Cover the full expression grammar of LF except type application and
+abstraction. Nesting in real files is deep, so recursion must not overflow.
 
-*Refs:* LF `Horn/Parse.hs`.
+*Refs:* LF `Horn/Parse.hs`, as a reference for the syntax.
 *Accept:* round trip through a printer; good error positions.
 
 ### L2. Problems — M
@@ -527,8 +714,10 @@ rejected; a deeply nested expression elaborates in linear time.
 ### L5. Encoding the built-in language — M
 *Depends on: L4, C2.*
 
-Implement `Lang` (and `Inspect`, once F5 is merged). Datatypes in dependency order, constants, `define_fun`,
-`distinct`, string literals.
+Implement `Embedding` (and `Inspect`, once F5 is merged). Datatypes in dependency order, constants, definitions
+(`declare_def`, applied with `apply_def`; reject recursive ones, which the z3 bindings would expand forever), `let`
+through `Env`, `distinct`, string literals. z3 rejects mutually recursive datatypes in which one is used at another
+instantiation (like `List Tree` inside a `List`/`Tree` definition), so such nested uses are defined separately.
 
 *Refs:* LF `Smt/Interface.hs` for the preamble, `sortSmtSort` in `Types/Theories.hs`.
 *Accept:* all suite files without kvars get their expected verdict, through C2.
@@ -538,7 +727,8 @@ Implement `Lang` (and `Inspect`, once F5 is merged). Datatypes in dependency ord
 
 Function-sorted values are represented by an integer sort with one `apply` symbol per argument and result sort.
 Declared functions applied to all their arguments stay ordinary SMT functions. Lambdas become fresh symbols with a
-defining axiom; LF's fixed limit on lambda arguments isn't needed.
+defining axiom, handed to the core through `Env`, which asserts it and asserts it again after a `pop` removes it. LF's
+fixed limit on lambda arguments isn't needed.
 
 *Refs:* LF `Defunctionalize.hs`, `elabApply` in `SortCheck.hs`.
 *Accept:* `hof_qual`, `qual-poly-constant`, and new lambda tests (no Horn test uses `lam`).
@@ -546,7 +736,7 @@ defining axiom; LF's fixed limit on lambda arguments isn't needed.
 ### L7. Axioms — S
 *Depends on: L5.*
 
-Quantified axioms with `:pattern`, and unquantified ones.
+Quantified axioms with `:pattern`, and unquantified ones. `preamble` returns them and the core asserts them.
 
 *Accept:* `axiom00` and `axiom01`, pos and neg, on both solvers.
 
@@ -569,7 +759,7 @@ Quantified axioms with `:pattern`, and unquantified ones.
 ### T2. Printing solutions, and JSON — M
 *Depends on: T1.*
 
-Print cut and eliminated solutions as readable formulas, through an optional printing trait on the language. JSON
+Print cut and eliminated solutions as readable formulas, through an optional printing trait on the `Embedding`. JSON
 output with status, failing tags, solutions and statistics, close to what flux reads today (`VerificationResult` in
 its `lib/liquid-fixpoint/src/lib.rs`).
 
@@ -578,10 +768,10 @@ its `lib/liquid-fixpoint/src/lib.rs`).
 ### T3. An external language, modelled on flux — M
 *Depends on: D1.*
 
-An example crate implementing `Lang` for a cut-down version of flux's expressions: structured variables (local, global,
-constructor), application with sort arguments, quantifiers. No string names and no use of `fixpoint-lang`.
+An example crate implementing `Embedding` for a cut-down version of flux's expressions: structured variables (local,
+global, constructor), application with sort arguments, quantifiers. No string names and no use of `fixpoint-lang`.
 
-This is the real test of 1.4, so do it right after D1. Changes it forces in `Lang` go in separate PRs.
+This is the real test of 1.4, so do it right after D1. Changes it forces in `Embedding` go in separate PRs.
 
 *Accept:* it solves a problem with cut and eliminated kvars; the PR lists every place where the trait was awkward.
 
@@ -591,7 +781,11 @@ This is the real test of 1.4, so do it right after D1. Changes it forces in `Lan
 Synthetic families (the chain of 1.6, wide conjunctions, deep nesting, many qualifiers) and the `.smt2` files in
 [LeanHorn/flex-benchmarks](https://github.com/LeanHorn/flex-benchmarks), downloaded by a script rather than copied:
 check its license first. Report time, query count and bytes, against LF when a `fixpoint` binary is available.
-Use the results to confirm or change the per-solver defaults of 1.6.
+Use the results to confirm or change the per-solver defaults of 1.6, which come from experiments run on older solver
+versions (z3 4.15.3, cvc5 1.2.1). Also check transcripts for trivial `true`/`false` structure (empty cubes, kvars solved
+to `false`), and measure whether simplifying it when terms are built helps; S1 doesn't simplify, since nothing showed it
+matters. Likewise check binder bodies for large repeated subterms, which would call for the printer's `let`s inside
+binders (1.7). Measure F3's batched weakening against one query per candidate, and set its default.
 
 ### B2. Differential testing against LF — M
 *Depends on: T1.*

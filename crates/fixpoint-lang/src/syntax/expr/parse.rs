@@ -86,14 +86,13 @@ impl<'a> Parser<'a> {
         if let Some(kind) = self.operator_form(word, args)? {
             return Ok(Some(kind));
         }
-        if let Some(kind) = self.binding_form(word, args)? {
+        if let Some(kind) = self.binder_form(word, args)? {
             return Ok(Some(kind));
         }
-        let usage = USAGE
-            .iter()
-            .find(|&&(w, _)| w == word)
-            .map(|(_, usage)| usage.to_string());
-        match usage.or_else(|| BinOp::from_symbol(word).map(|_| format!("({word} e e)"))) {
+        if let Some(kind) = self.sort_form(word, args)? {
+            return Ok(Some(kind));
+        }
+        match usage(word) {
             Some(usage) => Err(Error::new(e.span, format!("expected `{usage}`"))),
             None => Ok(None),
         }
@@ -118,25 +117,32 @@ impl<'a> Parser<'a> {
         Ok(Some(kind))
     }
 
-    /// The forms with binders, sorts or literal text, at the right number of arguments. Their binders and sorts
-    /// are parsed before their expressions.
-    fn binding_form(&self, word: Symbol, args: &'a [SExpr]) -> Result<Option<ExprKind>> {
-        let kind = match (word, args) {
-            (sym::forall, [binders, body]) => ExprKind::Quant(
-                Quantifier::Forall,
-                self.binders(binders)?,
-                self.boxed(body)?,
-            ),
-            (sym::exists, [binders, body]) => ExprKind::Quant(
-                Quantifier::Exists,
-                self.binders(binders)?,
-                self.boxed(body)?,
-            ),
-            (sym::lam, [binder, body]) => ExprKind::Lam(self.binder(binder)?, self.boxed(body)?),
-            (sym::r#let, [binders, body]) => {
-                let (x, value) = self.let_binder(binders)?;
+    /// `(word binder body)`, if `word` binds variables in `body`.
+    fn binder_form(&self, word: Symbol, args: &'a [SExpr]) -> Result<Option<ExprKind>> {
+        let [binder, body] = args else {
+            return Ok(None);
+        };
+        let kind = match word {
+            sym::forall => {
+                ExprKind::Quant(Quantifier::Forall, self.binders(binder)?, self.boxed(body)?)
+            }
+            sym::exists => {
+                ExprKind::Quant(Quantifier::Exists, self.binders(binder)?, self.boxed(body)?)
+            }
+            sym::lam => ExprKind::Lam(self.binder(binder)?, self.boxed(body)?),
+            sym::r#let => {
+                let (x, value) = self.let_binder(binder)?;
                 ExprKind::Let(x, Box::new([self.expr(value)?, self.expr(body)?]))
             }
+            _ => return Ok(None),
+        };
+        Ok(Some(kind))
+    }
+
+    /// `(word args..)`, if it is a form with sorts or literal text, at the right number of arguments. The sorts are
+    /// parsed before the expression.
+    fn sort_form(&self, word: Symbol, args: &'a [SExpr]) -> Result<Option<ExprKind>> {
+        let kind = match (word, args) {
             (sym::coerce, [from, to, e]) => {
                 let sorts = Box::new([self.sort(from)?, self.sort(to)?]);
                 ExprKind::Coerce(sorts, self.boxed(e)?)
@@ -183,5 +189,14 @@ impl<'a> Parser<'a> {
             Some((AtomKind::Str, text)) => Ok(Lit::Raw(unescape(text).into(), self.sort(sort)?)),
             _ => Err(self.expected("a string", text)),
         }
+    }
+}
+
+/// How the keyword or operator `word` is written, for errors.
+fn usage(word: Symbol) -> Option<String> {
+    let keyword = USAGE.iter().find(|&&(w, _)| w == word);
+    match keyword {
+        Some((_, usage)) => Some(usage.to_string()),
+        None => BinOp::from_symbol(word).map(|_| format!("({word} e e)")),
     }
 }

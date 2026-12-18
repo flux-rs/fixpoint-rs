@@ -1,0 +1,150 @@
+//! Sorts: their syntax tree, parser and printer. The grammar is in the docs of [`super`].
+
+use std::fmt;
+
+use super::lexer::AtomKind;
+use super::parser::{Ident, Parser};
+use super::sexp::SExpr;
+use super::span::{Error, Result, Span};
+use crate::symbol::{Symbol, sym};
+
+/// A sort as written.
+///
+/// `Debug` prints the sort.
+pub struct Sort {
+    /// What it is.
+    pub kind: SortKind,
+    /// Where it is written.
+    pub span: Span,
+}
+
+/// The kinds of sorts.
+#[derive(Debug)]
+pub enum SortKind {
+    /// `Int` or `int`.
+    Int,
+    /// `Bool` or `bool`.
+    Bool,
+    /// `Real` or `real`.
+    Real,
+    /// A sort variable `@(n)`: the `n`th parameter of the enclosing polymorphic sort, qualifier or datatype.
+    Var(u32),
+    /// `(func params (args..) ret)`: a function from `args` to `ret`, polymorphic in the sort variables
+    /// `@(0)..@(params - 1)`. With no `args`, a polymorphic constant of sort `ret`.
+    Func {
+        /// The number of sort parameters.
+        params: u32,
+        /// The sorts of the arguments.
+        args: Vec<Sort>,
+        /// The sort of the result.
+        ret: Box<Sort>,
+    },
+    /// A named sort constructor applied to sorts, possibly none: a datatype, a declared sort or a theory sort such
+    /// as `Str`, `(BitVec Size32)` or `(Set_Set Int)`. Its meaning is resolved later, not by the parser.
+    App(Ident, Vec<Sort>),
+}
+
+/// The built-in sorts named by a symbol.
+fn builtin(name: Symbol) -> Option<SortKind> {
+    match name {
+        sym::Int | sym::int => Some(SortKind::Int),
+        sym::Bool | sym::bool => Some(SortKind::Bool),
+        sym::Real | sym::real => Some(SortKind::Real),
+        _ => None,
+    }
+}
+
+impl<'a> Parser<'a> {
+    /// Parses a sort.
+    pub fn sort(&self, e: &'a SExpr) -> Result<Sort> {
+        let kind = match self.list(e) {
+            None => self.sort_atom(e)?,
+            Some(items) => self.sort_list(e, items)?,
+        };
+        Ok(Sort { kind, span: e.span })
+    }
+
+    /// The list `e`, whose items are `items`, as a sort.
+    fn sort_list(&self, e: &SExpr, items: &'a [SExpr]) -> Result<SortKind> {
+        let (head, args) = items
+            .split_first()
+            .ok_or_else(|| self.expected("a sort", e))?;
+        let ctor = match self.symbol(head) {
+            Some(sym::func) => return self.func_sort(e, args),
+            Some(name) => self.name(head, name)?,
+            None => return Err(self.expected("an identifier", head)),
+        };
+        match (builtin(ctor.name), args) {
+            (Some(kind), []) => Ok(kind),
+            (Some(_), [arg, ..]) => {
+                Err(Error::new(arg.span, format!("`{ctor}` takes no arguments")))
+            }
+            (None, _) => Ok(SortKind::App(ctor, self.sorts(args)?)),
+        }
+    }
+
+    /// An atom as a sort: a sort variable or a name.
+    fn sort_atom(&self, e: &SExpr) -> Result<SortKind> {
+        match self.atom(e) {
+            Some((AtomKind::SortVar, text)) => text[2..text.len() - 1]
+                .parse()
+                .map(SortKind::Var)
+                .map_err(|_| Error::new(e.span, format!("`{text}` is too large"))),
+            Some((AtomKind::Symbol, _)) => {
+                let name = self.ident(e)?;
+                Ok(builtin(name.name).unwrap_or(SortKind::App(name, Vec::new())))
+            }
+            _ => Err(self.expected("a sort", e)),
+        }
+    }
+
+    /// `(func params (args..) ret)`, given the items after `func`.
+    fn func_sort(&self, e: &SExpr, items: &'a [SExpr]) -> Result<SortKind> {
+        let [params, args, ret] = items else {
+            return Err(Error::new(e.span, "expected `(func n (sorts..) sort)`"));
+        };
+        let params = self.u32(params)?;
+        let args = self
+            .list(args)
+            .ok_or_else(|| self.expected("a list of sorts", args))?;
+        let args = self.sorts(args)?;
+        let ret = Box::new(self.sort(ret)?);
+        Ok(SortKind::Func { params, args, ret })
+    }
+
+    /// Parses sorts, in order.
+    fn sorts(&self, es: &'a [SExpr]) -> Result<Vec<Sort>> {
+        es.iter().map(|e| self.sort(e)).collect()
+    }
+}
+
+impl fmt::Display for Sort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kind {
+            SortKind::Int => f.write_str("Int"),
+            SortKind::Bool => f.write_str("Bool"),
+            SortKind::Real => f.write_str("Real"),
+            SortKind::Var(n) => write!(f, "@({n})"),
+            SortKind::App(ctor, args) if args.is_empty() => write!(f, "{ctor}"),
+            SortKind::App(ctor, args) => {
+                write!(f, "({ctor}")?;
+                args.iter().try_for_each(|arg| write!(f, " {arg}"))?;
+                f.write_str(")")
+            }
+            SortKind::Func { params, args, ret } => {
+                write!(f, "(func {params} (")?;
+                for (i, arg) in args.iter().enumerate() {
+                    let sep = if i > 0 { " " } else { "" };
+                    write!(f, "{sep}{arg}")?;
+                }
+                write!(f, ") {ret})")
+            }
+        }
+    }
+}
+
+impl fmt::Debug for Sort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}

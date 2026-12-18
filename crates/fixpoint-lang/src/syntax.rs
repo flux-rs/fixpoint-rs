@@ -26,10 +26,32 @@
 //! with a sign and a digit, such as `-1` or `+2.5`, is an error, although SMT-LIB allows it: numbers have no sign,
 //! and `-1` is written `(- 1)`. `@(` starts a sort variable; anywhere else `@` is a symbol character. Any other
 //! character is an error.
+//!
+//! # Sorts
+//!
+//! ```text
+//! sort ::= sortvar                                  a sort parameter
+//!        | name | '(' name ')'                      a sort with no arguments
+//!        | '(' name sort+ ')'                       a sort constructor applied to sorts
+//!        | '(' 'func' numeral '(' sort* ')' sort ')' a function, polymorphic in @(0)..@(numeral - 1)
+//! name ::= symbol                                   except the keywords (below)
+//! ```
+//!
+//! `Int`, `Bool` and `Real` (also `int`, `bool`, `real`) are built in. Every other name, such as `Str`, `BitVec`,
+//! `Size32`, `Set_Set`, `list` or a datatype, is a sort constructor resolved after parsing.
+//!
+//! # Keywords
+//!
+//! The words with a meaning in the grammar can't be names: `true false if let lit coerce not and or forall exists
+//! lam mod func`.
 
 pub mod lexer;
+pub mod parser;
 pub mod sexp;
+pub mod sort;
 pub mod span;
 
+pub use parser::{Ident, Parser};
 pub use sexp::{SExpr, SExprKind, SExprs, read};
+pub use sort::{Sort, SortKind};
 pub use span::{Error, Result, Span};

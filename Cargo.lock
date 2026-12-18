@@ -234,6 +234,8 @@ version = "0.1.0"
 dependencies = [
  "fixpoint-core",
  "fixpoint-smt",
+ "proptest",
+ "rustc-hash",
 ]
 
 [[package]]

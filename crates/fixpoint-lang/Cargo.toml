@@ -12,3 +12,7 @@ workspace = true
 [dependencies]
 fixpoint-smt.workspace = true
 fixpoint-core.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -21,6 +21,7 @@ pub use env::{DataCtor, Field, Global, GlobalKind};
 
 use std::fmt;
 
+use ena::unify::InPlaceUnificationTable;
 use indexmap::map::Entry;
 use indexmap::{IndexMap, IndexSet};
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -117,8 +118,8 @@ pub struct Context {
     sorts: IndexSet<SortKind, FxBuildHasher>,
     /// The lists of sorts: [`SortList`] `n` is the `n`th.
     lists: IndexSet<Box<[Sort]>, FxBuildHasher>,
-    /// What each inference variable is bound to, if anything (see [`unify`]).
-    vars: Vec<Option<Sort>>,
+    /// The classes of inference variables, and what each is bound to (see [`unify`]).
+    vars: InPlaceUnificationTable<SortVar>,
     /// The sort constructors by name: [`SortCtor`] `n` is the `n`th.
     sort_ctors: IndexMap<Symbol, SortCtorKind, FxBuildHasher>,
     /// The global names, in the order they were added.
@@ -144,7 +145,7 @@ impl Context {
         let mut cx = Context {
             sorts: IndexSet::default(),
             lists: IndexSet::default(),
-            vars: Vec::new(),
+            vars: InPlaceUnificationTable::new(),
             sort_ctors: IndexMap::default(),
             globals: IndexMap::default(),
             datatypes: FxHashMap::default(),
@@ -272,15 +273,15 @@ impl Context {
             .expect("a sort constructor of this context")
     }
 
-    /// `sort` written as in the source, with inference variables written `?n` and replaced by what they are bound
-    /// to. Parts shared within the sort are written each time they occur.
+    /// `sort` written as in the source, with inference variables written `?n`, bound or not:
+    /// [resolve](Context::resolve) it first to see what they stand for. Parts shared within the sort are written
+    /// each time they occur.
     pub fn display(&self, sort: Sort) -> impl fmt::Display + '_ {
         fmt::from_fn(move |f| self.fmt_sort(f, sort))
     }
 
     /// Writes `sort`.
     fn fmt_sort(&self, f: &mut fmt::Formatter<'_>, sort: Sort) -> fmt::Result {
-        let sort = self.probe(sort);
         match self.kind(sort) {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
@@ -312,7 +313,6 @@ impl Context {
 
     /// Writes the rest of a function sort whose result is `ret`: the arguments after the first, and the result.
     fn fmt_func(&self, f: &mut fmt::Formatter<'_>, ret: Sort) -> fmt::Result {
-        let ret = self.probe(ret);
         let SortKind::Func { arg, ret } = self.kind(ret) else {
             f.write_str(") ")?;
             self.fmt_sort(f, ret)?;

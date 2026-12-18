@@ -273,3 +273,41 @@ fn instantiation_is_simultaneous() {
     let sort = cx.instantiate(scheme, &[Sort::BOOL]);
     assert_eq!(cx.display(sort).to_string(), "(func 0 (Bool) @(1))");
 }
+
+/// Joining a chain of variables from its end makes one class, with one name, which one binding binds.
+#[test]
+fn reversed_variable_chains() {
+    let mut cx = Context::new();
+    let vars = cx.fresh_vars(4);
+    for pair in vars.windows(2).rev() {
+        unify(&mut cx, pair[0], pair[1]).unwrap();
+    }
+    let name = show(&mut cx, vars[0]);
+    assert!(vars.iter().all(|&v| show(&mut cx, v) == name));
+    unify(&mut cx, vars[3], Sort::BOOL).unwrap();
+    assert!(vars.iter().all(|&v| cx.resolve(v) == Sort::BOOL));
+}
+
+/// flux's rule: a numeric variable is bound only to `Int` or `Real`, and makes the variables it joins numeric.
+#[test]
+fn numeric_variables() {
+    let Fruits { mut cx, apple, vec } = fruits();
+    for sort in [Sort::INT, Sort::REAL] {
+        let n = cx.fresh_numeric_var();
+        unify(&mut cx, n, sort).unwrap();
+        assert_eq!(cx.resolve(n), sort);
+    }
+    let n = cx.fresh_numeric_var();
+    let x = cx.fresh_var();
+    unify(&mut cx, x, n).unwrap();
+    let error = |sort: &str| format!("expected a number, found `{sort}`");
+    assert_eq!(unify(&mut cx, Sort::BOOL, n).unwrap_err(), error("Bool"));
+    assert_eq!(unify(&mut cx, x, apple).unwrap_err(), error("Apple"));
+    let p = cx.mk(SortKind::Param(0));
+    assert_eq!(unify(&mut cx, n, p).unwrap_err(), error("@(0)"));
+    let [vx, vb] = [x, Sort::BOOL].map(|sort| cx.app(vec, &[sort]).unwrap());
+    assert_eq!(
+        unify(&mut cx, vx, vb).unwrap_err(),
+        "cannot unify `(Vec ?2)` with `(Vec Bool)`: `Bool` is not a number"
+    );
+}

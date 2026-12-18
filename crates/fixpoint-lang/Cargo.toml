@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 fixpoint-smt.workspace = true
 fixpoint-core.workspace = true
+ena.workspace = true
 indexmap.workspace = true
 rustc-hash.workspace = true
 

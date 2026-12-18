@@ -16,6 +16,7 @@ anyhow = "1"
 xflags = "0.3.2"
 indexmap = "2"
 rustc-hash = "2"
+ena = "0.14.4"
 thiserror = "2"
 insta = "1"
 proptest = { version = "1", default-features = false, features = ["std"] }

@@ -1,26 +1,95 @@
-//! Inference variables, instantiation and unification.
+//! Inference variables, instantiation and unification, with flux's rule for numbers.
 //!
-//! The inference variables form a union-find: a variable is bound to a sort, possibly another variable, or unbound.
-//! Following the bindings from a sort ends at its representative: a sort that isn't a bound variable. Binding checks
-//! that the variable doesn't occur in the sort, so following bindings always ends, unlike in LF, where unifying a
-//! sort variable with a sort that mentions it loops (`pos/qual-poly-constant`).
+//! The inference variables are the keys of an `ena` union-find: unifying two unbound variables joins their classes,
+//! and a class is bound to a sort that isn't a variable, or unbound. The representative of a variable is what its
+//! class is bound to, or else the root of its class. Binding checks that the variable doesn't occur in the sort, so
+//! resolving always ends, unlike in LF, where unifying a sort variable with a sort that mentions it loops
+//! (`pos/qual-poly-constant`).
+//!
+//! Numbers follow flux (`SortVarVal` in `flux-middle/src/rty/mod.rs`), not LF: an unbound class may be numeric, and
+//! then only `Int` or `Real` binds it. `Int` never unifies with `Real`, so numbers never mix.
+
+use ena::unify::{UnifyKey, UnifyValue};
 
 use super::{Context, Scheme, Sort, SortKind, SortVar};
 use crate::syntax::{Error, Result, Span};
 
 /// Why a step of unification failed.
-enum Failure {
+#[derive(Debug)]
+pub enum Failure {
     /// Two sorts that don't unify.
     Mismatch([Sort; 2]),
     /// The variable occurs in the sort.
     Occurs([Sort; 2]),
+    /// A numeric variable meets this sort, which isn't `Int` or `Real`.
+    NotNumeric(Sort),
+}
+
+/// What the class of an inference variable is bound to, never a variable: two unbound variables are joined instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VarValue {
+    /// Unbound.
+    Unknown {
+        /// Whether only `Int` or `Real` may bind it.
+        numeric: bool,
+    },
+    /// Bound to this sort.
+    Known(Sort),
+}
+
+impl UnifyKey for SortVar {
+    type Value = VarValue;
+
+    fn index(&self) -> u32 {
+        self.0
+    }
+
+    fn from_index(index: u32) -> SortVar {
+        SortVar(index)
+    }
+
+    fn tag() -> &'static str {
+        "SortVar"
+    }
+}
+
+impl UnifyValue for VarValue {
+    type Error = Failure;
+
+    /// Joins the values of two classes, as flux does: two unbound classes give one that is numeric if either is, a
+    /// numeric class binds only to `Int` or `Real`, and two bound classes must be bound to the same sort.
+    fn unify_values(a: &VarValue, b: &VarValue) -> Result<VarValue, Failure> {
+        match (*a, *b) {
+            (VarValue::Unknown { numeric: x }, VarValue::Unknown { numeric: y }) => {
+                Ok(VarValue::Unknown { numeric: x || y })
+            }
+            (VarValue::Unknown { numeric }, VarValue::Known(sort))
+            | (VarValue::Known(sort), VarValue::Unknown { numeric }) => {
+                if numeric && sort != Sort::INT && sort != Sort::REAL {
+                    return Err(Failure::NotNumeric(sort));
+                }
+                Ok(VarValue::Known(sort))
+            }
+            (VarValue::Known(x), VarValue::Known(y)) if x == y => Ok(VarValue::Known(x)),
+            (VarValue::Known(x), VarValue::Known(y)) => Err(Failure::Mismatch([x, y])),
+        }
+    }
 }
 
 impl Context {
     /// A fresh unbound inference variable.
     pub fn fresh_var(&mut self) -> Sort {
-        let var = SortVar(super::handle(self.vars.len()));
-        self.vars.push(None);
+        self.new_var(false)
+    }
+
+    /// A fresh unbound inference variable that only `Int` or `Real` may bind.
+    pub fn fresh_numeric_var(&mut self) -> Sort {
+        self.new_var(true)
+    }
+
+    /// A fresh unbound inference variable, numeric or not.
+    fn new_var(&mut self, numeric: bool) -> Sort {
+        let var = self.vars.new_key(VarValue::Unknown { numeric });
         self.mk(SortKind::Var(var))
     }
 
@@ -52,33 +121,26 @@ impl Context {
         self.map_children(sort, Context::resolve)
     }
 
-    /// The representative of `sort`: what it is bound to, if it is a bound variable, and so on.
-    pub(super) fn probe(&self, mut sort: Sort) -> Sort {
-        while let SortKind::Var(var) = self.kind(sort) {
-            match self.vars[var.0 as usize] {
-                Some(bound) => sort = bound,
-                None => break,
+    /// The representative of `sort`: what its class is bound to, or the root of the class if unbound, if it is a
+    /// variable; `sort` itself otherwise.
+    fn probe(&mut self, sort: Sort) -> Sort {
+        let SortKind::Var(var) = self.kind(sort) else {
+            return sort;
+        };
+        match self.vars.probe_value(var) {
+            VarValue::Known(bound) => bound,
+            VarValue::Unknown { .. } => {
+                let root = self.vars.find(var);
+                self.mk(SortKind::Var(root))
             }
         }
-        sort
-    }
-
-    /// [`Context::probe`], and binds the variables on the way directly to the representative.
-    fn root(&mut self, sort: Sort) -> Sort {
-        let root = self.probe(sort);
-        let mut sort = sort;
-        while let SortKind::Var(var) = self.kind(sort)
-            && sort != root
-        {
-            sort = self.vars[var.0 as usize].replace(root).unwrap_or(root);
-        }
-        root
     }
 
     /// Unifies `a` and `b`, binding inference variables, by LF's rules (`unify1` in `SortCheck.hs`) except for
     /// numbers:
     ///
-    /// - an unbound variable unifies with any sort it doesn't occur in, and is bound to it;
+    /// - an unbound variable unifies with any sort it doesn't occur in, and is bound to it, but a numeric one only
+    ///   with `Int` or `Real`; two unbound variables join, numeric if either is;
     /// - applications unify if they apply the same constructor to as many arguments and their arguments unify, and
     ///   functions if their arguments and results do;
     /// - otherwise the sorts must be equal. Unlike in LF, `Int` and `Real` don't unify.
@@ -91,12 +153,13 @@ impl Context {
 
     /// Unifies the two sorts of `pair`.
     fn unify_pair(&mut self, pair: [Sort; 2]) -> Result<(), Failure> {
-        let pair = pair.map(|sort| self.root(sort));
+        let pair = pair.map(|sort| self.probe(sort));
         let [a, b] = pair;
         if a == b {
             return Ok(());
         }
         match pair.map(|sort| self.kind(sort)) {
+            [SortKind::Var(x), SortKind::Var(y)] => self.vars.unify_var_var(x, y),
             [SortKind::Var(var), _] => self.bind(var, pair),
             [_, SortKind::Var(var)] => self.bind(var, [b, a]),
             [ka, kb] if self.same_head(ka, kb) => {
@@ -119,17 +182,17 @@ impl Context {
         }
     }
 
-    /// Binds `var`, the unbound variable `pair[0]`, to `pair[1]`, unless it occurs there.
+    /// Binds the class of `var`, the unbound representative `pair[0]`, to `pair[1]`, which isn't a variable,
+    /// unless `var` occurs there.
     fn bind(&mut self, var: SortVar, pair: [Sort; 2]) -> Result<(), Failure> {
         if self.occurs(var, pair[1]) {
             return Err(Failure::Occurs(pair));
         }
-        self.vars[var.0 as usize] = Some(pair[1]);
-        Ok(())
+        self.vars.unify_var_value(var, VarValue::Known(pair[1]))
     }
 
-    /// Whether `var` occurs in `sort`, through bound variables.
-    fn occurs(&self, var: SortVar, sort: Sort) -> bool {
+    /// Whether the representative `var` occurs in `sort`, through bound variables.
+    fn occurs(&mut self, var: SortVar, sort: Sort) -> bool {
         let sort = self.probe(sort);
         match self.kind(sort) {
             SortKind::Var(other) => other == var,
@@ -137,20 +200,33 @@ impl Context {
         }
     }
 
-    /// The error of unifying `pair`, which failed with `failure`.
-    fn unify_error(&self, pair: [Sort; 2], failure: Failure, span: Span) -> Error {
+    /// The error of unifying `pair`, which failed with `failure`: "expected a number" if `pair` itself is a numeric
+    /// variable and a sort that isn't a number.
+    fn unify_error(&mut self, pair: [Sort; 2], failure: Failure, span: Span) -> Error {
+        let probed = pair.map(|sort| self.probe(sort));
         let detail = match failure {
-            Failure::Mismatch(inner) if inner != pair.map(|sort| self.probe(sort)) => {
-                let [x, y] = inner.map(|sort| self.display(sort));
+            Failure::NotNumeric(sort) if probed.contains(&sort) => {
+                let msg = format!("expected a number, found `{}`", self.show(sort));
+                return Error::new(span, msg);
+            }
+            Failure::NotNumeric(sort) => format!(": `{}` is not a number", self.show(sort)),
+            Failure::Mismatch(inner) if inner != probed => {
+                let [x, y] = inner.map(|sort| self.show(sort));
                 format!(": `{x}` and `{y}` differ")
             }
             Failure::Mismatch(_) => String::new(),
-            Failure::Occurs([var, sort]) => {
-                let [x, y] = [var, sort].map(|sort| self.display(sort));
+            Failure::Occurs(inner) => {
+                let [x, y] = inner.map(|sort| self.show(sort));
                 format!(": `{x}` occurs in `{y}`")
             }
         };
-        let [a, b] = pair.map(|sort| self.display(sort));
+        let [a, b] = pair.map(|sort| self.show(sort));
         Error::new(span, format!("cannot unify `{a}` with `{b}`{detail}"))
+    }
+
+    /// `sort`, resolved and printed.
+    fn show(&mut self, sort: Sort) -> String {
+        let sort = self.resolve(sort);
+        self.display(sort).to_string()
     }
 }

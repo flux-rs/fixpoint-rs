@@ -675,9 +675,11 @@ Results must not depend on scheduling.
 
 Written from scratch: LF's parser is a reference for the surface syntax only, not for its structure. Its problems
 (backtracking with `try`, which loses error positions; overlapping alternatives; the block comment that only opens with
-`/* ` followed by a space) are not reproduced. Comments are `;` only; `/* */` is not supported. The parsed AST keeps
-spans and has no elaboration artefacts. Cover the full expression grammar of LF except type application and
-abstraction. Nesting in real files is deep, so recursion must not overflow.
+`/* ` followed by a space) are not reproduced. Comments are `;` only; `/* */` is not supported. Symbols are SMT-LIB's
+simple symbols plus LF's `#` and `'`, so `x-1` and `set-option` are one symbol each, and operators are symbols that the
+parser recognises by name; LF splits atoms into identifiers and operators instead. The parsed AST keeps spans and has no
+elaboration artefacts. Cover the full expression grammar of LF except type application and abstraction, and `cast`.
+Each parsed expression gets a `NodeId`, dense within a task, which indexes L4's side tables.
 
 *Refs:* LF `Horn/Parse.hs`, as a reference for the syntax.
 *Accept:* round trip through a printer; good error positions.

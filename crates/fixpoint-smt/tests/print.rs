@@ -427,10 +427,9 @@ fn solvers_accept_output() {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let Ok(mut child) = command.spawn() else {
-            eprintln!("skipping {cmd}: not found");
-            continue;
-        };
+        let mut child = command
+            .spawn()
+            .unwrap_or_else(|e| panic!("cannot start {cmd}: {e}"));
         child
             .stdin
             .take()

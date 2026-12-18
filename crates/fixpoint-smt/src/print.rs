@@ -32,6 +32,18 @@ impl TermArena {
         Emitter::new(self, out, names).root(t, &[], false)
     }
 
+    /// Writes `(assert t)`.
+    pub(crate) fn write_assert<W: Write + ?Sized>(
+        &self,
+        out: &mut W,
+        t: TermId,
+        names: &mut Names,
+    ) -> Result<()> {
+        out.write_all(b"(assert ")?;
+        self.write_term(out, t, names)?;
+        Ok(out.write_all(b")\n")?)
+    }
+
     /// Writes the declarations from position `from` on, one command per line, and returns the position after the
     /// last one.
     pub fn write_decls<W: Write + ?Sized>(
@@ -468,10 +480,7 @@ mod tests {
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null());
-                let Ok(mut child) = command.spawn() else {
-                    eprintln!("skipping {cmd}: not found");
-                    continue;
-                };
+                let mut child = command.spawn().unwrap_or_else(|e| panic!("cannot start {cmd}: {e}"));
                 child.stdin.take().unwrap().write_all(&script).unwrap();
                 let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
                 prop_assert_eq!(out.lines().collect::<Vec<_>>(), vec!["unsat"; cases], "{}\n{}", cmd, text);

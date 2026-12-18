@@ -1,30 +1,24 @@
-//! Tests shared by the backends: S1's terms, random terms ([`random`]), and comparing a backend's answers with a
-//! solver binary's on S1's printed output.
+//! Tests shared by the backends: S1's terms, random terms ([`random`]), comparing a backend's answers with a
+//! process solver's, and the promises of [`Solver`].
 #![allow(clippy::unwrap_used)]
-// Only the printer's tests use this module without the bindings.
-#![cfg_attr(
-    not(any(feature = "z3-bindings", feature = "cvc5-bindings")),
-    allow(dead_code)
-)]
 
 pub(crate) mod random;
 
-use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::{
-    DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, Names, Op, Quantifier, Result, SortDesc,
-    TermArena, TermId,
+    DataCtorDef, DatatypeDef, Dialect, EncodeCx, Error, FieldSort, Lit, Names, Op, ProcessConfig,
+    ProcessSolver, Quantifier, Result, SatResult, Solver, SortDesc, Term, TermArena, TermId,
 };
 
 /// Axioms, asserted first, and goals with their expected answers.
-pub(crate) struct Problem<T> {
-    pub(crate) axioms: Vec<T>,
-    pub(crate) goals: Vec<(T, &'static str)>,
+struct Problem<T> {
+    axioms: Vec<T>,
+    goals: Vec<(T, &'static str)>,
 }
 
 /// The terms of S1's tests. Axioms say `c = 0` and `f(x) = 2 * (x + c)`.
-pub(crate) fn problem<C: EncodeCx>(a: &mut C) -> Result<Problem<C::Term>> {
+fn problem<C: EncodeCx>(a: &mut C) -> Result<Problem<C::Term>> {
     let int = a.sort(&SortDesc::Int)?;
     let boolean = a.sort(&SortDesc::Bool)?;
     let bv32 = a.sort(&SortDesc::BitVec(32.try_into().unwrap()))?;
@@ -205,60 +199,100 @@ pub(crate) fn problem<C: EncodeCx>(a: &mut C) -> Result<Problem<C::Term>> {
     Ok(Problem { axioms, goals })
 }
 
-/// A solver binary and its arguments, to read SMT-LIB from stdin with a timeout of 2s per query.
-pub(crate) type Binary = (&'static str, &'static [&'static str]);
+/// Builds [`problem`] in `s`, asserts its axioms, and returns its goals with their expected answers.
+pub(crate) fn assert_problem<S: Solver>(s: &mut S) -> Vec<(Term<S>, &'static str)> {
+    let p = problem(s.cx()).unwrap();
+    p.axioms.into_iter().for_each(|t| s.assert(t).unwrap());
+    p.goals
+}
 
-/// The declarations of `a` and its `axioms`, then a query for each of `goals`, as SMT-LIB.
-fn script(a: &TermArena, axioms: &[TermId], goals: &[TermId]) -> Vec<u8> {
-    let mut names = Names::default();
-    let mut script = b"(set-option :global-declarations true)\n".to_vec();
-    a.write_decls(&mut script, 0, &mut names).unwrap();
-    let mut assert = |script: &mut Vec<u8>, t| {
-        script.extend(b"(assert ");
-        a.write_term(script, t, &mut names).unwrap();
-        script.extend(b")\n");
+/// A process solver of `dialect` with a timeout of 2s per check, on a new arena.
+pub(crate) fn process(dialect: Dialect) -> ProcessSolver {
+    let config = ProcessConfig {
+        timeout: Some(Duration::from_secs(2)),
+        ..ProcessConfig::new(dialect)
     };
-    axioms.iter().for_each(|&t| assert(&mut script, t));
+    ProcessSolver::new(TermArena::new(), &config).unwrap()
+}
+
+/// A solver's answers on `goals`, each checked alone, in its own scope.
+pub(crate) fn answers<S: Solver>(s: &mut S, goals: &[Term<S>]) -> Vec<String> {
+    let answer = |s: &mut S, g| {
+        s.push()?;
+        s.assert(g)?;
+        let r = s.check()?;
+        s.pop()?;
+        Ok(format!("{r:?}").to_lowercase())
+    };
+    goals
+        .iter()
+        .map(|&g| answer(s, g))
+        .collect::<Result<_>>()
+        .unwrap()
+}
+
+/// The declarations of `a`, then a query for each of `goals`, as SMT-LIB, to show in a failure.
+fn script(a: &TermArena, goals: &[TermId]) -> String {
+    let mut names = Names::default();
+    let mut script = Vec::new();
+    a.write_decls(&mut script, 0, &mut names).unwrap();
     for &g in goals {
-        script.extend(b"(push 1)\n");
-        assert(&mut script, g);
-        script.extend(b"(check-sat)\n(pop 1)\n");
+        script.extend(b"(push 1)\n(assert ");
+        a.write_term(&mut script, g, &mut names).unwrap();
+        script.extend(b")\n(check-sat)\n(pop 1)\n");
     }
-    script
+    String::from_utf8(script).unwrap()
 }
 
-/// The binary's answers on the printed declarations, axioms and goals, or `None` if it isn't installed.
-fn binary(
-    (cmd, args): Binary,
-    a: &TermArena,
-    axioms: &[TermId],
-    goals: &[TermId],
-) -> Option<Vec<String>> {
-    let script = script(a, axioms, goals);
-    let mut child = Command::new(cmd)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    child.stdin.take().unwrap().write_all(&script).unwrap();
-    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
-    Some(out.lines().map(str::to_string).collect())
-}
-
-/// Checks a backend's `answers` on the goals of [`problem`] against the expected ones, and the binary's. With
-/// quantified axioms, a solver may answer `unknown` on a satisfiable goal.
-pub(crate) fn check_problem(cmd: Binary, answers: Vec<String>) {
-    let mut arena = TermArena::new();
-    let p = problem(&mut arena).unwrap();
-    let (goals, expected): (Vec<_>, Vec<_>) = p.goals.into_iter().unzip();
+/// Checks a backend's `answers` on the goals of [`problem`] against the expected ones, and the answers of the
+/// process solver of `dialect`. With quantified axioms, a solver may answer `unknown` on a satisfiable goal.
+pub(crate) fn check_problem(dialect: Dialect, answers: Vec<String>) {
+    let mut s = process(dialect);
+    let (goals, expected): (Vec<_>, Vec<_>) = assert_problem(&mut s).into_iter().unzip();
     let fits = |a: &String, e: &&str| a == e || (*e == "sat" && a == "unknown");
     assert!(
         answers.len() == expected.len() && answers.iter().zip(&expected).all(|(a, e)| fits(a, e)),
         "{answers:?}"
     );
-    if let Some(printed) = binary(cmd, &arena, &p.axioms, &goals) {
-        assert_eq!(printed, answers);
+    assert_eq!(self::answers(&mut s, &goals), answers);
+}
+
+/// Tests of what [`Solver`] promises, the same on every backend.
+pub(crate) fn check_solver<S: Solver>(s: &mut S) {
+    let a = s.cx();
+    let int = a.sort(&SortDesc::Int).unwrap();
+    let x = a.declare_const("x", int).unwrap();
+    let zero = a.lit(Lit::int(0)).unwrap();
+    let x_pos = a.op(Op::Gt(x, zero)).unwrap();
+    let x_neg = a.op(Op::Lt(x, zero)).unwrap();
+    s.push().unwrap();
+    s.assert(x_pos).unwrap();
+    // A declaration made inside a scope.
+    let y = s.cx().declare_const("y", int).unwrap();
+    let y_neg = s.cx().op(Op::Lt(y, zero)).unwrap();
+    assert_eq!(s.check_assuming(&[x_neg]).unwrap(), SatResult::Unsat);
+    assert_eq!(s.check().unwrap(), SatResult::Sat);
+    s.pop().unwrap();
+    // The assertion is gone; the declaration stays.
+    assert_eq!(s.check_assuming(&[x_neg, y_neg]).unwrap(), SatResult::Sat);
+    let y_pos = s.cx().op(Op::Gt(y, zero)).unwrap();
+    assert_eq!(s.check_assuming(&[y_neg, y_pos]).unwrap(), SatResult::Unsat);
+    assert!(matches!(s.pop(), Err(Error::NoScope)));
+}
+
+/// `x^3 + y^3 = z^3` over positive integers: no solver decides it.
+pub(crate) fn hard<C: EncodeCx>(a: &mut C) -> Result<C::Term> {
+    let int = a.sort(&SortDesc::Int)?;
+    let zero = a.lit(Lit::int(0))?;
+    let mut cubes = Vec::new();
+    let mut parts = Vec::new();
+    for hint in ["x", "y", "z"] {
+        let v = a.declare_const(hint, int)?;
+        parts.push(a.op(Op::Gt(v, zero))?);
+        let v2 = a.op(Op::Mul(v, v))?;
+        cubes.push(a.op(Op::Mul(v2, v))?);
     }
+    let sum = a.op(Op::Add(cubes[0], cubes[1]))?;
+    parts.push(a.eq(sum, cubes[2])?);
+    a.and(&parts)
 }

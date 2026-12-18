@@ -8,8 +8,8 @@
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError};
 
-use super::{Binary, binary, script};
-use crate::{EncodeCx, Error, Op, Quantifier, Result, SortDesc, TermArena};
+use super::{process, script};
+use crate::{Dialect, EncodeCx, Error, Op, Quantifier, Result, Solver, SortDesc};
 
 /// The decisions of one call of the generator, and those of the calls it makes.
 #[derive(Clone, Debug)]
@@ -177,22 +177,23 @@ impl<C: EncodeCx> Gen<C> {
     }
 }
 
-/// Checks a backend's `answers` on the terms `roots` builds against the binary's: they agree where both decide. The
-/// failure shows the printed terms.
+/// Checks a backend's `answers` on the terms `roots` builds against those of the process solver of `dialect`: they
+/// agree where both decide. The failure shows the printed terms.
 pub(crate) fn check_random(
-    cmd: Binary,
+    dialect: Dialect,
     roots: &[Choices],
     answers: Vec<String>,
 ) -> Result<(), TestCaseError> {
-    let mut arena = TermArena::new();
-    let goals = Gen::roots(&mut arena, roots).map_err(fail)?;
-    let Some(printed) = binary(cmd, &arena, &[], &goals) else {
-        return Ok(());
-    };
+    let mut s = process(dialect);
+    let goals = Gen::roots(s.cx(), roots).map_err(fail)?;
+    let printed = super::answers(&mut s, &goals);
     let decided = |a: &String, b: &String| a != "unknown" && b != "unknown";
     let agree = answers.len() == printed.len()
         && (answers.iter().zip(&printed)).all(|(a, b)| a == b || !decided(a, b));
-    let text = String::from_utf8_lossy(&script(&arena, &[], &goals)).into_owned();
-    prop_assert!(agree, "api: {answers:?}\n{}: {printed:?}\n{text}", cmd.0);
+    let text = script(s.cx(), &goals);
+    prop_assert!(
+        agree,
+        "backend: {answers:?}\n{dialect:?}: {printed:?}\n{text}"
+    );
     Ok(())
 }

@@ -39,6 +39,10 @@ macro_rules! ffi {
     }};
 }
 
+// After `ffi!`, which it uses.
+mod solver;
+pub use solver::Z3Solver;
+
 /// An invariant lifetime that ties handles to their context.
 type Brand<'id> = PhantomData<fn(&'id ()) -> &'id ()>;
 
@@ -610,67 +614,51 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{Binary, check_problem, problem};
+    use crate::test_util::{answers, assert_problem, check_problem, check_solver, hard};
+    use crate::{Dialect, SatResult, Solver};
 
-    /// z3's answers through the API, on the axioms and each goal alone.
-    fn api<'id>(a: &Z3Cx<'id>, axioms: &[Z3Term<'id>], goals: &[Z3Term<'id>]) -> Vec<String> {
-        // SAFETY: the solver is made in `a`'s context, used only with its terms, and released before it.
-        unsafe {
-            let s = Z3_mk_solver(a.ctx).unwrap();
-            Z3_solver_inc_ref(a.ctx, s);
-            let p = Z3_mk_params(a.ctx).unwrap();
-            Z3_params_inc_ref(a.ctx, p);
-            Z3_params_set_uint(
-                a.ctx,
-                p,
-                Z3_mk_string_symbol(a.ctx, c"timeout".as_ptr()).unwrap(),
-                2000,
-            );
-            Z3_solver_set_params(a.ctx, s, p);
-            Z3_params_dec_ref(a.ctx, p);
-            axioms.iter().for_each(|t| Z3_solver_assert(a.ctx, s, t.0));
-            let answers = goals.iter().map(|g| {
-                Z3_solver_push(a.ctx, s);
-                Z3_solver_assert(a.ctx, s, g.0);
-                let r = Z3_solver_check(a.ctx, s);
-                Z3_solver_pop(a.ctx, s, 1);
-                match r {
-                    Z3_L_TRUE => "sat",
-                    Z3_L_FALSE => "unsat",
-                    _ => "unknown",
-                }
-                .to_string()
-            });
-            let answers = answers.collect();
-            Z3_solver_dec_ref(a.ctx, s);
-            answers
-        }
+    /// Runs `f` on a new solver, with a timeout of 2s per check.
+    fn with_solver<R>(f: impl for<'id> FnOnce(&mut Z3Solver<'id>) -> R) -> R {
+        let timeout = Some(std::time::Duration::from_secs(2));
+        Z3Cx::with(|a| f(&mut Z3Solver::new(a, timeout).unwrap()))
     }
-
-    const Z3: Binary = ("z3", &["-smt2", "-in", "-t:2000"]);
 
     #[test]
     fn same_answers() {
-        let answers = Z3Cx::with(|mut a| {
-            let p = problem(&mut a).unwrap();
-            let goals: Vec<_> = p.goals.iter().map(|g| g.0).collect();
-            api(&a, &p.axioms, &goals)
+        let answers = with_solver(|s| {
+            let goals: Vec<_> = assert_problem(s).into_iter().map(|g| g.0).collect();
+            answers(s, &goals)
         });
-        check_problem(Z3, answers);
+        check_problem(Dialect::Z3, answers);
     }
 
     proptest! {
         #![proptest_config(random::config())]
 
-        /// Random terms get the same answers through the API as printed for the binary, where both decide.
+        /// Random terms get the same answers through the API as through the process, where both decide.
         #[test]
         fn same_answers_on_random_terms(roots in random::roots()) {
-            let answers = Z3Cx::with(|mut a| {
-                let goals = Gen::roots(&mut a, &roots).map_err(random::fail)?;
-                Ok::<_, TestCaseError>(api(&a, &[], &goals))
+            let answers = with_solver(|s| {
+                let goals = Gen::roots(s.cx(), &roots).map_err(random::fail)?;
+                Ok::<_, TestCaseError>(answers(s, &goals))
             })?;
-            check_random(Z3, &roots, answers)?;
+            check_random(Dialect::Z3, &roots, answers)?;
         }
+    }
+
+    #[test]
+    fn solver() {
+        with_solver(|s| check_solver(s));
+    }
+
+    /// A check that reaches the timeout is `unknown`.
+    #[test]
+    fn solver_timeout() {
+        Z3Cx::with(|a| {
+            let mut s = Z3Solver::new(a, Some(std::time::Duration::from_millis(100))).unwrap();
+            let t = hard(s.cx()).unwrap();
+            assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Unknown);
+        });
     }
 
     #[test]

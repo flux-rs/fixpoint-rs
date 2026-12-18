@@ -1,0 +1,71 @@
+//! The [`Solver`] trait, which every backend implements on its [`EncodeCx`].
+
+use std::time::Duration;
+
+use crate::{EncodeCx, Error, Result};
+
+/// A term of the [`EncodeCx`] of solver `S`.
+pub type Term<S> = <<S as Solver>::Cx as EncodeCx>::Term;
+
+/// The answer to a satisfiability check.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SatResult {
+    /// Satisfiable.
+    Sat,
+    /// Unsatisfiable.
+    Unsat,
+    /// The solver gave up, e.g. at its timeout.
+    Unknown,
+}
+
+/// An incremental SMT solver, which owns the [`EncodeCx`] its terms are built in and lives for one fixpoint solve
+/// (PLAN 1.4, lifetime). Terms of another solver don't have its term type, so they can't be passed to it.
+///
+/// Declarations made through [`cx`](Self::cx) are given to the solver before its next command, and survive `pop`.
+/// An axiom is an assertion: one made before the first `push` holds in every query. After an error other than
+/// [`Error::NoScope`], the solver may be unusable: the process backends fail every later call.
+pub trait Solver {
+    /// The context terms are built in.
+    type Cx: EncodeCx;
+
+    /// The context, to build terms and declarations.
+    fn cx(&mut self) -> &mut Self::Cx;
+    /// Opens a scope.
+    fn push(&mut self) -> Result<()>;
+    /// Closes the innermost scope, removing the assertions made in it; declarations stay. An error if no scope is
+    /// open.
+    fn pop(&mut self) -> Result<()>;
+    /// Asserts a Boolean term in the current scope.
+    fn assert(&mut self, t: Term<Self>) -> Result<()>;
+    /// Checks the assertions together with `assumptions`, which hold for this check only.
+    fn check_assuming(&mut self, assumptions: &[Term<Self>]) -> Result<SatResult>;
+
+    /// Checks the assertions.
+    fn check(&mut self) -> Result<SatResult> {
+        self.check_assuming(&[])
+    }
+}
+
+/// The number of open scopes, which every backend tracks to report [`Error::NoScope`].
+#[derive(Default, Debug)]
+pub(crate) struct Scopes(usize);
+
+impl Scopes {
+    /// Opens a scope.
+    pub(crate) fn push(&mut self) {
+        self.0 += 1;
+    }
+
+    /// Closes the innermost scope; an error if none is open.
+    pub(crate) fn pop(&mut self) -> Result<()> {
+        self.0 = self.0.checked_sub(1).ok_or(Error::NoScope)?;
+        Ok(())
+    }
+}
+
+/// `d` in whole milliseconds, at least 1 and below `u32::MAX`, which z3 reads as no timeout.
+pub(crate) fn millis(d: Duration) -> u32 {
+    u32::try_from(d.as_millis())
+        .unwrap_or(u32::MAX)
+        .clamp(1, u32::MAX - 1)
+}

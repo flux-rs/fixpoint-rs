@@ -45,6 +45,10 @@ macro_rules! ffi {
     };
 }
 
+// After `ffi!`, which it uses.
+mod solver;
+pub use solver::Cvc5Solver;
+
 /// `r`, unless the cvc5 call that returned it failed. cvc5 resets its error state at each call.
 fn check<T>(r: T) -> Result<T> {
     // SAFETY: cvc5's error message is a NUL-terminated string, valid until the next call, and copied before it.
@@ -544,78 +548,58 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{Binary, check_problem, problem};
+    use crate::test_util::{answers, assert_problem, check_problem, check_solver, hard};
+    use crate::{Dialect, SatResult, Solver};
 
-    /// cvc5 1.5.0 needs `--arrays-exp` for constant arrays, and `--dt-nested-rec` for nested-recursive datatypes.
-    const CVC5: Binary = (
-        "cvc5",
-        &[
-            "--lang",
-            "smt2",
-            "--incremental",
-            "--tlimit-per=2000",
-            "--arrays-exp",
-            "--dt-nested-rec",
-        ],
-    );
-
-    /// cvc5's answers through the API, on the axioms and each goal alone.
-    fn api<'id>(a: &Cvc5Cx<'id>, axioms: &[Cvc5Term<'id>], goals: &[Cvc5Term<'id>]) -> Vec<String> {
-        // SAFETY: the solver is made with `a`'s term manager, used only with its terms, and deleted before it.
-        unsafe {
-            let s = sys::new(a.tm);
-            sys::set_option(s, c"tlimit-per".as_ptr(), c"2000".as_ptr());
-            sys::set_option(s, c"incremental".as_ptr(), c"true".as_ptr());
-            sys::set_option(s, c"arrays-exp".as_ptr(), c"true".as_ptr());
-            sys::set_option(s, c"dt-nested-rec".as_ptr(), c"true".as_ptr());
-            axioms.iter().for_each(|t| sys::assert_formula(s, t.0));
-            let answers = goals.iter().map(|g| {
-                sys::push(s, 1);
-                sys::assert_formula(s, g.0);
-                check(()).unwrap();
-                let r = sys::check_sat(s);
-                sys::pop(s, 1);
-                match (sys::result_is_sat(r), sys::result_is_unsat(r)) {
-                    (true, _) => "sat",
-                    (_, true) => "unsat",
-                    _ => "unknown",
-                }
-                .to_string()
-            });
-            let answers = answers.collect();
-            sys::delete(s);
-            answers
-        }
+    /// Runs `f` on a new solver, with a timeout of 2s per check.
+    fn with_solver<R>(f: impl for<'id> FnOnce(&mut Cvc5Solver<'id>) -> R) -> R {
+        let timeout = Some(std::time::Duration::from_secs(2));
+        Cvc5Cx::with(|a| f(&mut Cvc5Solver::new(a, timeout).unwrap()))
     }
 
     #[test]
     fn same_answers() {
-        let answers = Cvc5Cx::with(|mut a| {
-            let p = problem(&mut a).unwrap();
-            let goals: Vec<_> = p.goals.iter().map(|g| g.0).collect();
-            api(&a, &p.axioms, &goals)
+        let answers = with_solver(|s| {
+            let goals: Vec<_> = assert_problem(s).into_iter().map(|g| g.0).collect();
+            answers(s, &goals)
         });
-        check_problem(CVC5, answers);
+        check_problem(Dialect::Cvc5, answers);
     }
 
     proptest! {
         #![proptest_config(random::config())]
 
-        /// Random terms get the same answers through the API as printed for the binary, where both decide.
+        /// Random terms get the same answers through the API as through the process, where both decide.
         #[test]
         fn same_answers_on_random_terms(roots in random::roots()) {
-            let answers = Cvc5Cx::with(|mut a| {
-                let goals = Gen::roots(&mut a, &roots).map_err(random::fail)?;
-                Ok::<_, TestCaseError>(api(&a, &[], &goals))
+            let answers = with_solver(|s| {
+                let goals = Gen::roots(s.cx(), &roots).map_err(random::fail)?;
+                Ok::<_, TestCaseError>(answers(s, &goals))
             })?;
-            check_random(CVC5, &roots, answers)?;
+            check_random(Dialect::Cvc5, &roots, answers)?;
         }
+    }
+
+    #[test]
+    fn solver() {
+        with_solver(|s| check_solver(s));
+    }
+
+    /// A check that reaches the timeout is `unknown`.
+    #[test]
+    fn solver_timeout() {
+        Cvc5Cx::with(|a| {
+            let mut s = Cvc5Solver::new(a, Some(std::time::Duration::from_millis(100))).unwrap();
+            let t = hard(s.cx()).unwrap();
+            assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Unknown);
+        });
     }
 
     /// Unlike z3, cvc5 defines mutually recursive parametric datatypes.
     #[test]
     fn parametric_mutual() {
-        let answers = Cvc5Cx::with(|mut a| {
+        let answers = with_solver(|s| {
+            let a = s.cx();
             let p = || FieldSort::Param(0);
             let tree_p = || FieldSort::Rec(0, vec![p()]);
             let forest_p = || FieldSort::Rec(1, vec![p()]);
@@ -647,7 +631,7 @@ mod tests {
             let v = a.app(val, &[n]).unwrap();
             let goal = a.eq(v, one).unwrap();
             let goal = a.not(goal).unwrap();
-            api(&a, &[], &[goal])
+            answers(s, &[goal])
         });
         assert_eq!(answers, ["unsat"]);
     }
@@ -704,7 +688,8 @@ mod tests {
     /// A bound variable used outside its quantifier is an error when the term is asserted.
     #[test]
     fn escaped_variable() {
-        Cvc5Cx::with(|mut a| {
+        with_solver(|s| {
+            let a = s.cx();
             let int = a.sort(&SortDesc::Int).unwrap();
             let c = a.declare_const("c", int).unwrap();
             let mut escaped = None;
@@ -714,13 +699,7 @@ mod tests {
             });
             let t = a.op(Op::Gt(escaped.unwrap(), c)).unwrap();
             let t = a.and(&[q.unwrap(), t]).unwrap();
-            // SAFETY: the solver is made with `a`'s term manager, used only with its terms, and deleted before it.
-            unsafe {
-                let s = sys::new(a.tm);
-                sys::assert_formula(s, t.0);
-                assert!(check(()).is_err());
-                sys::delete(s);
-            }
+            assert!(matches!(s.assert(t), Err(Error::Cvc5(_))));
         });
     }
 

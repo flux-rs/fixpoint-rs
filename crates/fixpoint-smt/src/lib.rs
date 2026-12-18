@@ -1,7 +1,8 @@
-//! SMT term building, declarations and printing.
+//! SMT term building, declarations, printing and solvers.
 //!
 //! [`EncodeCx`] is how clients build terms, sorts and declarations; each backend implements it.
-//! [`TermArena`] implements it for process solvers, and prints SMT-LIB 2.6.
+//! [`TermArena`] implements it for process solvers, and prints SMT-LIB 2.6. [`Solver`] checks terms; each backend
+//! implements it on its `EncodeCx`: [`ProcessSolver`] runs z3 or cvc5 as a process, and the bindings link them.
 //!
 //! Clients never choose symbols; they give a hint, reduced to `[A-Za-z0-9_]`. Declarations are printed
 //! `hint$N`, bound variables `hint!N`, names of shared terms `$N` and datatype parameters `$TN`. The names of
@@ -13,6 +14,8 @@ mod arena;
 mod cvc5;
 mod cx;
 mod print;
+mod process;
+mod solver;
 #[cfg(test)]
 mod test_util;
 #[cfg(feature = "z3-bindings")]
@@ -21,13 +24,15 @@ mod z3;
 
 pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
 #[cfg(feature = "cvc5-bindings")]
-pub use cvc5::{Cvc5Cx, Cvc5Fun, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
+pub use cvc5::{Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
 pub use cx::{
     DataCtor, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, Op, Quantifier, SortDesc,
 };
 pub use print::Names;
+pub use process::{Dialect, ProcessConfig, ProcessSolver};
+pub use solver::{SatResult, Solver, Term};
 #[cfg(feature = "z3-bindings")]
-pub use z3::{Z3Cx, Z3Fun, Z3Sort, Z3SortCtor, Z3Term};
+pub use z3::{Z3Cx, Z3Fun, Z3Solver, Z3Sort, Z3SortCtor, Z3Term};
 
 /// Errors of this crate.
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +75,56 @@ pub enum Error {
     #[cfg(feature = "cvc5-bindings")]
     #[error("cvc5: {0}")]
     Cvc5(String),
+    /// [`Solver::pop`] with no open scope.
+    #[error("pop without a matching push")]
+    NoScope,
+    /// A solver process couldn't be started, e.g. because its binary is missing.
+    #[error("cannot start {solver} (`{}`): {source}", .path.display())]
+    Spawn {
+        /// The solver.
+        solver: &'static str,
+        /// The binary.
+        path: std::path::PathBuf,
+        /// Why it couldn't be started.
+        source: std::io::Error,
+    },
+    /// A solver process exited while an answer was expected.
+    #[error("{solver} exited ({status}); stderr: {stderr:?}")]
+    Exited {
+        /// The solver.
+        solver: &'static str,
+        /// How it exited.
+        status: String,
+        /// The end of what it wrote to stderr.
+        stderr: String,
+    },
+    /// A solver process reported an error, e.g. on an ill-sorted term.
+    #[error("{solver} reported an error: {message}")]
+    Reported {
+        /// The solver.
+        solver: &'static str,
+        /// Its message.
+        message: String,
+    },
+    /// A solver process didn't answer in time, and was killed.
+    #[error("{solver} gave no answer within {after:?}")]
+    Timeout {
+        /// The solver.
+        solver: &'static str,
+        /// How long it was waited for.
+        after: std::time::Duration,
+    },
+    /// A solver process answered something unexpected.
+    #[error("unexpected answer from {solver}: `{answer}`")]
+    Answer {
+        /// The solver.
+        solver: &'static str,
+        /// The answer.
+        answer: String,
+    },
+    /// A call on a solver process that failed earlier.
+    #[error("{0} is unusable after an earlier error")]
+    Failed(&'static str),
 }
 
 /// Result type of this crate.

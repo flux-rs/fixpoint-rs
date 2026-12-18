@@ -231,6 +231,31 @@ fn sharing() {
     );
 }
 
+/// A definition applied many times is defined once, when first applied, and called by name everywhere.
+#[test]
+fn definition_applied_many_times() {
+    let mut a = TermArena::new();
+    let int = sort(&mut a, SortDesc::Int);
+    let d = a.declare_def("d", &[int], int).unwrap();
+    let zero = a.lit(Lit::int(0)).unwrap();
+    let mut names = Names::default();
+    let mut out = String::new();
+    for n in 1..=3 {
+        let arg = a.lit(Lit::int(n)).unwrap();
+        let t = a.apply_def(d, &[arg], |a, ps| a.op(Op::Neg(ps[0])));
+        let goal = a.op(Op::Le(t.unwrap(), zero)).unwrap();
+        out += &assert_str(&a, goal, &mut names);
+    }
+    assert_eq!(
+        decls(&a, &mut Names::default()),
+        "(define-fun d$0 ((x!1 Int)) Int (- x!1))\n"
+    );
+    assert_eq!(
+        out,
+        "(assert (<= (d$0 1) 0))\n(assert (<= (d$0 2) 0))\n(assert (<= (d$0 3) 0))\n"
+    );
+}
+
 /// Both solvers reject `(and)` and `(or)`, and cvc5 rejects `distinct` of one term.
 #[test]
 fn degenerate_operators() {

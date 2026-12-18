@@ -36,6 +36,9 @@ jobs:
 
   test:
     runs-on: ubuntu-24.04
+    env:
+      # Property tests (proptest) use the same inputs on every run; locally they get a fresh seed each time.
+      PROPTEST_RNG_SEED: 0
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

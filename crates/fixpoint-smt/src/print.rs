@@ -420,184 +420,62 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
+    use proptest::prelude::*;
+
     use super::*;
-    use crate::{EncodeCx, Op, Quantifier, SortDesc};
+    use crate::test_util::random::{self, Gen};
 
-    /// Random terms with quantifiers, patterns, definitions and much sharing.
-    pub(crate) struct Gen<C: EncodeCx> {
-        f: C::Fun,
-        c: C::Term,
-        int: C::Sort,
-        /// `g(x, y) = (< (f x) (+ y c))`.
-        g: C::Def,
-        seed: u64,
-        /// Terms built so far, with whether they are Boolean and the variables in scope when built.
-        pool: Vec<(C::Term, bool, Vec<C::Term>)>,
-    }
+    proptest! {
+        #![proptest_config(random::config())]
 
-    impl<C: EncodeCx> Gen<C> {
-        /// 150 random Boolean terms over `f: Int -> Int` and `c: Int`, the same for every backend.
-        pub(crate) fn roots(a: &mut C) -> Result<Vec<C::Term>> {
-            let int = a.sort(&SortDesc::Int)?;
-            let f = a.declare_fun("f", &[int], int)?;
-            let c = a.declare_const("c", int)?;
-            let boolean = a.sort(&SortDesc::Bool)?;
-            let g = a.declare_def("g", &[int, int], boolean)?;
-            let mut gen_ = Gen {
-                f,
-                c,
-                int,
-                g,
-                seed: 4,
-                pool: Vec::new(),
-            };
-            (0..150).map(|_| gen_.bool(a, &[], 5)).collect()
-        }
+        /// Each term printed with the names of shared subterms, also those introduced for earlier terms, is
+        /// equivalent to the same term printed in full: z3 and cvc5 prove them equal.
+        #[test]
+        fn names_preserve_meaning(roots in random::roots()) {
+            let mut a = TermArena::new();
+            let roots = Gen::roots(&mut a, &roots).map_err(random::fail)?;
 
-        fn pick(&mut self, n: usize) -> usize {
-            self.seed = self
-                .seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (self.seed >> 33) as usize % n
-        }
-
-        fn reuse(&mut self, env: &[C::Term], boolean: bool) -> Option<C::Term> {
-            let fits: Vec<C::Term> = (self.pool.iter())
-                .filter(|(_, b, scope)| *b == boolean && scope.iter().all(|v| env.contains(v)))
-                .map(|p| p.0)
-                .collect();
-            (!fits.is_empty()).then(|| fits[self.pick(fits.len())])
-        }
-
-        fn int(&mut self, a: &mut C, env: &[C::Term], depth: u32) -> Result<C::Term> {
-            if let Some(t) = self.reuse(env, false).filter(|_| self.pick(3) == 0) {
-                return Ok(t);
+            let mut names = Names::default();
+            let mut script = b"(set-option :global-declarations true)\n".to_vec();
+            a.write_decls(&mut script, 0, &mut names).unwrap();
+            let mut cases = 0;
+            for t in roots {
+                let mut full = Vec::new();
+                a.write_expanded(&mut full, t).unwrap();
+                if full.len() > 100_000 {
+                    continue;
+                }
+                cases += 1;
+                script.extend(b"(push 1)\n(assert (not (= ");
+                a.write_term(&mut script, t, &mut names).unwrap();
+                script.extend([b" ".to_vec(), full, b")))\n(check-sat)\n(pop 1)\n".to_vec()].concat());
             }
-            let t = match if depth == 0 { 0 } else { self.pick(4) } {
-                0 if !env.is_empty() && self.pick(2) == 0 => env[self.pick(env.len())],
-                0 => self.c,
-                1 => {
-                    let x = self.int(a, env, depth - 1)?;
-                    let y = self.int(a, env, depth - 1)?;
-                    a.op(Op::Add(x, y))?
-                }
-                2 => {
-                    let x = self.int(a, env, depth - 1)?;
-                    a.app(self.f, &[x])?
-                }
-                _ => {
-                    let c = self.bool(a, env, depth - 1)?;
-                    let x = self.int(a, env, depth - 1)?;
-                    let y = self.int(a, env, depth - 1)?;
-                    a.op(Op::Ite(c, x, y))?
-                }
-            };
-            self.pool.push((t, false, env.to_vec()));
-            Ok(t)
-        }
+            let text = String::from_utf8_lossy(&script);
 
-        fn bool(&mut self, a: &mut C, env: &[C::Term], depth: u32) -> Result<C::Term> {
-            if let Some(t) = self.reuse(env, true).filter(|_| self.pick(3) == 0) {
-                return Ok(t);
+            for (cmd, args) in [
+                ("z3", &["-smt2", "-in"][..]),
+                ("cvc5", &["--lang", "smt2", "--incremental"]),
+            ] {
+                let mut command = Command::new(cmd);
+                command
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                let Ok(mut child) = command.spawn() else {
+                    eprintln!("skipping {cmd}: not found");
+                    continue;
+                };
+                child.stdin.take().unwrap().write_all(&script).unwrap();
+                let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+                prop_assert_eq!(out.lines().collect::<Vec<_>>(), vec!["unsat"; cases], "{}\n{}", cmd, text);
             }
-            let t = match if depth == 0 { 0 } else { self.pick(4) } {
-                0 => {
-                    let x = self.int(a, env, depth.saturating_sub(1))?;
-                    let y = self.int(a, env, 0)?;
-                    a.op(Op::Lt(x, y))?
-                }
-                1 => {
-                    let p = self.bool(a, env, depth - 1)?;
-                    let q = self.bool(a, env, depth - 1)?;
-                    a.or(&[p, q])?
-                }
-                2 => {
-                    let vars = [("v", self.int)];
-                    a.quant(Quantifier::Forall, &vars, |a, vs| {
-                        let inner: Vec<C::Term> = env.iter().chain(vs).copied().collect();
-                        let body = self.bool(a, &inner, depth - 1)?;
-                        let fv = a.app(self.f, vs)?;
-                        let patterns = if self.pick(2) == 0 {
-                            vec![vec![fv]]
-                        } else {
-                            vec![]
-                        };
-                        Ok((body, patterns))
-                    })?
-                }
-                _ => {
-                    let x = self.int(a, env, depth - 1)?;
-                    let y = self.int(a, env, depth - 1)?;
-                    let f = self.f;
-                    let c = self.c;
-                    a.apply_def(self.g, &[x, y], |a, ps| {
-                        let fx = a.app(f, &ps[..1])?;
-                        let yc = a.op(Op::Add(ps[1], c))?;
-                        a.op(Op::Lt(fx, yc))
-                    })?
-                }
-            };
-            self.pool.push((t, true, env.to_vec()));
-            Ok(t)
-        }
-    }
-
-    #[test]
-    fn names_preserve_meaning() {
-        let mut a = TermArena::new();
-        let roots = Gen::roots(&mut a).unwrap();
-
-        let mut names = Names::default();
-        let mut script = b"(set-option :global-declarations true)\n".to_vec();
-        a.write_decls(&mut script, 0, &mut names).unwrap();
-        let mut cases = 0;
-        for t in roots {
-            let mut full = Vec::new();
-            a.write_expanded(&mut full, t).unwrap();
-            if full.len() > 100_000 {
-                continue;
-            }
-            cases += 1;
-            script.extend(b"(push 1)\n(assert (not (= ");
-            a.write_term(&mut script, t, &mut names).unwrap();
-            script.extend([b" ".to_vec(), full, b")))\n(check-sat)\n(pop 1)\n".to_vec()].concat());
-        }
-        let text = String::from_utf8(script.clone()).unwrap();
-        // Names are introduced, and used more often than introduced (also by later assertions).
-        let named = text.matches(":named").count();
-        assert!(named > 10 && named * 2 < text.matches(" $").count());
-        // The definition is printed once, and applied often.
-        assert_eq!(text.matches("(define-fun").count(), 1);
-        assert!(text.matches("(g$").count() > 100);
-
-        for (cmd, args) in [
-            ("z3", &["-smt2", "-in"][..]),
-            ("cvc5", &["--lang", "smt2", "--incremental"]),
-        ] {
-            let mut command = Command::new(cmd);
-            command
-                .args(args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            let Ok(mut child) = command.spawn() else {
-                eprintln!("skipping {cmd}: not found");
-                continue;
-            };
-            child.stdin.take().unwrap().write_all(&script).unwrap();
-            let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
-            assert_eq!(
-                out.lines().collect::<Vec<_>>(),
-                vec!["unsat"; cases],
-                "{cmd}"
-            );
         }
     }
 }

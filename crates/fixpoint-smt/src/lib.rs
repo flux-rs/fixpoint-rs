@@ -13,7 +13,7 @@ mod arena;
 mod cvc5;
 mod cx;
 mod print;
-#[cfg(all(test, any(feature = "z3-bindings", feature = "cvc5-bindings")))]
+#[cfg(test)]
 mod test_util;
 #[cfg(feature = "z3-bindings")]
 #[allow(unsafe_code)]

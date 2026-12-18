@@ -1,11 +1,17 @@
-//! Tests shared by the bindings backends: S1's terms, and comparing a backend's answers with a solver binary's on
-//! S1's printed output.
+//! Tests shared by the backends: S1's terms, random terms ([`random`]), and comparing a backend's answers with a
+//! solver binary's on S1's printed output.
 #![allow(clippy::unwrap_used)]
+// Only the printer's tests use this module without the bindings.
+#![cfg_attr(
+    not(any(feature = "z3-bindings", feature = "cvc5-bindings")),
+    allow(dead_code)
+)]
+
+pub(crate) mod random;
 
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 
-use crate::print::tests::Gen;
 use crate::{
     DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, Names, Op, Quantifier, Result, SortDesc,
     TermArena, TermId,
@@ -202,13 +208,8 @@ pub(crate) fn problem<C: EncodeCx>(a: &mut C) -> Result<Problem<C::Term>> {
 /// A solver binary and its arguments, to read SMT-LIB from stdin with a timeout of 2s per query.
 pub(crate) type Binary = (&'static str, &'static [&'static str]);
 
-/// The binary's answers on the printed declarations, axioms and goals, or `None` if it isn't installed.
-fn binary(
-    (cmd, args): Binary,
-    a: &TermArena,
-    axioms: &[TermId],
-    goals: &[TermId],
-) -> Option<Vec<String>> {
+/// The declarations of `a` and its `axioms`, then a query for each of `goals`, as SMT-LIB.
+fn script(a: &TermArena, axioms: &[TermId], goals: &[TermId]) -> Vec<u8> {
     let mut names = Names::default();
     let mut script = b"(set-option :global-declarations true)\n".to_vec();
     a.write_decls(&mut script, 0, &mut names).unwrap();
@@ -223,6 +224,17 @@ fn binary(
         assert(&mut script, g);
         script.extend(b"(check-sat)\n(pop 1)\n");
     }
+    script
+}
+
+/// The binary's answers on the printed declarations, axioms and goals, or `None` if it isn't installed.
+fn binary(
+    (cmd, args): Binary,
+    a: &TermArena,
+    axioms: &[TermId],
+    goals: &[TermId],
+) -> Option<Vec<String>> {
+    let script = script(a, axioms, goals);
     let mut child = Command::new(cmd)
         .args(args)
         .stdin(Stdio::piped())
@@ -249,30 +261,4 @@ pub(crate) fn check_problem(cmd: Binary, answers: Vec<String>) {
     if let Some(printed) = binary(cmd, &arena, &p.axioms, &goals) {
         assert_eq!(printed, answers);
     }
-}
-
-/// Checks a backend's `answers` on [`Gen::roots`] against the binary's: they agree where both decide, and both
-/// decide often.
-pub(crate) fn check_random(cmd: Binary, answers: Vec<String>) {
-    let mut arena = TermArena::new();
-    let goals = Gen::roots(&mut arena).unwrap();
-    let Some(printed) = binary(cmd, &arena, &[], &goals) else {
-        return;
-    };
-    let decided = |a: &String, b: &String| a != "unknown" && b != "unknown";
-    assert!(
-        answers
-            .iter()
-            .zip(&printed)
-            .all(|(a, b)| a == b || !decided(a, b)),
-        "{answers:?}\n{printed:?}"
-    );
-    let count = |s| {
-        answers
-            .iter()
-            .zip(&printed)
-            .filter(|&(a, b)| a == s && b == s)
-            .count()
-    };
-    assert!(count("sat") > 50 && count("unsat") > 30, "{answers:?}");
 }

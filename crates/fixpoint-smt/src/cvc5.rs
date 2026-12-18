@@ -541,8 +541,10 @@ mod tests {
 
     use super::*;
     use crate::DataCtorDef;
-    use crate::print::tests::Gen;
-    use crate::test_util::{Binary, check_problem, check_random, problem};
+    use proptest::prelude::*;
+
+    use crate::test_util::random::{self, Gen, check_random};
+    use crate::test_util::{Binary, check_problem, problem};
 
     /// cvc5 1.5.0 needs `--arrays-exp` for constant arrays, and `--dt-nested-rec` for nested-recursive datatypes.
     const CVC5: Binary = (
@@ -596,13 +598,18 @@ mod tests {
         check_problem(CVC5, answers);
     }
 
-    #[test]
-    fn same_answers_on_random_terms() {
-        let answers = Cvc5Cx::with(|mut a| {
-            let goals = Gen::roots(&mut a).unwrap();
-            api(&a, &[], &goals)
-        });
-        check_random(CVC5, answers);
+    proptest! {
+        #![proptest_config(random::config())]
+
+        /// Random terms get the same answers through the API as printed for the binary, where both decide.
+        #[test]
+        fn same_answers_on_random_terms(roots in random::roots()) {
+            let answers = Cvc5Cx::with(|mut a| {
+                let goals = Gen::roots(&mut a, &roots).map_err(random::fail)?;
+                Ok::<_, TestCaseError>(api(&a, &[], &goals))
+            })?;
+            check_random(CVC5, &roots, answers)?;
+        }
     }
 
     /// Unlike z3, cvc5 defines mutually recursive parametric datatypes.

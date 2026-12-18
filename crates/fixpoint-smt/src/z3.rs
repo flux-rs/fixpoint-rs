@@ -607,8 +607,10 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::print::tests::Gen;
-    use crate::test_util::{Binary, check_problem, check_random, problem};
+    use proptest::prelude::*;
+
+    use crate::test_util::random::{self, Gen, check_random};
+    use crate::test_util::{Binary, check_problem, problem};
 
     /// z3's answers through the API, on the axioms and each goal alone.
     fn api<'id>(a: &Z3Cx<'id>, axioms: &[Z3Term<'id>], goals: &[Z3Term<'id>]) -> Vec<String> {
@@ -657,13 +659,18 @@ mod tests {
         check_problem(Z3, answers);
     }
 
-    #[test]
-    fn same_answers_on_random_terms() {
-        let answers = Z3Cx::with(|mut a| {
-            let goals = Gen::roots(&mut a).unwrap();
-            api(&a, &[], &goals)
-        });
-        check_random(Z3, answers);
+    proptest! {
+        #![proptest_config(random::config())]
+
+        /// Random terms get the same answers through the API as printed for the binary, where both decide.
+        #[test]
+        fn same_answers_on_random_terms(roots in random::roots()) {
+            let answers = Z3Cx::with(|mut a| {
+                let goals = Gen::roots(&mut a, &roots).map_err(random::fail)?;
+                Ok::<_, TestCaseError>(api(&a, &[], &goals))
+            })?;
+            check_random(Z3, &roots, answers)?;
+        }
     }
 
     #[test]

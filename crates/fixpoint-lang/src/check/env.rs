@@ -20,6 +20,12 @@ pub struct Global {
 pub enum GlobalKind {
     /// A constant or function of the task.
     Constant,
+    /// A constant of the task declared `distinct`: distinct from the other `distinct` constants.
+    Distinct,
+    /// A function of the task defined by `define-fun`, whose definition is in [`Arena::defines`].
+    ///
+    /// [`Arena::defines`]: super::ir::Arena::defines
+    Define,
     /// A constant or function of a theory, such as `Set_cup`. Its signature is input, from the theories of the
     /// solver (PLAN S3).
     Theory,

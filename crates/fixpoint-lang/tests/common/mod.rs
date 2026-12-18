@@ -14,10 +14,23 @@ use proptest::prelude::*;
 
 /// The `.smt2` files of the regression suite, `tests/horn/{pos,neg}`, sorted, with their contents.
 pub fn corpus() -> Vec<(PathBuf, String)> {
+    smt2_files(&["pos", "neg"])
+}
+
+/// The pending files of the regression suite, `tests/horn/pending/{pos,neg}`, sorted, with their contents (see
+/// `tests/horn/README.md`).
+pub fn pending() -> Vec<(PathBuf, String)> {
+    smt2_files(&["pending/pos", "pending/neg"])
+}
+
+/// The `.smt2` files in the directories `subs` of `tests/horn`, sorted, with their contents. A directory may be
+/// missing.
+fn smt2_files(subs: &[&str]) -> Vec<(PathBuf, String)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/horn");
-    let mut files: Vec<_> = ["pos", "neg"]
+    let mut files: Vec<_> = subs
         .iter()
-        .flat_map(|sub| std::fs::read_dir(dir.join(sub)).unwrap())
+        .filter_map(|sub| std::fs::read_dir(dir.join(sub)).ok())
+        .flatten()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "smt2"))
         .collect();

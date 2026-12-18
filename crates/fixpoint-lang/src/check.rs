@@ -17,15 +17,18 @@
 //! Elaboration turns the parsed expressions of an item into the IR of [`ir`], in the context's [`ir::Arena`], in
 //! three steps: check infers the sorts of each expression and records them, resolve resolves them once for the
 //! item, and build translates each expression. No expression is checked twice. [`Context::elab_expr`] elaborates
-//! one expression as an item of its own. Once elaboration is done, [`Context::take_arena`] moves the IR out.
+//! one expression as an item of its own, and [`Context::elaborate`] a whole task; [`Context::take_arena`] then moves
+//! the IR out.
 
 mod build;
+mod constraint;
 mod elab;
 mod env;
 mod infer;
 pub mod ir;
 mod lower;
 mod scope;
+mod task;
 mod unify;
 
 pub use env::{DataCtor, Field, Global, GlobalKind};

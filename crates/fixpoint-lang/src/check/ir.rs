@@ -22,6 +22,12 @@
 //! stays abstract: it unifies only with itself, and is not a number.
 
 mod print;
+mod task;
+
+pub use task::{Axiom, Cstr, CstrId, DefineFun, KVar, KVarId, Pred, QualParam, Qualifier};
+
+use indexmap::IndexMap;
+use rustc_hash::FxBuildHasher;
 
 use super::{GlobalKind, Sort};
 use crate::symbol::Symbol;
@@ -151,7 +157,8 @@ struct Node {
     operands: Slice,
 }
 
-/// The elaborated IR of a task.
+/// The elaborated IR of a task: its expressions, and its items: kvars, qualifiers, definitions, axioms and the
+/// constraint ([`Cstr`]).
 #[derive(Debug, Default)]
 pub struct Arena {
     /// The nodes: [`ExprId`] `n` is the `n`th.
@@ -166,11 +173,28 @@ pub struct Arena {
     binders: Vec<Binder>,
     /// The sorts of instances of globals.
     inst_sorts: Vec<Sort>,
+    /// The kvars, by name, in the order of their declarations.
+    kvars: IndexMap<Symbol, KVar, FxBuildHasher>,
+    /// The qualifiers, in order.
+    pub qualifiers: Vec<Qualifier>,
+    /// The functions defined by `define-fun`, by name.
+    pub defines: IndexMap<Symbol, DefineFun, FxBuildHasher>,
+    /// The axioms, in order.
+    pub axioms: Vec<Axiom>,
+    /// The nodes of the constraint.
+    cstrs: Vec<Cstr>,
+    /// The root of the constraint.
+    constraint: Option<CstrId>,
+}
+
+/// `n` as a `u32`.
+fn index(n: usize) -> u32 {
+    u32::try_from(n).expect("an arena has fewer than 2^32 entries in each table")
 }
 
 /// The index of the next entry of `table`, as a `u32`.
 fn next<T>(table: &[T]) -> u32 {
-    u32::try_from(table.len()).expect("an arena has fewer than 2^32 entries in each table")
+    index(table.len())
 }
 
 /// The entries of `slice` in `table`.

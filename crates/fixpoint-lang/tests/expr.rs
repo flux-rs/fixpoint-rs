@@ -198,7 +198,7 @@ fn corpus_exprs() {
             }
         }
     }
-    assert!(count > 1000, "{count}");
+    assert!(count > 800, "{count}");
 }
 
 proptest! {

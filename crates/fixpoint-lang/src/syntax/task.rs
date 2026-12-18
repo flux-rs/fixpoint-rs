@@ -16,6 +16,8 @@ use crate::symbol::{Symbol, sym};
 pub struct Task {
     /// The items.
     pub items: Vec<Item>,
+    /// The number of its expressions, whose [`NodeId`](super::NodeId)s are `0..nodes`.
+    pub nodes: u32,
 }
 
 /// A top-level item.
@@ -257,7 +259,8 @@ impl<'a> Parser<'a> {
             }
             items.push(item);
         }
-        Ok(Task { items })
+        let nodes = self.nodes();
+        Ok(Task { items, nodes })
     }
 
     /// Parses an item.

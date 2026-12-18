@@ -54,6 +54,11 @@ impl<'a> Parser<'a> {
         NodeId(id)
     }
 
+    /// The number of expressions parsed so far.
+    pub(crate) fn nodes(&self) -> u32 {
+        self.nodes.get()
+    }
+
     /// The s-expressions this parser reads.
     pub fn file(&self) -> &'a SExprs<'a> {
         self.file

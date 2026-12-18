@@ -333,7 +333,7 @@ P1 ─┬─ S1 ── S4 ── S5 ── S2 ──┐
 
 ```
 
-The diagram is an overview; each task's *Depends on* line is authoritative (for example, L4 also needs S3).
+The diagram is an overview; each task's *Depends on* line is authoritative.
 
 Three tracks run in parallel after P1, S1, S4, S5 and C1: **solver** (S), **algorithms** (C, Z, F, D) and
 **language** (L). L1 needs only P1. The algorithm track doesn't wait for the language track: it uses a toy language
@@ -724,7 +724,7 @@ context's; an undeclared sort name is an opaque constructor, as in LF.
 *Accept:* unit tests for each rule: variables, structure, arities, the occurs check, rigid parameters and numbers.
 
 ### L4. Elaboration — L
-*Depends on: L2, L3, S3. Commits:*
+*Depends on: L2, L3. Commits:*
 
 1. Inference for expressions, producing an elaborated IR with resolved variables, instantiated polymorphic
    applications, and calls told from applications of function-sorted values.
@@ -735,7 +735,8 @@ The expressions of each item go through three steps: *check* walks each once, un
 and what its names refer to in side tables indexed by the parser's `NodeId`s; *resolve*, once per item, resolves each
 recorded sort, defaulting integer literals to `Int`; *build* translates each into the IR from these final facts. LF's
 `elab` infers the same subexpression repeatedly; don't copy that. Elaboration extends L3's `check::Context`, and
-declares datatypes before it lowers any sort.
+declares datatypes before it lowers any sort. Theory operations are checked once S3 supplies their signatures; until
+then, files that use them are in `tests/horn/pending/`.
 
 *Refs:* LF `SortCheck.hs` (`elab*`, `check*`), `Solver/Sanitize.hs`.
 *Accept:* `neg/T523` and `neg/test04` give the right error and position; `neg/irregular_adt_00` is rejected.
@@ -781,10 +782,10 @@ Quantified axioms with `:pattern`, and unquantified ones. `preamble` returns the
 - Elimination of the kvars that aren't cut is on by default (`:eliminate-non-cut`); off, every kvar is solved by
   predicate abstraction.
 - The harness runs every test file on z3 and cvc5 and compares the **outcome kind**. It passes no options: files set
-  their own. Files that need an unmerged task (F5, F6, L6, L7) go in an explicit list that fails if an entry starts
-  passing.
+  their own. Files that need an unmerged task (F5, F6, L6, L7) go in `tests/horn/pending/`, and the harness fails if
+  one of them passes.
 
-*Accept:* everything outside that list passes. After F5, F6, L6 and L7 the list is empty.
+*Accept:* everything outside `tests/horn/pending/` passes. After F5, F6, L6 and L7 it is empty.
 
 ### T2. Printing solutions, and JSON — M
 *Depends on: T1.*

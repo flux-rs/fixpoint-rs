@@ -46,7 +46,7 @@ impl Context {
     }
 
     /// Checks `e`, and unifies its sort with `sort` at its span.
-    fn check_expect(&mut self, e: &Expr, sort: Sort) -> Result<()> {
+    pub(super) fn check_expect(&mut self, e: &Expr, sort: Sort) -> Result<()> {
         let found = self.check(e)?;
         self.unify(found, sort, e.span)
     }

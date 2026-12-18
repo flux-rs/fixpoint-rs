@@ -1,0 +1,235 @@
+//! Elaborating a task, in an order that makes every name known before it is used:
+//!
+//! 1. the sort constructors of `declare-datatype` items, before any sort is lowered, and then the
+//!    constructors, selectors and testers of the datatypes;
+//! 2. constants, the signatures of definitions, and kvars;
+//! 3. the bodies of definitions, qualifiers and axioms;
+//! 4. the constraints.
+//!
+//! Each definition, qualifier, axiom and constraint is one item of [`super::elab`]: it is checked whole, resolved,
+//! and built whole. The facts are allocated once for all the nodes of the task.
+
+use super::elab::Facts;
+use super::ir::{Axiom, Cstr, DefineFun, KVar, QualParam, Qualifier};
+use super::{Context, DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtorKind};
+use crate::symbol::Symbol;
+use crate::syntax::{self, Error, Ident, ItemKind, Result, SortKind, Span, Task};
+
+impl Context {
+    /// Elaborates `task` into the arena, stopping at the first error. Its constraint is the conjunction of its
+    /// `constraint` items.
+    pub fn elaborate(&mut self, task: &Task) -> Result<()> {
+        self.facts = Facts::new(task.nodes);
+        self.declare_sorts(task)?;
+        for item in &task.items {
+            self.declare_item(&item.kind)?;
+        }
+        for item in &task.items {
+            self.elab_item(&item.kind)?;
+        }
+        let mut roots = Vec::new();
+        for item in &task.items {
+            if let ItemKind::Constraint(c) = &item.kind {
+                roots.push(self.elab_constraint(c)?);
+            }
+        }
+        let root = self.arena.push_cstr(Cstr::And(roots));
+        self.arena.set_constraint(root);
+        Ok(())
+    }
+
+    /// Declares the sort constructors of `declare-datatype` items, and then defines the datatypes.
+    fn declare_sorts(&mut self, task: &Task) -> Result<()> {
+        for item in &task.items {
+            if let ItemKind::Datatype(d) = &item.kind {
+                self.declare_new_sort(d.name, SortCtorKind::Datatype { arity: d.arity() })?;
+            }
+        }
+        for item in &task.items {
+            if let ItemKind::Datatype(d) = &item.kind {
+                self.define_data(d)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Declares the sort constructor `name`, which must be new.
+    fn declare_new_sort(&mut self, name: Ident, kind: SortCtorKind) -> Result<()> {
+        self.declare_sort_ctor(name.name, kind)
+            .map_err(|_| defined_twice(name.name, name.span))?;
+        Ok(())
+    }
+
+    /// Defines the constructors of the datatype `d`, declared.
+    fn define_data(&mut self, d: &syntax::DataDecl) -> Result<()> {
+        let mut ctors = Vec::new();
+        for ctor in &d.ctors {
+            let fields = ctor.fields.iter().map(|field| {
+                let sort = self.lower_sort(&field.sort, d.arity())?;
+                let name = field.name.name;
+                Ok(Field { name, sort })
+            });
+            let fields = fields.collect::<Result<_>>()?;
+            let name = ctor.name.name;
+            ctors.push(DataCtor { name, fields });
+        }
+        let datatype = self.sort_ctor_or_opaque(d.name.name);
+        self.define_datatype(datatype, ctors)
+            .map_err(|name| defined_twice(name, span_in(d, name)))
+    }
+
+    /// Declares the global or kvar of `item`, if it has one.
+    fn declare_item(&mut self, item: &ItemKind) -> Result<()> {
+        match item {
+            ItemKind::Constant(c) => self.declare_constant(c, GlobalKind::Constant),
+            ItemKind::Distinct(c) => self.declare_constant(c, GlobalKind::Distinct),
+            ItemKind::DefineFun(d) => {
+                let sort = self.define_sort(d)?;
+                let kind = GlobalKind::Define;
+                self.declare_global(d.name, Global { sort, kind })
+            }
+            ItemKind::KVar(k) => self.declare_kvar(k),
+            _ => Ok(()),
+        }
+    }
+
+    /// Declares the constant `c`, a global of `kind`.
+    fn declare_constant(&mut self, c: &syntax::ConstDecl, kind: GlobalKind) -> Result<()> {
+        let sort = self.lower_scheme(&c.sort)?;
+        self.declare_global(c.name, Global { sort, kind })
+    }
+
+    /// Adds the global `name`, which must be new.
+    fn declare_global(&mut self, name: Ident, global: Global) -> Result<()> {
+        self.add_global(name.name, global)
+            .map_err(|_| defined_twice(name.name, name.span))
+    }
+
+    /// The sort of the function `d` defines.
+    fn define_sort(&mut self, d: &syntax::DefineFun) -> Result<Scheme> {
+        let params = d.params.iter().map(|p| self.lower_sort(&p.sort, 0));
+        let params = params.collect::<Result<Vec<_>>>()?;
+        let ret = self.lower_sort(&d.sort, 0)?;
+        let sort = self.func(&params, ret);
+        Ok(Scheme { params: 0, sort })
+    }
+
+    /// Declares the kvar `k`.
+    fn declare_kvar(&mut self, k: &syntax::KVarDecl) -> Result<()> {
+        let sorts = k.sorts.iter().map(|sort| self.lower_sort(sort, 0));
+        let sorts = sorts.collect::<Result<_>>()?;
+        let self_args = k.self_args;
+        if !self
+            .arena
+            .declare_kvar(k.name.name, KVar { sorts, self_args })
+        {
+            let msg = format!("the kvar `${}` is declared twice", k.name);
+            return Err(Error::new(k.name.span, msg));
+        }
+        Ok(())
+    }
+
+    /// Elaborates the definition, qualifier or axiom `item`.
+    fn elab_item(&mut self, item: &ItemKind) -> Result<()> {
+        match item {
+            ItemKind::DefineFun(d) => self.elab_define(d),
+            ItemKind::Qualifier(q) => self.elab_qualifier(q),
+            ItemKind::Axiom(a) => self.elab_axiom(a),
+            _ => Ok(()),
+        }
+    }
+
+    /// Elaborates the body of the definition `d`, at its result sort.
+    fn elab_define(&mut self, d: &syntax::DefineFun) -> Result<()> {
+        let params = self.bind_locals(&d.params)?;
+        let ret = self.lower_sort(&d.sort, 0)?;
+        self.check_expect(&d.body, ret)?;
+        self.scope.pop(params.len());
+        self.resolve_facts()?;
+        let body = self.build(&d.body);
+        self.arena
+            .defines
+            .insert(d.name.name, DefineFun { params, body });
+        Ok(())
+    }
+
+    /// Elaborates the qualifier `q`, whose sort parameters are those its parameters' sorts mention.
+    fn elab_qualifier(&mut self, q: &syntax::Qualifier) -> Result<()> {
+        let sorts = q.params.iter().map(|p| &p.binder.sort);
+        self.scope.params = sorts.map(sort_params).max().unwrap_or(0);
+        let params = q.params.iter().map(|p| {
+            let binder = self.bind_local(&p.binder)?;
+            let wildcard = p.wildcard;
+            Ok(QualParam { binder, wildcard })
+        });
+        let params = params.collect::<Result<Vec<_>>>()?;
+        self.check_expect(&q.body, Sort::BOOL)?;
+        self.scope.pop(params.len());
+        self.resolve_facts()?;
+        let body = self.build(&q.body);
+        let sort_params = std::mem::take(&mut self.scope.params);
+        let name = q.name.name;
+        let qualifier = Qualifier {
+            name,
+            sort_params,
+            params,
+            body,
+        };
+        self.arena.qualifiers.push(qualifier);
+        Ok(())
+    }
+
+    /// Elaborates the axiom `a`.
+    fn elab_axiom(&mut self, a: &syntax::Axiom) -> Result<()> {
+        let binders = self.bind_locals(&a.binders)?;
+        self.check_expect(&a.body, Sort::BOOL)?;
+        for e in a.patterns.iter().flatten() {
+            self.check(e)?;
+        }
+        self.scope.pop(binders.len());
+        self.resolve_facts()?;
+        let body = self.build(&a.body);
+        let patterns = a.patterns.iter().map(|pattern| {
+            let exprs = pattern.iter().map(|e| self.build(e));
+            exprs.collect()
+        });
+        let patterns = patterns.collect();
+        let axiom = Axiom {
+            binders,
+            body,
+            patterns,
+        };
+        self.arena.axioms.push(axiom);
+        Ok(())
+    }
+}
+
+/// The error that `name`, at `span`, is defined twice.
+fn defined_twice(name: Symbol, span: Span) -> Error {
+    Error::new(span, format!("`{name}` is defined twice"))
+}
+
+/// The span of the last constructor or selector of `d` named `name`, or of `d`'s name if none is.
+fn span_in(d: &syntax::DataDecl, name: Symbol) -> Span {
+    let mut span = d.name.span;
+    for ctor in &d.ctors {
+        let idents = std::iter::once(&ctor.name).chain(ctor.fields.iter().map(|field| &field.name));
+        for ident in idents.filter(|ident| ident.name == name) {
+            span = ident.span;
+        }
+    }
+    span
+}
+
+/// The number of sort parameters `@(0)..@(n - 1)` that `sort` mentions: one more than the largest.
+fn sort_params(sort: &syntax::Sort) -> u32 {
+    match &sort.kind {
+        SortKind::Var(n) => n.saturating_add(1),
+        SortKind::Func { args, ret, .. } => {
+            let sorts = args.iter().chain([&**ret]);
+            sorts.map(sort_params).fold(0, u32::max)
+        }
+        SortKind::App(_, args) => args.iter().map(sort_params).fold(0, u32::max),
+        SortKind::Int | SortKind::Bool | SortKind::Real => 0,
+    }
+}

@@ -1,0 +1,229 @@
+//! Tests of the elaboration of tasks: items, qualifiers, constraints, and the regression suite.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use fixpoint_lang::check::Context;
+use fixpoint_lang::check::ir::{Cstr, CstrId, Pred};
+use fixpoint_lang::syntax::parse;
+
+/// Elaborates the task `src`, giving errors as `line:col: message`.
+fn elaborate(src: &str) -> Result<Context, String> {
+    let task = parse(src).map_err(|err| err.display(src).to_string())?;
+    let mut cx = Context::new();
+    cx.elaborate(&task)
+        .map_err(|err| err.display(src).to_string())?;
+    Ok(cx)
+}
+
+/// The predicates of the constraint of `src`, printed in the order of the file; a kvar application is printed
+/// `($k args)`.
+fn preds(src: &str) -> Vec<String> {
+    let cx = elaborate(src).unwrap_or_else(|err| panic!("{src}: {err}"));
+    let mut out = Vec::new();
+    push_preds(&cx, cx.arena().constraint().unwrap(), &mut out);
+    out
+}
+
+/// Pushes the predicates of the constraint `id` to `out`, printed in the order of the file.
+fn push_preds(cx: &Context, id: CstrId, out: &mut Vec<String>) {
+    match cx.arena().cstr(id) {
+        Cstr::Head { preds, .. } => out.extend(preds.iter().map(|p| pred(cx, p))),
+        Cstr::And(cs) => cs.iter().for_each(|&c| push_preds(cx, c, out)),
+        Cstr::Forall { guards, body, .. } => {
+            out.extend(guards.iter().map(|p| pred(cx, p)));
+            push_preds(cx, *body, out);
+        }
+    }
+}
+
+/// The predicate `p`, printed.
+fn pred(cx: &Context, p: &Pred) -> String {
+    let arena = cx.arena();
+    match p {
+        Pred::Expr(e) => arena.display(cx, *e).to_string(),
+        Pred::KVar { kvar, args } => {
+            let args = args
+                .iter()
+                .map(|&arg| format!(" {}", arena.display(cx, arg)));
+            format!("(${}{})", arena.kvar_name(*kvar), args.collect::<String>())
+        }
+    }
+}
+
+/// The error of elaborating `src`.
+fn error(src: &str) -> String {
+    elaborate(src)
+        .err()
+        .unwrap_or_else(|| panic!("{src} elaborates"))
+}
+
+/// The files of the regression suite elaborate, except the `error` ones; a pending file doesn't have its outcome yet
+/// (`tests/horn/README.md`).
+#[test]
+fn corpus() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/horn");
+    for (path, src) in common::corpus().into_iter().chain(common::pending()) {
+        let name = path.strip_prefix(&dir).unwrap().with_extension("");
+        let name = name.to_str().unwrap();
+        let result = elaborate(&src);
+        let rejected = src.starts_with(";@ error");
+        if name.starts_with("pending/") {
+            let msg = format!("{name} has its outcome now: move it out of `pending`");
+            assert_ne!(result.is_err(), rejected, "{msg}");
+        } else {
+            assert_eq!(result.is_err(), rejected, "{name}: {:?}", result.err());
+        }
+    }
+}
+
+/// The `error` files of the regression suite give their error at its position.
+#[test]
+fn corpus_errors() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/horn/neg");
+    let errors = [
+        ("T523", "17:21: unbound variable `a1`"),
+        (
+            "test04",
+            "8:26: cannot unify `(func 0 (Int) Bool)` with `Bool`",
+        ),
+    ];
+    for (name, expected) in errors {
+        let src = std::fs::read_to_string(dir.join(name).with_extension("smt2")).unwrap();
+        assert_eq!(error(&src), expected, "{name}");
+    }
+}
+
+/// The variable of a `forall` is bound in its guards and body, its de Bruijn index counting the binders of
+/// constraints and expressions alike.
+#[test]
+fn constraint_binders() {
+    let src = "(constraint (forall ((x Int) ((> x 0)))
+        (and (forall ((y Int) ((= y x))) ((exists ((z Int)) (< (+ x y) z))))
+             ((> x 1)))))";
+    let printed = [
+        "(> ^0 0)",
+        "(= ^0 ^1)",
+        "(exists ((z Int)) (< (+ ^2 ^1) ^0))",
+        "(> ^0 1)",
+    ];
+    assert_eq!(preds(src), printed);
+    let src = "(constraint (and (forall ((x Int) (true)) ((> x 0))) ((> x 1))))";
+    assert_eq!(error(src), "1:58: unbound variable `x`");
+}
+
+/// Guards and heads are Booleans; the arguments of a kvar are at the sorts of its declaration.
+#[test]
+fn constraint_preds() {
+    let src = "(var $k (Int Real))
+        (constraint (forall ((x Int) ($k x 1)) ($k 1 1.5)))";
+    assert_eq!(preds(src), ["($k ^0 1)", "($k 1 1.5)"]);
+    let src = "(var $k (Int Real))\n(constraint (forall ((x Int) (true)) ($k 1 x)))";
+    assert_eq!(error(src), "2:44: cannot unify `Int` with `Real`");
+    let src = "(constraint (forall ((x Int) (x)) ((> x 0))))";
+    assert_eq!(error(src), "1:31: cannot unify `Int` with `Bool`");
+    let src = "(var $k (Int Bool))\n(constraint ($k 1 2))";
+    assert_eq!(error(src), "2:19: expected a number, found `Bool`");
+}
+
+/// A kvar must be declared once, and applied to as many arguments as it has sorts.
+#[test]
+fn kvars() {
+    let src = "(var $k (Int))\n(var $k (Int))";
+    assert_eq!(error(src), "2:6: the kvar `$k` is declared twice");
+    assert_eq!(error("(constraint ($k 1))"), "1:14: unbound kvar `$k`");
+    let src = "(var $k (Int Int))\n(constraint ($k 1))";
+    assert_eq!(error(src), "2:13: `$k` takes 2 arguments, found 1");
+}
+
+/// A qualifier's sort parameters stay abstract in its body: each unifies only with itself, and is not a number
+/// (LF checks each instance instead).
+#[test]
+fn qualifiers() {
+    let src = "(qualif Q ((v @(0)) (z @(1)) (w Int)) (and (= v v) (>= w 0)))";
+    let cx = elaborate(src).unwrap();
+    let q = &cx.arena().qualifiers[0];
+    assert_eq!(q.sort_params, 2);
+    let body = cx.arena().display(&cx, q.body).to_string();
+    assert_eq!(body, "(and (= ^2 ^2) (>= ^0 0))");
+    let src = "(qualif Q ((v @(0))) (>= v 0))";
+    assert_eq!(error(src), "1:26: expected a number, found `@(0)`");
+    let src = "(qualif Q ((v @(0)) (z @(1))) (= v z))";
+    assert_eq!(error(src), "1:31: cannot unify `@(0)` with `@(1)`");
+    assert_eq!(
+        error("(qualif Q ((v Int)) (+ v 1))"),
+        "1:21: cannot unify `Int` with `Bool`"
+    );
+}
+
+/// A function defined by `define-fun` is a global, whose body is at its result sort.
+#[test]
+fn defines() {
+    let src = "(define-fun f ((x Real) (y Real)) Real (+ x y))\n(constraint ((> (f 1 2) 0)))";
+    let cx = elaborate(src).unwrap();
+    let f = &cx.arena().defines[0];
+    assert_eq!(cx.arena().display(&cx, f.body).to_string(), "(+ ^1 ^0)");
+    assert_eq!(preds(src), ["(> (f 1 2) 0)"]);
+    let src = "(define-fun f ((x Int)) Bool (+ x 1))";
+    assert_eq!(error(src), "1:30: cannot unify `Int` with `Bool`");
+    let src = "(define-fun f ((x Int)) Real (+ x 1))";
+    assert_eq!(error(src), "1:30: cannot unify `Int` with `Real`");
+}
+
+/// An axiom is a Boolean under its binders, with patterns.
+#[test]
+fn axioms() {
+    let src = "(declare-const f (func 0 (int) int))
+        (axiom (forall ((x Int)) (! (> (f x) x) :pattern ((f x)))))";
+    let cx = elaborate(src).unwrap();
+    let axiom = &cx.arena().axioms[0];
+    assert_eq!(
+        cx.arena().display(&cx, axiom.body).to_string(),
+        "(> (f ^0) ^0)"
+    );
+    assert_eq!(
+        cx.arena().display(&cx, axiom.patterns[0][0]).to_string(),
+        "(f ^0)"
+    );
+}
+
+/// Datatypes are known before any sort is lowered, whatever the order of the items.
+#[test]
+fn item_order() {
+    let src = "(declare-const c (List Int))
+        (declare-datatype List (par (A) ((nil) (cons (head A) (tail (List A))))))
+        (constraint ((and (= (head c) 1) (is$nil (tail c)))))";
+    let printed = "(and (= (head[Int] c) 1) (is$nil[Int] (tail[Int] c)))";
+    assert_eq!(preds(src), [printed]);
+}
+
+/// A name is defined once, among constants, definitions, constructors, selectors and sorts.
+#[test]
+fn defined_twice() {
+    let cases = [
+        (
+            "(declare-const c int)\n(distinct c int)",
+            "2:11: `c` is defined twice",
+        ),
+        (
+            "(declare-const c int)\n(define-fun c () int 0)",
+            "2:13: `c` is defined twice",
+        ),
+        (
+            "(declare-datatype D ((c)))\n(declare-datatype D ((d)))",
+            "2:19: `D` is defined twice",
+        ),
+        (
+            "(declare-datatype D ((c)))\n(declare-const c int)",
+            "2:16: `c` is defined twice",
+        ),
+        (
+            "(declare-datatype D ((c (f int)) (d (f int))))",
+            "1:38: `f` is defined twice",
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(error(src), expected, "{src}");
+    }
+}

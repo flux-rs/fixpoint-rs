@@ -33,5 +33,6 @@ although LF crashes on it.
 
 ## Pending tests
 
-`pending/pos` and `pending/neg` hold tests that need something not supported, such as LF's `numeric` sorts. A pending
-test must not have its expected outcome yet, so the tests fail when it does: then move it back to `pos/` or `neg/`.
+`pending/pos` and `pending/neg` hold tests that need something not supported: LF's `numeric` sorts, or the theory
+operations, which wait for S3 (PLAN.md). A pending test must not have its expected outcome yet, so the tests fail when it
+does: then move it back to `pos/` or `neg/`.

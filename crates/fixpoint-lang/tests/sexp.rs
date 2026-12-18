@@ -113,7 +113,7 @@ fn errors() {
 #[test]
 fn reads_the_corpus() {
     let files = corpus();
-    assert!(files.len() > 70);
+    assert!(files.len() > 50);
     for (path, src) in files {
         if let Err(e) = read(&src) {
             panic!("{}:{}", path.display(), e.display(&src));

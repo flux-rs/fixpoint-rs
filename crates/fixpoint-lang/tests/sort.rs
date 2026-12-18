@@ -4,9 +4,8 @@
 
 mod common;
 
-use common::{Pos, corpus, parse_one, sorts_and_exprs};
-use fixpoint_lang::symbol::Symbol;
-use fixpoint_lang::syntax::{Ident, Parser, Sort, SortKind, Span, read};
+use common::{Pos, corpus, parse_one, sort, sorts_and_exprs};
+use fixpoint_lang::syntax::{Parser, Sort, SortKind, Span, read};
 use proptest::prelude::*;
 
 fn parse(src: &str) -> Result<Sort, String> {
@@ -119,54 +118,6 @@ fn corpus_sorts() {
         }
     }
     assert!(count > 500, "{count}");
-}
-
-fn mk(kind: SortKind) -> Sort {
-    Sort {
-        kind,
-        span: Span::default(),
-    }
-}
-
-/// Names of sort constructors.
-fn ctor() -> impl Strategy<Value = Ident> {
-    const NAMES: &[&str] = &[
-        "List",
-        "Set_Set",
-        "a",
-        "Main.List",
-        "mk$0",
-        "a1#",
-        "x'",
-        "Size32",
-    ];
-    prop::sample::select(NAMES).prop_map(|name| Ident {
-        name: Symbol::intern(name),
-        span: Span::default(),
-    })
-}
-
-fn sort() -> impl Strategy<Value = Sort> {
-    let leaf = prop_oneof![
-        Just(()).prop_map(|()| mk(SortKind::Int)),
-        Just(()).prop_map(|()| mk(SortKind::Bool)),
-        Just(()).prop_map(|()| mk(SortKind::Real)),
-        (0..3u32).prop_map(|n| mk(SortKind::Var(n))),
-        ctor().prop_map(|c| mk(SortKind::App(c, Vec::new()))),
-    ];
-    leaf.prop_recursive(5, 64, 3, |inner| {
-        prop_oneof![
-            (ctor(), prop::collection::vec(inner.clone(), 1..=3))
-                .prop_map(|(c, args)| mk(SortKind::App(c, args))),
-            (0..3u32, prop::collection::vec(inner.clone(), 0..=3), inner).prop_map(
-                |(params, args, ret)| mk(SortKind::Func {
-                    params,
-                    args,
-                    ret: Box::new(ret)
-                })
-            ),
-        ]
-    })
 }
 
 proptest! {

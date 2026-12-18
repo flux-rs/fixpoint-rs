@@ -173,6 +173,18 @@ symbols! {
         lam: "lam",
         r#mod: "mod",
         func: "func",
+        plus: "+",
+        minus: "-",
+        star: "*",
+        slash: "/",
+        eq: "=",
+        ne: "!=",
+        lt: "<",
+        le: "<=",
+        gt: ">",
+        ge: ">=",
+        imp: "=>",
+        iff: "<=>",
     }
     others {
         Int: "Int",

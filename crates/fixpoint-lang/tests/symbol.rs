@@ -44,10 +44,10 @@ fn predefined_symbols_are_their_strings() {
 
 #[test]
 fn keywords() {
-    for text in ["true", "if", "lam", "mod", "func"] {
+    for text in ["true", "if", "lam", "mod", "func", "+", "<=>"] {
         assert!(Symbol::intern(text).is_keyword(), "{text}");
     }
-    for text in ["Int", "int", "x", "keyword_not"] {
+    for text in ["Int", "int", "x", "keyword_not", "x-1", "+1"] {
         assert!(!Symbol::intern(text).is_keyword(), "{text}");
     }
 }

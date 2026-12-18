@@ -40,17 +40,45 @@
 //! `Int`, `Bool` and `Real` (also `int`, `bool`, `real`) are built in. Every other name, such as `Str`, `BitVec`,
 //! `Size32`, `Set_Set`, `list` or a datatype, is a sort constructor resolved after parsing.
 //!
+//! # Expressions
+//!
+//! ```text
+//! expr   ::= name                                   a variable, constant or function
+//!          | 'true' | 'false' | numeral | decimal | string
+//!          | '(' expr ')'
+//!          | '(' '-' expr ')' | '(' 'not' expr ')'
+//!          | '(' binop expr expr ')'
+//!          | '(' 'and' expr* ')' | '(' 'or' expr* ')'
+//!          | '(' 'if' expr expr expr ')'
+//!          | '(' ('forall' | 'exists') '(' binder* ')' expr ')'
+//!          | '(' 'lam' binder expr ')'
+//!          | '(' 'let' '(' '(' name expr ')' ')' expr ')'
+//!          | '(' 'coerce' sort sort expr ')'
+//!          | '(' 'lit' string sort ')'              a solver literal, such as (lit "#x01" (BitVec Size8))
+//!          | '(' expr expr+ ')'                     an application
+//! binder ::= '(' name sort ')'
+//! binop  ::= '+' | '-' | '*' | '/' | 'mod'
+//!          | '=' | '!=' | '<' | '<=' | '>' | '>='
+//!          | '=>' | '<=>'
+//! ```
+//!
+//! A list is parsed by its head, with no backtracking: a keyword or operator makes it that form, and with the wrong
+//! number of arguments it is an error, never an application. `(- e)` is negation and `(- e1 e2)` subtraction. A
+//! list of one item is that item in parentheses: `(f)` is `f`, as LF has it and the corpus relies on.
+//!
 //! # Keywords
 //!
 //! The words with a meaning in the grammar can't be names: `true false if let lit coerce not and or forall exists
-//! lam mod func`.
+//! lam mod func`, and the operators `+ - * / = != < <= > >= => <=>`.
 
+pub mod expr;
 pub mod lexer;
 pub mod parser;
 pub mod sexp;
 pub mod sort;
 pub mod span;
 
+pub use expr::{BinOp, Binder, Expr, ExprKind, Lit, NodeId, Quantifier};
 pub use parser::{Ident, Parser};
 pub use sexp::{SExpr, SExprKind, SExprs, read};
 pub use sort::{Sort, SortKind};

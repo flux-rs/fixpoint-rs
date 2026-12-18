@@ -4,7 +4,13 @@
 
 use std::path::PathBuf;
 
-use fixpoint_lang::syntax::{Parser, SExpr, SExprs, read};
+use fixpoint_lang::symbol::Symbol;
+use fixpoint_lang::syntax::expr::BIN_OPS;
+use fixpoint_lang::syntax::{
+    BinOp, Binder, Expr, ExprKind, Ident, Lit, NodeId, Parser, Quantifier, SExpr, SExprs, Sort,
+    SortKind, Span, read,
+};
+use proptest::prelude::*;
 
 /// The `.smt2` files of the regression suite, `tests/horn/{pos,neg}`, sorted, with their contents.
 pub fn corpus() -> Vec<(PathBuf, String)> {
@@ -145,4 +151,129 @@ pub fn parse_one<T>(
         panic!("not one s-expression: {src}")
     };
     parse(Parser::new(&file), e).map_err(|e| e.display(src).to_string())
+}
+
+fn mk_sort(kind: SortKind) -> Sort {
+    Sort {
+        kind,
+        span: Span::default(),
+    }
+}
+
+/// Names of sort constructors.
+pub fn ctor() -> impl Strategy<Value = Ident> {
+    const NAMES: &[&str] = &[
+        "List",
+        "Set_Set",
+        "a",
+        "Main.List",
+        "mk$0",
+        "a1#",
+        "x'",
+        "Size32",
+    ];
+    prop::sample::select(NAMES).prop_map(|name| Ident {
+        name: Symbol::intern(name),
+        span: Span::default(),
+    })
+}
+
+pub fn sort() -> impl Strategy<Value = Sort> {
+    let leaf = prop_oneof![
+        Just(()).prop_map(|()| mk_sort(SortKind::Int)),
+        Just(()).prop_map(|()| mk_sort(SortKind::Bool)),
+        Just(()).prop_map(|()| mk_sort(SortKind::Real)),
+        (0..3u32).prop_map(|n| mk_sort(SortKind::Var(n))),
+        ctor().prop_map(|c| mk_sort(SortKind::App(c, Vec::new()))),
+    ];
+    leaf.prop_recursive(5, 64, 3, |inner| {
+        prop_oneof![
+            (ctor(), prop::collection::vec(inner.clone(), 1..=3))
+                .prop_map(|(c, args)| mk_sort(SortKind::App(c, args))),
+            (0..3u32, prop::collection::vec(inner.clone(), 0..=3), inner).prop_map(
+                |(params, args, ret)| mk_sort(SortKind::Func {
+                    params,
+                    args,
+                    ret: Box::new(ret)
+                })
+            ),
+        ]
+    })
+}
+
+pub fn mk_expr(kind: ExprKind) -> Expr {
+    Expr {
+        kind,
+        span: Span::default(),
+        id: NodeId(0),
+    }
+}
+
+/// Names of variables; keywords aren't names, but built-in sort names are.
+pub fn var() -> impl Strategy<Value = Ident> {
+    const NAMES: &[&str] = &[
+        "x", "y'", "a1#", "Set_cup", "mkadt0$1", "is$VNil", "_", "f.g", "Int", "x-1", "<=.", "@x",
+    ];
+    prop::sample::select(NAMES).prop_map(|name| Ident {
+        name: Symbol::intern(name),
+        span: Span::default(),
+    })
+}
+
+pub fn binder() -> impl Strategy<Value = Binder> {
+    (var(), sort()).prop_map(|(name, sort)| Binder { name, sort })
+}
+
+pub fn lit() -> impl Strategy<Value = Lit> {
+    prop_oneof![
+        any::<bool>().prop_map(Lit::Bool),
+        any::<u128>().prop_map(|n| Lit::Int(n.to_string().into())),
+        (any::<u32>(), "[0-9]{1,3}").prop_map(|(n, frac)| Lit::Real(format!("{n}.{frac}").into())),
+        "[a-z\"\\\\ ;()é]{0,6}".prop_map(|s| Lit::Str(s.into())),
+        ("#x[0-9a-f]{1,4}", sort()).prop_map(|(text, sort)| Lit::Raw(text.into(), sort)),
+    ]
+}
+
+fn binop() -> impl Strategy<Value = BinOp> {
+    prop::sample::select(&BIN_OPS[..]).prop_map(|(op, _)| op)
+}
+
+/// Random expressions of depth at most 6.
+pub fn expr() -> impl Strategy<Value = Expr> {
+    let leaf = prop_oneof![
+        var().prop_map(|x| mk_expr(ExprKind::Var(x.name))),
+        lit().prop_map(|lit| mk_expr(ExprKind::Lit(lit))),
+    ];
+    leaf.prop_recursive(6, 128, 4, |e| {
+        let es = |n| prop::collection::vec(e.clone(), n);
+        prop_oneof![
+            e.clone().prop_map(|e| mk_expr(ExprKind::Neg(Box::new(e)))),
+            e.clone().prop_map(|e| mk_expr(ExprKind::Not(Box::new(e)))),
+            (binop(), e.clone(), e.clone())
+                .prop_map(|(op, a, b)| mk_expr(ExprKind::Bin(op, Box::new([a, b])))),
+            es(0..=3).prop_map(|es| mk_expr(ExprKind::And(es))),
+            es(0..=3).prop_map(|es| mk_expr(ExprKind::Or(es))),
+            (e.clone(), e.clone(), e.clone())
+                .prop_map(|(c, a, b)| mk_expr(ExprKind::Ite(Box::new([c, a, b])))),
+            (e.clone(), es(1..=3)).prop_map(|(f, args)| mk_expr(ExprKind::App(Box::new(f), args))),
+            (
+                any::<bool>(),
+                prop::collection::vec(binder(), 0..=2),
+                e.clone()
+            )
+                .prop_map(|(forall, bs, body)| {
+                    let q = if forall {
+                        Quantifier::Forall
+                    } else {
+                        Quantifier::Exists
+                    };
+                    mk_expr(ExprKind::Quant(q, bs, Box::new(body)))
+                }),
+            (binder(), e.clone()).prop_map(|(b, body)| mk_expr(ExprKind::Lam(b, Box::new(body)))),
+            (var(), e.clone(), e.clone())
+                .prop_map(|(x, v, body)| mk_expr(ExprKind::Let(x, Box::new([v, body])))),
+            (sort(), sort(), e)
+                .prop_map(|(a, b, e)| mk_expr(ExprKind::Coerce(Box::new([a, b]), Box::new(e)))),
+        ]
+    })
 }

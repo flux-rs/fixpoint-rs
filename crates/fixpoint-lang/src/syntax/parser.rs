@@ -1,16 +1,19 @@
 //! What the parsers of sorts and expressions share: [`Parser`], identifiers and keywords.
 
+use std::cell::Cell;
 use std::fmt;
 
+use super::expr::NodeId;
 use super::lexer::AtomKind;
 use super::sexp::{SExpr, SExprKind, SExprs};
 use super::span::{Error, Result, Span};
 use crate::symbol::Symbol;
 
-/// Parses sorts and expressions out of the s-expressions of one source.
-#[derive(Clone, Copy)]
+/// Parses sorts and expressions out of the s-expressions of one source, numbering the expressions.
 pub struct Parser<'a> {
     file: &'a SExprs<'a>,
+    /// The number of expressions parsed so far.
+    nodes: Cell<u32>,
 }
 
 /// A name and where it occurs.
@@ -37,7 +40,17 @@ impl fmt::Debug for Ident {
 impl<'a> Parser<'a> {
     /// A parser of the s-expressions in `file`.
     pub fn new(file: &'a SExprs<'a>) -> Parser<'a> {
-        Parser { file }
+        Parser {
+            file,
+            nodes: Cell::new(0),
+        }
+    }
+
+    /// The id of the next expression.
+    pub(crate) fn next_node(&self) -> NodeId {
+        let id = self.nodes.get();
+        self.nodes.set(id + 1);
+        NodeId(id)
     }
 
     /// The s-expressions this parser reads.

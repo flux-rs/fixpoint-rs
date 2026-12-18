@@ -18,6 +18,8 @@ pub struct KVar {
     pub sorts: Vec<Sort>,
     /// How many of the first arguments are self arguments.
     pub self_args: usize,
+    /// Whether it is cut: kept, not eliminated.
+    pub cut: bool,
 }
 
 /// A qualifier. Its parameters are bound in the body, the last innermost.
@@ -120,6 +122,11 @@ impl Arena {
     /// The declaration of `kvar`.
     pub fn kvar(&self, kvar: KVarId) -> &KVar {
         &self.kvars[kvar.0 as usize]
+    }
+
+    /// The declaration of `kvar`, to change.
+    pub(crate) fn kvar_mut(&mut self, kvar: KVarId) -> &mut KVar {
+        &mut self.kvars[kvar.0 as usize]
     }
 
     /// The name of `kvar`.

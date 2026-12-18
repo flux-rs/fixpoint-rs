@@ -10,7 +10,7 @@ use std::slice;
 
 use super::elab::{NodeSort, Var};
 use super::ir::Binder;
-use super::{Context, Sort, SortKind};
+use super::{Context, Sort, SortKind, sanitize};
 use crate::symbol::{Symbol, sym};
 use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
 
@@ -203,8 +203,9 @@ impl Context {
         to
     }
 
-    /// Binds the variables of `binders` innermost, in order, and returns them.
+    /// Binds the variables of `binders`, which must be distinct, innermost, in order, and returns them.
     pub(crate) fn bind_locals(&mut self, binders: &[syntax::Binder]) -> Result<Vec<Binder>> {
+        sanitize::check_distinct(binders.iter().map(|b| b.name))?;
         binders.iter().map(|b| self.bind_local(b)).collect()
     }
 

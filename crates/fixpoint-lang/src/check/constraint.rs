@@ -83,7 +83,7 @@ impl Context {
     }
 
     /// The kvar `k`, which must be declared.
-    fn kvar_id(&self, k: Ident) -> Result<KVarId> {
+    pub(crate) fn kvar_id(&self, k: Ident) -> Result<KVarId> {
         let msg = || format!("unbound kvar `${k}`");
         self.arena
             .kvar_id(k.name)

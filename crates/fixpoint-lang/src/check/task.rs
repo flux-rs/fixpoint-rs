@@ -11,9 +11,10 @@
 
 use super::elab::Facts;
 use super::ir::{Axiom, Cstr, DefineFun, KVar, QualParam, Qualifier};
+use super::sanitize;
 use super::{Context, DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtorKind};
 use crate::symbol::Symbol;
-use crate::syntax::{self, Error, Ident, ItemKind, Result, SortKind, Span, Task};
+use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, SortKind, Span, Task};
 
 impl Context {
     /// Elaborates `task` into the arena, stopping at the first error. Its constraint is the conjunction of its
@@ -45,12 +46,11 @@ impl Context {
                 self.declare_new_sort(d.name, SortCtorKind::Datatype { arity: d.arity() })?;
             }
         }
-        for item in &task.items {
-            if let ItemKind::Datatype(d) = &item.kind {
-                self.define_data(d)?;
-            }
+        let datatypes: Vec<_> = task.items.iter().filter_map(datatype).collect();
+        for d in &datatypes {
+            self.define_data(d)?;
         }
-        Ok(())
+        sanitize::check_regular(&datatypes)
     }
 
     /// Declares the sort constructor `name`, which must be new.
@@ -119,10 +119,12 @@ impl Context {
         let sorts = k.sorts.iter().map(|sort| self.lower_sort(sort, 0));
         let sorts = sorts.collect::<Result<_>>()?;
         let self_args = k.self_args;
-        if !self
-            .arena
-            .declare_kvar(k.name.name, KVar { sorts, self_args })
-        {
+        let kvar = KVar {
+            sorts,
+            self_args,
+            cut: false,
+        };
+        if !self.arena.declare_kvar(k.name.name, kvar) {
             let msg = format!("the kvar `${}` is declared twice", k.name);
             return Err(Error::new(k.name.span, msg));
         }
@@ -135,8 +137,16 @@ impl Context {
             ItemKind::DefineFun(d) => self.elab_define(d),
             ItemKind::Qualifier(q) => self.elab_qualifier(q),
             ItemKind::Axiom(a) => self.elab_axiom(a),
+            ItemKind::Cut(k) => self.cut(*k),
             _ => Ok(()),
         }
+    }
+
+    /// Marks the kvar `k` as cut.
+    fn cut(&mut self, k: Ident) -> Result<()> {
+        let kvar = self.kvar_id(k)?;
+        self.arena.kvar_mut(kvar).cut = true;
+        Ok(())
     }
 
     /// Elaborates the body of the definition `d`, at its result sort.
@@ -155,6 +165,7 @@ impl Context {
 
     /// Elaborates the qualifier `q`, whose sort parameters are those its parameters' sorts mention.
     fn elab_qualifier(&mut self, q: &syntax::Qualifier) -> Result<()> {
+        sanitize::check_distinct(q.params.iter().map(|p| p.binder.name))?;
         let sorts = q.params.iter().map(|p| &p.binder.sort);
         self.scope.params = sorts.map(sort_params).max().unwrap_or(0);
         let params = q.params.iter().map(|p| {
@@ -201,6 +212,14 @@ impl Context {
         };
         self.arena.axioms.push(axiom);
         Ok(())
+    }
+}
+
+/// The datatype that `item` declares, if any.
+fn datatype(item: &Item) -> Option<&syntax::DataDecl> {
+    match &item.kind {
+        ItemKind::Datatype(d) => Some(d),
+        _ => None,
     }
 }
 

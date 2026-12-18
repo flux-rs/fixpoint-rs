@@ -27,6 +27,7 @@ mod env;
 mod infer;
 pub mod ir;
 mod lower;
+mod sanitize;
 mod scope;
 mod task;
 mod unify;

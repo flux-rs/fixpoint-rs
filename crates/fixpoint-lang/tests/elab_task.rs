@@ -88,6 +88,11 @@ fn corpus_errors() {
             "test04",
             "8:26: cannot unify `(func 0 (Int) Bool)` with `Bool`",
         ),
+        (
+            "irregular_adt_00",
+            "21:34: irregular datatype `FingerTree`: recursive uses of `FingerTree` must apply it to the \
+             parameters of `FingerTree`, in order",
+        ),
     ];
     for (name, expected) in errors {
         let src = std::fs::read_to_string(dir.join(name).with_extension("smt2")).unwrap();
@@ -226,4 +231,95 @@ fn defined_twice() {
     for (src, expected) in cases {
         assert_eq!(error(src), expected, "{src}");
     }
+}
+
+/// Regular datatypes: within a group of mutually recursive datatypes, they are applied to their parameters only, in
+/// order; outside it, to any sorts.
+#[test]
+fn regular_datatypes() {
+    let list = "(declare-datatype L (par (A) ((nil) (cons (hd A) (tl (L A))))))";
+    let tree = "(declare-datatype T (par (A) ((node (kids (F A))))))";
+    let forest = "(declare-datatype F (par (A) ((fnil) (fcons (t (T A)) (f (F A))))))";
+    let pair = "(declare-datatype P (par (A B) ((pair (fst A) (snd B)))))";
+    let uses = "(declare-datatype U ((u (l (L Int)) (p (P Int Bool)) (g (func 0 ((L U)) U)))))";
+    elaborate(&[list, tree, forest, pair, uses].join("\n")).unwrap();
+}
+
+/// Irregular datatypes: the task, the position of the error, the datatype and the one it uses irregularly.
+const IRREGULAR: &[[&str; 4]] = &[
+    [
+        "(declare-datatype L (par (A) ((c (tl (L Int))))))",
+        "1:38",
+        "L",
+        "L",
+    ],
+    [
+        "(declare-datatype P (par (A B) ((c (p (P B A))))))",
+        "1:39",
+        "P",
+        "P",
+    ],
+    [
+        "(declare-datatype A (par (X) ((mkA (fb B))))) (declare-datatype B ((mkB (fa (A Int)))))",
+        "1:40",
+        "A",
+        "B",
+    ],
+    [
+        "(declare-datatype A ((a (f (func 0 (A) (L (L A)))))))\n(declare-datatype L (par (A) ((c (l (L (L A)))))))",
+        "2:37",
+        "L",
+        "L",
+    ],
+];
+
+/// Each of [`IRREGULAR`] is rejected.
+#[test]
+fn irregular_datatypes() {
+    for [src, at, d, e] in IRREGULAR {
+        let msg = format!(
+            "irregular datatype `{d}`: recursive uses of `{e}` must apply it to the parameters of `{d}`, in order"
+        );
+        assert_eq!(error(src), format!("{at}: {msg}"), "{src}");
+    }
+}
+
+/// The binders of one list, and the parameters of a qualifier, have distinct names.
+#[test]
+fn distinct_binders() {
+    let cases = [
+        (
+            "(constraint ((forall ((x Int) (x Bool)) true)))",
+            "1:32: `x` is bound twice",
+        ),
+        (
+            "(define-fun f ((x Int) (x Int)) Int x)",
+            "1:25: `x` is bound twice",
+        ),
+        (
+            "(qualif Q ((v Int) (v Int)) (> v 0))",
+            "1:21: `v` is bound twice",
+        ),
+        (
+            "(axiom (forall ((x Int) (x Int)) true))",
+            "1:26: `x` is bound twice",
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(error(src), expected, "{src}");
+    }
+    preds("(constraint ((forall ((x Int)) (forall ((x Int)) (> x 0)))))");
+}
+
+/// A cut kvar is declared, before or after the cut.
+#[test]
+fn cuts() {
+    let cx = elaborate("(cut $k)\n(var $k (Int))\n(var $j (Int))").unwrap();
+    let cut = |name: &str| {
+        cx.arena()
+            .kvars()
+            .any(|k| cx.arena().kvar_name(k).as_str() == name && cx.arena().kvar(k).cut)
+    };
+    assert!(cut("k") && !cut("j"));
+    assert_eq!(error("(cut $k)"), "1:6: unbound kvar `$k`");
 }

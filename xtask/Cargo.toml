@@ -13,3 +13,4 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 xflags.workspace = true
+zip.workspace = true

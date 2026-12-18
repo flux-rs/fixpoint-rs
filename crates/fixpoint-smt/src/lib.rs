@@ -10,12 +10,17 @@
 mod arena;
 mod cx;
 mod print;
+#[cfg(feature = "z3-bindings")]
+#[allow(unsafe_code)]
+mod z3;
 
 pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
 pub use cx::{
     DataCtor, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, Op, Quantifier, SortDesc,
 };
 pub use print::Names;
+#[cfg(feature = "z3-bindings")]
+pub use z3::{Z3Cx, Z3Fun, Z3Sort, Z3SortCtor, Z3Term};
 
 /// Errors of this crate.
 #[derive(Debug, thiserror::Error)]
@@ -50,6 +55,10 @@ pub enum Error {
     /// A bound variable used outside its binders.
     #[error("variable `{0}` is used outside its binder")]
     Unbound(String),
+    /// z3 rejected a term or declaration.
+    #[cfg(feature = "z3-bindings")]
+    #[error("z3: {0}")]
+    Z3(String),
 }
 
 /// Result type of this crate.

@@ -420,28 +420,46 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
     use super::*;
-    use crate::{DefId, EncodeCx, FunId, Op, Quantifier, SortDesc};
+    use crate::{EncodeCx, Op, Quantifier, SortDesc};
 
     /// Random terms with quantifiers, patterns, definitions and much sharing.
-    struct Gen {
-        f: FunId,
-        c: TermId,
-        int: SmtSort,
+    pub(crate) struct Gen<C: EncodeCx> {
+        f: C::Fun,
+        c: C::Term,
+        int: C::Sort,
         /// `g(x, y) = (< (f x) (+ y c))`.
-        g: DefId,
+        g: C::Def,
         seed: u64,
         /// Terms built so far, with whether they are Boolean and the variables in scope when built.
-        pool: Vec<(TermId, bool, Vec<TermId>)>,
+        pool: Vec<(C::Term, bool, Vec<C::Term>)>,
     }
 
-    impl Gen {
+    impl<C: EncodeCx> Gen<C> {
+        /// 150 random Boolean terms over `f: Int -> Int` and `c: Int`, the same for every backend.
+        pub(crate) fn roots(a: &mut C) -> Result<Vec<C::Term>> {
+            let int = a.sort(&SortDesc::Int)?;
+            let f = a.declare_fun("f", &[int], int)?;
+            let c = a.declare_const("c", int)?;
+            let boolean = a.sort(&SortDesc::Bool)?;
+            let g = a.declare_def("g", &[int, int], boolean)?;
+            let mut gen_ = Gen {
+                f,
+                c,
+                int,
+                g,
+                seed: 4,
+                pool: Vec::new(),
+            };
+            (0..150).map(|_| gen_.bool(a, &[], 5)).collect()
+        }
+
         fn pick(&mut self, n: usize) -> usize {
             self.seed = self
                 .seed
@@ -450,15 +468,15 @@ mod tests {
             (self.seed >> 33) as usize % n
         }
 
-        fn reuse(&mut self, env: &[TermId], boolean: bool) -> Option<TermId> {
-            let fits: Vec<TermId> = (self.pool.iter())
+        fn reuse(&mut self, env: &[C::Term], boolean: bool) -> Option<C::Term> {
+            let fits: Vec<C::Term> = (self.pool.iter())
                 .filter(|(_, b, scope)| *b == boolean && scope.iter().all(|v| env.contains(v)))
                 .map(|p| p.0)
                 .collect();
             (!fits.is_empty()).then(|| fits[self.pick(fits.len())])
         }
 
-        fn int(&mut self, a: &mut TermArena, env: &[TermId], depth: u32) -> Result<TermId> {
+        fn int(&mut self, a: &mut C, env: &[C::Term], depth: u32) -> Result<C::Term> {
             if let Some(t) = self.reuse(env, false).filter(|_| self.pick(3) == 0) {
                 return Ok(t);
             }
@@ -485,7 +503,7 @@ mod tests {
             Ok(t)
         }
 
-        fn bool(&mut self, a: &mut TermArena, env: &[TermId], depth: u32) -> Result<TermId> {
+        fn bool(&mut self, a: &mut C, env: &[C::Term], depth: u32) -> Result<C::Term> {
             if let Some(t) = self.reuse(env, true).filter(|_| self.pick(3) == 0) {
                 return Ok(t);
             }
@@ -503,7 +521,7 @@ mod tests {
                 2 => {
                     let vars = [("v", self.int)];
                     a.quant(Quantifier::Forall, &vars, |a, vs| {
-                        let inner: Vec<TermId> = env.iter().chain(vs).copied().collect();
+                        let inner: Vec<C::Term> = env.iter().chain(vs).copied().collect();
                         let body = self.bool(a, &inner, depth - 1)?;
                         let fv = a.app(self.f, vs)?;
                         let patterns = if self.pick(2) == 0 {
@@ -534,22 +552,7 @@ mod tests {
     #[test]
     fn names_preserve_meaning() {
         let mut a = TermArena::new();
-        let int = a.sort(&SortDesc::Int).unwrap();
-        let f = a.declare_fun("f", &[int], int).unwrap();
-        let c = a.declare_const("c", int).unwrap();
-        let boolean = a.sort(&SortDesc::Bool).unwrap();
-        let g = a.declare_def("g", &[int, int], boolean).unwrap();
-        let mut gen_ = Gen {
-            f,
-            c,
-            int,
-            g,
-            seed: 4,
-            pool: Vec::new(),
-        };
-        let roots: Vec<TermId> = (0..150)
-            .map(|_| gen_.bool(&mut a, &[], 5).unwrap())
-            .collect();
+        let roots = Gen::roots(&mut a).unwrap();
 
         let mut names = Names::default();
         let mut script = b"(set-option :global-declarations true)\n".to_vec();

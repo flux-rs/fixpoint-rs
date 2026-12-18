@@ -9,10 +9,15 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The z3 bindings backend; see `src/z3.rs` for how libz3 is found.
+z3-bindings = ["dep:z3-sys"]
+
 [dependencies]
 indexmap.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
+z3-sys = { workspace = true, optional = true }
 
 [dev-dependencies]
 insta.workspace = true

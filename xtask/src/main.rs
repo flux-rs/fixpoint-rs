@@ -1,15 +1,27 @@
-//! `cargo x <command> [-- args..]` runs `cargo <command> --workspace [args..]` from the workspace root, with the
-//! solver features as they are added. Arguments for cargo go after `--`, e.g. `cargo x test -- -p fixpoint-smt`.
+//! `cargo x z3` downloads the z3 library the z3 bindings link into `solvers/z3`, unless it is already there.
+//!
+//! `cargo x <build|check|test|clippy> [-- args..]` does the same, then runs `cargo <command> --workspace [args..]`
+//! from the workspace root, with the z3 bindings. Arguments for cargo go after `--`, e.g.
+//! `cargo x test -- -p fixpoint-smt`.
+//!
+//! `--no-z3` (e.g. `cargo x test --no-z3`) builds without the z3 bindings, and downloads nothing.
 
+use std::fs::{self, File};
+use std::io;
 use std::path::Path;
 use std::process::{Command, exit};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use zip::ZipArchive;
 
 /// The command line.
 mod flags {
     xflags::xflags! {
         cmd xtask {
+            /// Build without the z3 bindings, and don't download z3.
+            optional --no-z3
+            /// Download the z3 library the z3 bindings link, unless it is already there.
+            cmd z3 {}
             /// Run `cargo build`.
             cmd build {
                 /// Arguments for cargo, after `--`.
@@ -34,18 +46,26 @@ mod flags {
     }
 }
 
+/// The z3 release whose library the z3 bindings link.
+const Z3_VERSION: &str = "5.4.1";
+
 fn main() -> Result<()> {
     let flags = flags::Xtask::from_env_or_exit();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("xtask has no parent directory")?;
-    let features: Vec<&str> = Vec::new();
     let (command, args) = match flags.subcommand {
+        flags::XtaskCmd::Z3(_) => return z3(root),
         flags::XtaskCmd::Build(c) => ("build", c.args),
         flags::XtaskCmd::Check(c) => ("check", c.args),
         flags::XtaskCmd::Test(c) => ("test", c.args),
         flags::XtaskCmd::Clippy(c) => ("clippy", c.args),
     };
+    let mut features = Vec::new();
+    if !flags.no_z3 {
+        z3(root)?;
+        features.push("fixpoint-smt/z3-bindings");
+    }
 
     let mut cargo = Command::new("cargo");
     cargo.current_dir(root).args([command, "--workspace"]);
@@ -54,4 +74,55 @@ fn main() -> Result<()> {
     }
     let status = cargo.args(args).status().context("running cargo")?;
     exit(status.code().unwrap_or(1));
+}
+
+/// Puts `libz3.a` of the z3 release in `solvers/z3/lib`, alone: the linker would prefer a `libz3.so` next to it.
+fn z3(root: &Path) -> Result<()> {
+    let v = Z3_VERSION;
+    let url = format!(
+        "https://github.com/Z3Prover/z3/releases/download/z3-{v}/z3-{v}-x64-glibc-2.39.zip"
+    );
+    fetch(root, "z3", v, &url, |mut archive, dir| {
+        let mut lib = archive.by_name(&format!("z3-{v}-x64-glibc-2.39/bin/libz3.a"))?;
+        fs::create_dir(dir.join("lib"))?;
+        io::copy(&mut lib, &mut File::create(dir.join("lib/libz3.a"))?)?;
+        Ok(())
+    })
+}
+
+/// Downloads the archive at `url` and calls `unpack` with it and `solvers/{name}`, unless `solvers/{name}/VERSION`
+/// says `version` already.
+fn fetch(
+    root: &Path,
+    name: &str,
+    version: &str,
+    url: &str,
+    unpack: impl FnOnce(ZipArchive<File>, &Path) -> Result<()>,
+) -> Result<()> {
+    let dir = root.join("solvers").join(name);
+    let marker = dir.join("VERSION");
+    if fs::read_to_string(&marker).is_ok_and(|v| v.trim() == version) {
+        return Ok(());
+    }
+    if dir.exists() {
+        fs::remove_dir_all(&dir).with_context(|| format!("removing the old solvers/{name}"))?;
+    }
+    fs::create_dir_all(&dir)?;
+
+    let archive = root.join("solvers").join(format!("{name}.zip"));
+    let status = Command::new("curl")
+        .args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3"])
+        .arg("-o")
+        .arg(&archive)
+        .arg(url)
+        .status()
+        .context("running curl")?;
+    if !status.success() {
+        bail!("downloading {url} failed");
+    }
+    unpack(ZipArchive::new(File::open(&archive)?)?, &dir)
+        .with_context(|| format!("unpacking {url}"))?;
+    fs::remove_file(&archive)?;
+    fs::write(&marker, format!("{version}\n"))?;
+    Ok(())
 }

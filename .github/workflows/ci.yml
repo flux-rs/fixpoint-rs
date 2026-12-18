@@ -8,8 +8,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # Pinned solver versions. Each solver's binary and the library its bindings link (z3-sys's Z3_SYS_Z3_VERSION, the
-  # cvc5 release archive) use the same version. The experiments in experiments/ were run with z3 4.15.3 and cvc5 1.2.1.
+  # Pinned solver versions. Each solver's binary and the library its bindings link (Z3_VERSION in xtask/src/main.rs,
+  # the cvc5 release archive) use the same version. The experiments in experiments/ were run with z3 4.15.3 and
+  # cvc5 1.2.1.
   Z3_VERSION: 5.4.1
   CVC5_VERSION: 1.5.0
 
@@ -31,6 +32,7 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # `cargo x` downloads the z3 library the z3 bindings link; see xtask/src/main.rs.
       - run: cargo x clippy -- --all-targets
 
   test:

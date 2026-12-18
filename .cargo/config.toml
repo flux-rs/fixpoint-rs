@@ -1,3 +1,7 @@
 [alias]
 x = "xtask"
 xtask = "run --package xtask --"
+
+[env]
+# The z3 bindings link the libz3.a `cargo x z3` unpacks here. An exported variable takes precedence.
+Z3_LIBRARY_PATH_OVERRIDE = { value = "solvers/z3/lib", relative = true }

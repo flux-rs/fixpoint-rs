@@ -19,6 +19,7 @@ rustc-hash = "2"
 thiserror = "2"
 insta = "1"
 z3-sys = "0.14"
+cvc5-sys = { version = "0.6.1", features = ["static"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]

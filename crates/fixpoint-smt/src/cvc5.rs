@@ -1,0 +1,817 @@
+//! [`Cvc5Cx`]: the [`EncodeCx`] of the cvc5 bindings. Terms and functions are cvc5 terms, hash-consed by cvc5's
+//! term manager.
+//!
+//! # Building
+//!
+//! The `cvc5-bindings` feature links cvc5 statically (cvc5-sys's `static` feature), from the libraries and headers
+//! of a cvc5 release archive: `CVC5_LIB_DIR` names its `lib` directory. Without it, cvc5-sys clones cvc5 and builds
+//! it from source, which takes long. Building the bindings also needs libclang.
+//!
+//! `cargo x cvc5` (and every other `cargo x` command, e.g. `cargo x test`; see `xtask/`) downloads the cvc5 1.5.0
+//! release archive (`cvc5-Linux-x86_64-static.zip`) and unpacks it into `solvers/cvc5`, which `.cargo/config.toml`'s
+//! `CVC5_LIB_DIR` points at. To link another cvc5, set `CVC5_LIB_DIR` to its `lib` directory: an exported variable
+//! takes precedence. cvc5 before 1.4.0 won't do: its C API exits the process on an error.
+//!
+//! # Semantics
+//!
+//! A definition is expanded: [`EncodeCx::apply_def`] builds its body over the arguments. cvc5 checks sorts as terms
+//! are built, and reports an error through its error state, which this module reads after each call: an ill-sorted
+//! term is an error where it is built. A bound variable used outside its quantifier is an error when the term is
+//! asserted. `(and t)` and `(or t)` are `t`, since cvc5 has no unary `and`. Constant arrays need cvc5's `arrays-exp`
+//! option, and a nested-recursive datatype (e.g. a field `Array Int Tree` of `Tree`) its `dt-nested-rec` option.
+
+use std::ffi::{CStr, CString};
+use std::marker::PhantomData;
+
+use cvc5_sys::{self as sys, Kind};
+use rustc_hash::FxHashMap;
+
+use crate::cx::{
+    DataCtor, DatatypeDef, EncodeCx, FieldSort, Lit, LitKind, Op, Quantifier, SortDesc,
+};
+use crate::{Error, Result, check_arity, sanitize_hint};
+
+/// Calls a cvc5 function, with the term manager of `$cx` first if `tm $cx` is given: its result, or cvc5's error.
+macro_rules! ffi {
+    (tm $cx:expr, $f:ident($($arg:expr),*)) => {{
+        let tm = $cx.tm;
+        ffi!($f(tm $(, $arg)*))
+    }};
+    ($f:ident($($arg:expr),*)) => {
+        // SAFETY: the term manager is alive while a `Cvc5Cx` is, and every handle passed in was made by it (the
+        // `'id` brand ensures that), is never released before it, and isn't NULL: `check` drops the result of a
+        // failed call. Every pointer comes from a live slice or string, passed with its length or NUL-terminated.
+        check(unsafe { sys::$f($($arg),*) })
+    };
+}
+
+/// `r`, unless the cvc5 call that returned it failed. cvc5 resets its error state at each call.
+fn check<T>(r: T) -> Result<T> {
+    // SAFETY: cvc5's error message is a NUL-terminated string, valid until the next call, and copied before it.
+    unsafe {
+        match sys::has_error() {
+            false => Ok(r),
+            true => Err(Error::Cvc5(
+                CStr::from_ptr(sys::get_error_message())
+                    .to_string_lossy()
+                    .into_owned(),
+            )),
+        }
+    }
+}
+
+/// An invariant lifetime that ties handles to their term manager.
+type Brand<'id> = PhantomData<fn(&'id ()) -> &'id ()>;
+
+/// A term of a [`Cvc5Cx`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Cvc5Term<'id>(sys::Term, Brand<'id>);
+
+/// A sort of a [`Cvc5Cx`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Cvc5Sort<'id>(sys::Sort, Brand<'id>);
+
+/// A function of a [`Cvc5Cx`]: a constant, a function, a constructor or a selector.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Cvc5Fun<'id>(sys::Term, Brand<'id>);
+
+/// A declared sort symbol of a [`Cvc5Cx`]: an uninterpreted sort or a datatype.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Cvc5SortCtor<'id>(usize, Brand<'id>);
+
+/// A declared sort symbol: an uninterpreted sort, which has no parameters, or a datatype.
+struct DeclaredSort {
+    name: String,
+    /// Its parameters, as cvc5 sort parameters.
+    params: Vec<sys::Sort>,
+    /// Its sort, or its unresolved sort while a datatype is being defined.
+    sort: sys::Sort,
+}
+
+/// The datatypes being defined, with their unresolved sorts, for the sorts of the fields of the `dt`-th one.
+struct Defining<'a, 'b, 'id> {
+    defs: &'a [DatatypeDef<'b, Cvc5Cx<'id>>],
+    sorts: &'a [DeclaredSort],
+    dt: usize,
+}
+
+const NOT_DEFINING: &str = "only field sorts mention `Rec` or parameters";
+
+/// A constructor, or a constructor at an instance.
+#[derive(Clone, Copy)]
+struct CtorInfo {
+    ctor: sys::DatatypeConstructor,
+    tester: sys::Term,
+    datatype: usize,
+}
+
+/// A cvc5 term manager. Nothing it hands out is released before it is dropped, so equal handles are equal terms.
+pub struct Cvc5Cx<'id> {
+    tm: *mut sys::TermManager,
+    next_symbol: u32,
+    sort_ctors: Vec<DeclaredSort>,
+    /// The declared sort of each sort [`EncodeCx::sort`] made from one.
+    dt_sorts: FxHashMap<sys::Sort, usize>,
+    /// Each constructor, by its term.
+    ctors: FxHashMap<sys::Term, CtorInfo>,
+    brand: Brand<'id>,
+}
+
+impl Cvc5Cx<'_> {
+    /// Runs `f` on a new term manager. Its handles can't leave `f`, nor be used with another term manager.
+    pub fn with<R>(f: impl for<'id> FnOnce(Cvc5Cx<'id>) -> R) -> R {
+        let tm = ffi!(term_manager_new()).expect("cvc5 makes a term manager");
+        let cx = Cvc5Cx {
+            tm,
+            next_symbol: 0,
+            sort_ctors: Vec::new(),
+            dt_sorts: FxHashMap::default(),
+            ctors: FxHashMap::default(),
+            brand: PhantomData,
+        };
+        f(cx)
+    }
+}
+
+impl<'id> Cvc5Cx<'id> {
+    /// A symbol `hint$N`, distinct from all others.
+    fn symbol(&mut self, hint: &str, default: &str) -> CString {
+        self.next_symbol += 1;
+        let name = format!("{}${}", sanitize_hint(hint, default), self.next_symbol - 1);
+        // `name` has no NUL.
+        CString::new(name).unwrap_or_default()
+    }
+
+    /// The sort of declared sort `d` (or its unresolved sort) applied to `args`.
+    fn apply_dt(&self, d: &DeclaredSort, args: &[sys::Sort]) -> Result<sys::Sort> {
+        match (d.params.is_empty(), args) {
+            (true, []) => Ok(d.sort),
+            _ => ffi!(sort_instantiate(d.sort, args.len(), args.as_ptr())),
+        }
+    }
+
+    /// The cvc5 sort `fs` describes; `defining` resolves `Rec` and `Param` in the sort of a field.
+    fn translate(
+        &self,
+        fs: &FieldSort<Self>,
+        defining: Option<&Defining<'_, '_, 'id>>,
+    ) -> Result<sys::Sort> {
+        let apply = |d: &DeclaredSort, args: &[FieldSort<Self>]| {
+            check_arity(&d.name, d.params.len() as u32, args.len())?;
+            let args = args.iter().map(|fs| self.translate(fs, defining));
+            self.apply_dt(d, &args.collect::<Result<Vec<_>>>()?)
+        };
+        match fs {
+            FieldSort::Bool => ffi!(tm self, get_boolean_sort()),
+            FieldSort::Int => ffi!(tm self, get_integer_sort()),
+            FieldSort::Real => ffi!(tm self, get_real_sort()),
+            FieldSort::String => ffi!(tm self, get_string_sort()),
+            FieldSort::BitVec(n) => ffi!(tm self, mk_bv_sort(n.get())),
+            FieldSort::Array(kv) => {
+                let [k, v] = &**kv;
+                let k = self.translate(k, defining)?;
+                let v = self.translate(v, defining)?;
+                ffi!(tm self, mk_array_sort(k, v))
+            }
+            FieldSort::App(c, args) => apply(&self.sort_ctors[c.0], args),
+            FieldSort::Rec(i, args) => {
+                let dts = defining.expect(NOT_DEFINING);
+                match dts.sorts.get(*i) {
+                    Some(d) => apply(d, args),
+                    None => Err(Error::NoSuchRec(dts.defs[dts.dt].hint.to_string(), *i)),
+                }
+            }
+            FieldSort::Param(i) => {
+                let dts = defining.expect(NOT_DEFINING);
+                (dts.sorts[dts.dt].params.get(*i as usize).copied())
+                    .ok_or_else(|| Error::NoSuchParam(dts.defs[dts.dt].hint.to_string(), *i))
+            }
+        }
+    }
+
+    fn sort_of(&self, t: sys::Term) -> Result<sys::Sort> {
+        ffi!(term_get_sort(t))
+    }
+
+    /// `kind` applied to `args`.
+    fn mk(&self, kind: Kind, args: &[sys::Term]) -> Result<sys::Term> {
+        ffi!(tm self, mk_term(kind, args.len(), args.as_ptr()))
+    }
+
+    /// cvc5's text for `t`.
+    fn show(&self, t: sys::Term) -> String {
+        // SAFETY: cvc5 returns a NUL-terminated string, valid until the next call.
+        unsafe { CStr::from_ptr(sys::term_to_string(t)) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Registers a declared sort symbol.
+    fn push_sort_ctor(&mut self, d: DeclaredSort) -> Cvc5SortCtor<'id> {
+        self.sort_ctors.push(d);
+        Cvc5SortCtor(self.sort_ctors.len() - 1, PhantomData)
+    }
+
+    /// The name of datatype `def`, and its unresolved sort, by which fields refer to it until it is defined.
+    fn unresolved_dt(&mut self, def: &DatatypeDef<'_, Self>) -> Result<(CString, DeclaredSort)> {
+        let name = self.symbol(def.hint, "S");
+        let params = (0..def.arity).map(|i| {
+            let p = CString::new(format!("$T{i}")).unwrap_or_default();
+            ffi!(tm self, mk_param_sort(p.as_ptr()))
+        });
+        let params = params.collect::<Result<Vec<_>>>()?;
+        let sort = ffi!(tm self, mk_unresolved_dt_sort(name.as_ptr(), params.len()))?;
+        let dt_name = name.to_string_lossy().into_owned();
+        let declared = DeclaredSort {
+            name: dt_name,
+            params,
+            sort,
+        };
+        Ok((name, declared))
+    }
+
+    /// cvc5's declaration of the datatype of `defining` whose fields it is for, named `name`.
+    fn dt_decl(
+        &mut self,
+        name: &CStr,
+        defining: &Defining<'_, '_, 'id>,
+    ) -> Result<sys::DatatypeDecl> {
+        let name = name.as_ptr();
+        let params = &defining.sorts[defining.dt].params;
+        let decl =
+            ffi!(tm self, mk_dt_decl_with_params(name, params.len(), params.as_ptr(), false))?;
+        for c in &defining.defs[defining.dt].ctors {
+            let name = self.symbol(c.hint, "C");
+            let ctor = ffi!(tm self, mk_dt_cons_decl(name.as_ptr()))?;
+            for (hint, fs) in &c.fields {
+                let sort = self.translate(fs, Some(defining))?;
+                let name = self.symbol(hint, "sel");
+                ffi!(dt_cons_decl_add_selector(ctor, name.as_ptr(), sort))?;
+            }
+            ffi!(dt_decl_add_constructor(decl, ctor))?;
+        }
+        Ok(decl)
+    }
+
+    /// The constructors and selectors of `datatype`, just defined as `sort`.
+    fn read_ctors(
+        &mut self,
+        datatype: usize,
+        sort: sys::Sort,
+    ) -> Result<Vec<DataCtor<Cvc5Fun<'id>>>> {
+        let dt = ffi!(sort_get_datatype(sort))?;
+        let mut ctors = Vec::new();
+        for i in 0..ffi!(dt_get_num_constructors(dt))? {
+            let ctor = ffi!(dt_get_constructor(dt, i))?;
+            let term = ffi!(dt_cons_get_term(ctor))?;
+            let tester = ffi!(dt_cons_get_tester_term(ctor))?;
+            let info = CtorInfo {
+                ctor,
+                tester,
+                datatype,
+            };
+            self.ctors.insert(term, info);
+            let selectors = (0..ffi!(dt_cons_get_num_selectors(ctor))?)
+                .map(|j| {
+                    let sel = ffi!(dt_cons_get_selector(ctor, j))?;
+                    Ok(Cvc5Fun(ffi!(dt_sel_get_term(sel))?, PhantomData))
+                })
+                .collect::<Result<_>>()?;
+            let ctor = Cvc5Fun(term, PhantomData);
+            ctors.push(DataCtor { ctor, selectors });
+        }
+        Ok(ctors)
+    }
+
+    /// Whether `s`, the sort of constructor `ctor` applied, mentions a parameter of its datatype, as when it is
+    /// applied at no instance: cvc5 accepts that.
+    fn generic(&self, ctor: sys::Term, s: sys::Sort) -> Result<bool> {
+        let Some(info) = self.ctors.get(&ctor) else {
+            return Ok(false);
+        };
+        let params = &self.sort_ctors[info.datatype].params;
+        if params.is_empty() {
+            return Ok(false);
+        }
+        let fill = vec![ffi!(tm self, get_boolean_sort())?; params.len()];
+        let n = params.len();
+        let ps = params.as_ptr();
+        let fs = fill.as_ptr();
+        Ok(ffi!(sort_substitute_sorts(s, n, ps, fs))? != s)
+    }
+
+    /// The quantifier over `vars` of `body`, with multi-patterns `pats`.
+    fn quant_term(
+        &self,
+        q: Quantifier,
+        vars: &[Cvc5Term<'id>],
+        body: Cvc5Term<'id>,
+        pats: &[Vec<Cvc5Term<'id>>],
+    ) -> Result<sys::Term> {
+        let raw = |ts: &[Cvc5Term<'id>]| ts.iter().map(|t| t.0).collect::<Vec<_>>();
+        let mut args = vec![self.mk(Kind::VariableList, &raw(vars))?, body.0];
+        if !pats.is_empty() {
+            let pats = pats.iter().map(|p| self.mk(Kind::InstPattern, &raw(p)));
+            let pats = pats.collect::<Result<Vec<_>>>()?;
+            args.push(self.mk(Kind::InstPatternList, &pats)?);
+        }
+        let kind = match q {
+            Quantifier::Forall => Kind::Forall,
+            Quantifier::Exists => Kind::Exists,
+        };
+        self.mk(kind, &args)
+    }
+}
+
+/// The `n` sorts at `p`, returned by cvc5.
+fn copy_sorts(p: *const sys::Sort, n: usize) -> Vec<sys::Sort> {
+    match n {
+        0 => Vec::new(),
+        // SAFETY: cvc5 returned `n` sorts at `p`, valid until the next call.
+        _ => unsafe { std::slice::from_raw_parts(p, n) }.to_vec(),
+    }
+}
+
+impl Drop for Cvc5Cx<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the term manager isn't used after this; deleting it frees everything made by it.
+        unsafe { sys::term_manager_delete(self.tm) }
+    }
+}
+
+impl<'id> EncodeCx for Cvc5Cx<'id> {
+    type Term = Cvc5Term<'id>;
+    type Sort = Cvc5Sort<'id>;
+    type SortCtor = Cvc5SortCtor<'id>;
+    type Fun = Cvc5Fun<'id>;
+    type Def = ();
+
+    fn sort(&mut self, d: &SortDesc<Self>) -> Result<Self::Sort> {
+        let sort = self.translate(&d.clone().into(), None)?;
+        if let SortDesc::App(c, _) = d {
+            self.dt_sorts.insert(sort, c.0);
+        }
+        Ok(Cvc5Sort(sort, PhantomData))
+    }
+
+    fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor> {
+        let name = self.symbol(hint, "S");
+        let sort = ffi!(tm self, mk_uninterpreted_sort(name.as_ptr()))?;
+        let name = name.to_string_lossy().into_owned();
+        let params = Vec::new();
+        Ok(self.push_sort_ctor(DeclaredSort { name, params, sort }))
+    }
+
+    fn define_datatypes(
+        &mut self,
+        defs: &[DatatypeDef<'_, Self>],
+    ) -> Result<Vec<(Self::SortCtor, Vec<DataCtor<Self::Fun>>)>> {
+        let unresolved = defs.iter().map(|d| self.unresolved_dt(d));
+        let (names, sorts): (Vec<CString>, Vec<DeclaredSort>) =
+            unresolved.collect::<Result<_>>()?;
+        let decls = names.iter().enumerate().map(|(dt, name)| {
+            let defining = Defining {
+                defs,
+                sorts: &sorts,
+                dt,
+            };
+            self.dt_decl(name, &defining)
+        });
+        let decls = decls.collect::<Result<Vec<_>>>()?;
+        let defined = ffi!(tm self, mk_dt_sorts(decls.len(), decls.as_ptr()))?;
+        let defined = copy_sorts(defined, decls.len());
+        let defined = sorts.into_iter().zip(defined);
+        defined
+            .map(|(d, sort)| {
+                let dt = self.push_sort_ctor(DeclaredSort { sort, ..d });
+                Ok((dt, self.read_ctors(dt.0, sort)?))
+            })
+            .collect()
+    }
+
+    fn declare_fun(
+        &mut self,
+        hint: &str,
+        params: &[Self::Sort],
+        ret: Self::Sort,
+    ) -> Result<Self::Fun> {
+        let name = self.symbol(hint, "f");
+        let params: Vec<sys::Sort> = params.iter().map(|s| s.0).collect();
+        let sort = match params.is_empty() {
+            true => ret.0,
+            false => ffi!(tm self, mk_fun_sort(params.len(), params.as_ptr(), ret.0))?,
+        };
+        Ok(Cvc5Fun(
+            ffi!(tm self, mk_const(sort, name.as_ptr()))?,
+            PhantomData,
+        ))
+    }
+
+    fn declare_def(&mut self, _hint: &str, _params: &[Self::Sort], _ret: Self::Sort) -> Result<()> {
+        Ok(())
+    }
+
+    fn lit(&mut self, lit: Lit) -> Result<Self::Term> {
+        let c = |s: &str| CString::new(s).unwrap_or_default();
+        let t = match lit.0 {
+            LitKind::Bool(b) => ffi!(tm self, mk_boolean(b)),
+            LitKind::Int(n) => ffi!(tm self, mk_integer(c(&n).as_ptr())),
+            LitKind::Real(n) => ffi!(tm self, mk_real(c(&n).as_ptr())),
+            LitKind::BitVec(v, w) => ffi!(tm self, mk_bv(w, c(&v.to_string()).as_ptr(), 10)),
+            LitKind::String(s) => {
+                let cs: Vec<sys::char32_t> = s.chars().map(u32::from).chain([0]).collect();
+                ffi!(tm self, mk_string_from_char32(cs.as_ptr()))
+            }
+        };
+        Ok(Cvc5Term(t?, PhantomData))
+    }
+
+    fn op(&mut self, op: Op<'_, Self::Sort, Self::Term>) -> Result<Self::Term> {
+        let kind = match op {
+            Op::And([]) | Op::Distinct([] | [_]) => return self.lit(Lit::bool(true)),
+            Op::Or([]) => return self.lit(Lit::bool(false)),
+            Op::And([t]) | Op::Or([t]) => return Ok(*t),
+            Op::Extract(hi, lo, t) => {
+                let op = ffi!(tm self, mk_op(Kind::BitvectorExtract, 2, [hi, lo].as_ptr()))?;
+                return Ok(Cvc5Term(
+                    ffi!(tm self, mk_term_from_op(op, 1, &t.0))?,
+                    PhantomData,
+                ));
+            }
+            Op::ConstArray(s, v) => {
+                return Ok(Cvc5Term(
+                    ffi!(tm self, mk_const_array(s.0, v.0))?,
+                    PhantomData,
+                ));
+            }
+            Op::Not(_) => Kind::Not,
+            Op::Neg(_) => Kind::Neg,
+            Op::Abs(_) => Kind::Abs,
+            Op::ToReal(_) => Kind::ToReal,
+            Op::ToInt(_) => Kind::ToInteger,
+            Op::IsInt(_) => Kind::IsInteger,
+            Op::Ite(..) => Kind::Ite,
+            Op::Implies(..) => Kind::Implies,
+            Op::Xor(..) => Kind::Xor,
+            Op::Eq(..) => Kind::Equal,
+            Op::Add(..) => Kind::Add,
+            Op::Sub(..) => Kind::Sub,
+            Op::Mul(..) => Kind::Mult,
+            Op::IntDiv(..) => Kind::IntsDivision,
+            Op::Mod(..) => Kind::IntsModulus,
+            Op::Div(..) => Kind::Division,
+            Op::Lt(..) => Kind::Lt,
+            Op::Le(..) => Kind::Leq,
+            Op::Gt(..) => Kind::Gt,
+            Op::Ge(..) => Kind::Geq,
+            Op::And(_) => Kind::And,
+            Op::Or(_) => Kind::Or,
+            Op::Distinct(_) => Kind::Distinct,
+        };
+        let args: Vec<sys::Term> = op.args().iter().map(|t| t.0).collect();
+        Ok(Cvc5Term(self.mk(kind, &args)?, PhantomData))
+    }
+
+    fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term> {
+        let f = f.0;
+        let args: Vec<sys::Term> = args.iter().map(|t| t.0).collect();
+        let s = self.sort_of(f)?;
+        let kind = if ffi!(sort_is_dt_constructor(s))? {
+            Kind::ApplyConstructor
+        } else if ffi!(sort_is_dt_selector(s))? {
+            Kind::ApplySelector
+        } else if args.is_empty() && !ffi!(sort_is_fun(s))? {
+            return Ok(Cvc5Term(f, PhantomData));
+        } else {
+            Kind::ApplyUf
+        };
+        let t = self.mk(kind, &[&[f], &args[..]].concat())?;
+        match kind == Kind::ApplyConstructor && self.generic(f, self.sort_of(t)?)? {
+            true => Err(Error::NotAnInstance(self.show(f))),
+            false => Ok(Cvc5Term(t, PhantomData)),
+        }
+    }
+
+    fn instantiate(&mut self, ctor: Self::Fun, sort: Self::Sort) -> Result<Self::Fun> {
+        // cvc5 would make an instance at another datatype's sort.
+        let of = |c: &CtorInfo| self.dt_sorts.get(&sort.0) == Some(&c.datatype);
+        let Some(info) = self.ctors.get(&ctor.0).copied().filter(of) else {
+            return Err(Error::NotAnInstance(self.show(ctor.0)));
+        };
+        let f = ffi!(dt_cons_get_instantiated_term(info.ctor, sort.0))?;
+        self.ctors.insert(f, info);
+        Ok(Cvc5Fun(f, PhantomData))
+    }
+
+    fn tester(&mut self, ctor: Self::Fun, t: Self::Term) -> Result<Self::Term> {
+        match self.ctors.get(&ctor.0) {
+            Some(c) => Ok(Cvc5Term(
+                self.mk(Kind::ApplyTester, &[c.tester, t.0])?,
+                PhantomData,
+            )),
+            None => Err(Error::Cvc5(
+                "tester of a function that isn't a constructor".into(),
+            )),
+        }
+    }
+
+    fn quant(
+        &mut self,
+        q: Quantifier,
+        vars: &[(&str, Self::Sort)],
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>)>,
+    ) -> Result<Self::Term> {
+        let mut bound = Vec::new();
+        for &(hint, sort) in vars {
+            let name = self.symbol(hint, "x");
+            let v = ffi!(tm self, mk_var(sort.0, name.as_ptr()))?;
+            bound.push(Cvc5Term(v, PhantomData));
+        }
+        let (b, pats) = body(self, &bound)?;
+        match bound.is_empty() {
+            true => Ok(b),
+            false => Ok(Cvc5Term(self.quant_term(q, &bound, b, &pats)?, PhantomData)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::DataCtorDef;
+    use crate::print::tests::Gen;
+    use crate::test_util::{Binary, check_problem, check_random, problem};
+
+    /// cvc5 1.5.0 needs `--arrays-exp` for constant arrays, and `--dt-nested-rec` for nested-recursive datatypes.
+    const CVC5: Binary = (
+        "cvc5",
+        &[
+            "--lang",
+            "smt2",
+            "--incremental",
+            "--tlimit-per=2000",
+            "--arrays-exp",
+            "--dt-nested-rec",
+        ],
+    );
+
+    /// cvc5's answers through the API, on the axioms and each goal alone.
+    fn api<'id>(a: &Cvc5Cx<'id>, axioms: &[Cvc5Term<'id>], goals: &[Cvc5Term<'id>]) -> Vec<String> {
+        // SAFETY: the solver is made with `a`'s term manager, used only with its terms, and deleted before it.
+        unsafe {
+            let s = sys::new(a.tm);
+            sys::set_option(s, c"tlimit-per".as_ptr(), c"2000".as_ptr());
+            sys::set_option(s, c"incremental".as_ptr(), c"true".as_ptr());
+            sys::set_option(s, c"arrays-exp".as_ptr(), c"true".as_ptr());
+            sys::set_option(s, c"dt-nested-rec".as_ptr(), c"true".as_ptr());
+            axioms.iter().for_each(|t| sys::assert_formula(s, t.0));
+            let answers = goals.iter().map(|g| {
+                sys::push(s, 1);
+                sys::assert_formula(s, g.0);
+                check(()).unwrap();
+                let r = sys::check_sat(s);
+                sys::pop(s, 1);
+                match (sys::result_is_sat(r), sys::result_is_unsat(r)) {
+                    (true, _) => "sat",
+                    (_, true) => "unsat",
+                    _ => "unknown",
+                }
+                .to_string()
+            });
+            let answers = answers.collect();
+            sys::delete(s);
+            answers
+        }
+    }
+
+    #[test]
+    fn same_answers() {
+        let answers = Cvc5Cx::with(|mut a| {
+            let p = problem(&mut a).unwrap();
+            let goals: Vec<_> = p.goals.iter().map(|g| g.0).collect();
+            api(&a, &p.axioms, &goals)
+        });
+        check_problem(CVC5, answers);
+    }
+
+    #[test]
+    fn same_answers_on_random_terms() {
+        let answers = Cvc5Cx::with(|mut a| {
+            let goals = Gen::roots(&mut a).unwrap();
+            api(&a, &[], &goals)
+        });
+        check_random(CVC5, answers);
+    }
+
+    /// Unlike z3, cvc5 defines mutually recursive parametric datatypes.
+    #[test]
+    fn parametric_mutual() {
+        let answers = Cvc5Cx::with(|mut a| {
+            let p = || FieldSort::Param(0);
+            let tree_p = || FieldSort::Rec(0, vec![p()]);
+            let forest_p = || FieldSort::Rec(1, vec![p()]);
+            let ctor = |hint, fields| DataCtorDef { hint, fields };
+            let defs = [
+                DatatypeDef {
+                    hint: "Tree",
+                    arity: 1,
+                    ctors: vec![ctor("node", vec![("val", p()), ("kids", forest_p())])],
+                },
+                DatatypeDef {
+                    hint: "Forest",
+                    arity: 1,
+                    ctors: vec![
+                        ctor("leaf", vec![]),
+                        ctor("grow", vec![("first", tree_p()), ("rest", forest_p())]),
+                    ],
+                },
+            ];
+            let t = a.define_datatypes(&defs).unwrap();
+            let node = t[0].1[0].ctor;
+            let val = t[0].1[0].selectors[0];
+            let leaf = t[1].1[0].ctor;
+            let forest_int = a.sort(&SortDesc::App(t[1].0, vec![SortDesc::Int])).unwrap();
+            let leaf = a.instantiate(leaf, forest_int).unwrap();
+            let one = a.lit(Lit::int(1)).unwrap();
+            let leaf = a.app(leaf, &[]).unwrap();
+            let n = a.app(node, &[one, leaf]).unwrap();
+            let v = a.app(val, &[n]).unwrap();
+            let goal = a.eq(v, one).unwrap();
+            let goal = a.not(goal).unwrap();
+            api(&a, &[], &[goal])
+        });
+        assert_eq!(answers, ["unsat"]);
+    }
+
+    /// Checks that building a term failed.
+    fn fails<T: std::fmt::Debug>(r: Result<T>) {
+        assert!(r.is_err(), "{r:?}");
+    }
+
+    /// Ill-sorted terms: cvc5 reports them, and this module returns them as errors.
+    #[test]
+    fn errors() {
+        Cvc5Cx::with(|mut a| {
+            let int = a.sort(&SortDesc::Int).unwrap();
+            let boolean = a.sort(&SortDesc::Bool).unwrap();
+            let f = a.declare_fun("f", &[int], int).unwrap();
+            let obj = a.declare_sort("Obj").unwrap();
+            let obj = a.sort(&SortDesc::App(obj, vec![])).unwrap();
+            let o = a.declare_const("o", obj).unwrap();
+            let p = a.declare_const("p", boolean).unwrap();
+            let one = a.lit(Lit::int(1)).unwrap();
+            let half = a.lit(Lit::real_decimal("0.5").unwrap()).unwrap();
+            fails(a.app(f, &[o]));
+            fails(a.app(f, &[]));
+            fails(a.app(f, &[one, one]));
+            let c = a.declare_fun("c", &[], int).unwrap();
+            fails(a.app(c, &[one]));
+            fails(a.op(Op::Add(one, p)));
+            fails(a.op(Op::Eq(one, p)));
+            fails(a.op(Op::IntDiv(one, half)));
+            fails(a.op(Op::Not(one)));
+            fails(a.op(Op::Ite(one, one, one)));
+            fails(a.op(Op::Ite(p, one, p)));
+            let bv8 = a.sort(&SortDesc::BitVec(8.try_into().unwrap())).unwrap();
+            let b8 = a.declare_const("b", bv8).unwrap();
+            fails(a.op(Op::Extract(8, 0, b8)));
+            fails(a.op(Op::Extract(2, 3, b8)));
+            fails(a.op(Op::Extract(3, 0, one)));
+            let array = a
+                .sort(&SortDesc::array(SortDesc::Int, SortDesc::Int))
+                .unwrap();
+            let c = a.app(c, &[]).unwrap();
+            fails(a.op(Op::ConstArray(int, one)));
+            fails(a.op(Op::ConstArray(array, p)));
+            // cvc5 takes only a value, unlike SMT-LIB.
+            fails(a.op(Op::ConstArray(array, c)));
+            // Quantifiers: an `Int` body, an empty pattern.
+            let forall = Quantifier::Forall;
+            fails(a.quant(forall, &[("x", int)], |_, x| Ok((x[0], vec![]))));
+            fails(a.quant(forall, &[("x", int)], |_, _| Ok((p, vec![vec![]]))));
+        });
+    }
+
+    /// A bound variable used outside its quantifier is an error when the term is asserted.
+    #[test]
+    fn escaped_variable() {
+        Cvc5Cx::with(|mut a| {
+            let int = a.sort(&SortDesc::Int).unwrap();
+            let c = a.declare_const("c", int).unwrap();
+            let mut escaped = None;
+            let q = a.quant(Quantifier::Forall, &[("x", int)], |a, x| {
+                escaped = Some(x[0]);
+                Ok((a.op(Op::Gt(x[0], c))?, vec![vec![x[0]]]))
+            });
+            let t = a.op(Op::Gt(escaped.unwrap(), c)).unwrap();
+            let t = a.and(&[q.unwrap(), t]).unwrap();
+            // SAFETY: the solver is made with `a`'s term manager, used only with its terms, and deleted before it.
+            unsafe {
+                let s = sys::new(a.tm);
+                sys::assert_formula(s, t.0);
+                assert!(check(()).is_err());
+                sys::delete(s);
+            }
+        });
+    }
+
+    /// Datatypes, their sorts, constructors, selectors and testers.
+    #[test]
+    fn datatype_errors() {
+        Cvc5Cx::with(|mut a| {
+            let int = a.sort(&SortDesc::Int).unwrap();
+            let boolean = a.sort(&SortDesc::Bool).unwrap();
+            let ctor = |hint, fields| DataCtorDef { hint, fields };
+            let t0 = || FieldSort::Param(0);
+            let ctors = vec![
+                ctor("nil", vec![]),
+                ctor(
+                    "cons",
+                    vec![("head", t0()), ("tail", FieldSort::Rec(0, vec![t0()]))],
+                ),
+            ];
+            let def = DatatypeDef {
+                hint: "List",
+                arity: 1,
+                ctors,
+            };
+            let (list, l) = a.define_datatypes(&[def]).unwrap().remove(0);
+            // Declared sorts at the wrong number of sorts.
+            let r = a.sort(&SortDesc::App(list, vec![]));
+            assert!(matches!(r, Err(Error::WrongArity(_, 1, 0))));
+            let r = a.sort(&SortDesc::App(list, vec![SortDesc::Int, SortDesc::Int]));
+            assert!(matches!(r, Err(Error::WrongArity(_, 1, 2))));
+            let obj = a.declare_sort("Obj").unwrap();
+            let r = a.sort(&SortDesc::App(obj, vec![SortDesc::Int]));
+            assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
+            let list_int = a.sort(&SortDesc::App(list, vec![SortDesc::Int])).unwrap();
+            let nil = l[0].ctor;
+            let cons = l[1].ctor;
+            let head = l[1].selectors[0];
+            let one = a.lit(Lit::int(1)).unwrap();
+            let p = a.declare_const("p", boolean).unwrap();
+            let nil_int = a.instantiate(nil, list_int).unwrap();
+            let empty = a.app(nil_int, &[]).unwrap();
+            fails(a.app(nil, &[]));
+            fails(a.app(nil_int, &[one]));
+            fails(a.app(cons, &[p, empty]));
+            fails(a.app(cons, &[one]));
+            fails(a.app(head, &[one]));
+            fails(a.tester(cons, one));
+            fails(a.tester(head, empty));
+            assert!(a.instantiate(nil, int).is_err());
+            assert!(a.instantiate(head, list_int).is_err());
+            // Datatypes that cvc5 rejects: not well-founded, without constructors. And those this module rejects:
+            // with a parameter it doesn't have, over a datatype not being defined, over datatypes at the wrong
+            // number of sorts.
+            let def = |fs| DatatypeDef {
+                hint: "D",
+                arity: 0,
+                ctors: vec![ctor("k", vec![("x", fs)])],
+            };
+            assert!(matches!(
+                a.define_datatypes(&[def(FieldSort::Rec(0, vec![]))]),
+                Err(Error::Cvc5(_))
+            ));
+            let empty = DatatypeDef {
+                hint: "D",
+                arity: 0,
+                ctors: vec![],
+            };
+            assert!(matches!(a.define_datatypes(&[empty]), Err(Error::Cvc5(_))));
+            assert!(matches!(
+                a.define_datatypes(&[def(t0())]),
+                Err(Error::NoSuchParam(_, 0))
+            ));
+            assert!(matches!(
+                a.define_datatypes(&[def(FieldSort::Rec(1, vec![]))]),
+                Err(Error::NoSuchRec(_, 1))
+            ));
+            assert!(matches!(
+                a.define_datatypes(&[def(FieldSort::App(list, vec![t0()]))]),
+                Err(Error::NoSuchParam(_, 0))
+            ));
+            assert!(matches!(
+                a.define_datatypes(&[def(FieldSort::App(list, vec![]))]),
+                Err(Error::WrongArity(_, 1, 0))
+            ));
+            assert!(matches!(
+                a.define_datatypes(&[def(FieldSort::Rec(0, vec![FieldSort::Int]))]),
+                Err(Error::WrongArity(_, 0, 1))
+            ));
+            let (d, k) = a
+                .define_datatypes(&[def(FieldSort::Int)])
+                .unwrap()
+                .remove(0);
+            let k = k[0].ctor;
+            let ds = a.sort(&SortDesc::App(d, vec![])).unwrap();
+            let r = a.sort(&SortDesc::App(d, vec![SortDesc::Int]));
+            assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
+            // A constructor at another datatype's sort.
+            assert!(a.instantiate(nil, ds).is_err());
+            assert!(a.instantiate(k, list_int).is_err());
+        });
+    }
+}

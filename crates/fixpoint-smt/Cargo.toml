@@ -12,12 +12,15 @@ workspace = true
 [features]
 # The z3 bindings backend; see `src/z3.rs` for how libz3 is found.
 z3-bindings = ["dep:z3-sys"]
+# The cvc5 bindings backend; see `src/cvc5.rs` for how libcvc5 is found.
+cvc5-bindings = ["dep:cvc5-sys"]
 
 [dependencies]
 indexmap.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
 z3-sys = { workspace = true, optional = true }
+cvc5-sys = { workspace = true, optional = true }
 
 [dev-dependencies]
 insta.workspace = true

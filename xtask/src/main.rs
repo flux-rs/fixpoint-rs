@@ -1,10 +1,11 @@
-//! `cargo x z3` downloads the z3 library the z3 bindings link into `solvers/z3`, unless it is already there.
+//! `cargo x z3` (or `cargo x cvc5`) downloads the library the z3 (or cvc5) bindings link into `solvers/z3` (or
+//! `solvers/cvc5`), unless it is already there.
 //!
-//! `cargo x <build|check|test|clippy> [-- args..]` does the same, then runs `cargo <command> --workspace [args..]`
-//! from the workspace root, with the z3 bindings. Arguments for cargo go after `--`, e.g.
+//! `cargo x <build|check|test|clippy> [-- args..]` downloads both, then runs `cargo <command> --workspace [args..]`
+//! from the workspace root, with both bindings. Arguments for cargo go after `--`, e.g.
 //! `cargo x test -- -p fixpoint-smt`.
 //!
-//! `--no-z3` (e.g. `cargo x test --no-z3`) builds without the z3 bindings, and downloads nothing.
+//! `--no-z3` and `--no-cvc5` (e.g. `cargo x test --no-z3`) build without that solver's bindings, and don't download it.
 
 use std::fs::{self, File};
 use std::io;
@@ -20,8 +21,12 @@ mod flags {
         cmd xtask {
             /// Build without the z3 bindings, and don't download z3.
             optional --no-z3
+            /// Build without the cvc5 bindings, and don't download cvc5.
+            optional --no-cvc5
             /// Download the z3 library the z3 bindings link, unless it is already there.
             cmd z3 {}
+            /// Download the cvc5 library the cvc5 bindings link, unless it is already there.
+            cmd cvc5 {}
             /// Run `cargo build`.
             cmd build {
                 /// Arguments for cargo, after `--`.
@@ -49,6 +54,9 @@ mod flags {
 /// The z3 release whose library the z3 bindings link.
 const Z3_VERSION: &str = "5.4.1";
 
+/// The cvc5 release whose library the cvc5 bindings link.
+const CVC5_VERSION: &str = "1.5.0";
+
 fn main() -> Result<()> {
     let flags = flags::Xtask::from_env_or_exit();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -56,6 +64,7 @@ fn main() -> Result<()> {
         .context("xtask has no parent directory")?;
     let (command, args) = match flags.subcommand {
         flags::XtaskCmd::Z3(_) => return z3(root),
+        flags::XtaskCmd::Cvc5(_) => return cvc5(root),
         flags::XtaskCmd::Build(c) => ("build", c.args),
         flags::XtaskCmd::Check(c) => ("check", c.args),
         flags::XtaskCmd::Test(c) => ("test", c.args),
@@ -65,6 +74,10 @@ fn main() -> Result<()> {
     if !flags.no_z3 {
         z3(root)?;
         features.push("fixpoint-smt/z3-bindings");
+    }
+    if !flags.no_cvc5 {
+        cvc5(root)?;
+        features.push("fixpoint-smt/cvc5-bindings");
     }
 
     let mut cargo = Command::new("cargo");
@@ -86,6 +99,18 @@ fn z3(root: &Path) -> Result<()> {
         let mut lib = archive.by_name(&format!("z3-{v}-x64-glibc-2.39/bin/libz3.a"))?;
         fs::create_dir(dir.join("lib"))?;
         io::copy(&mut lib, &mut File::create(dir.join("lib/libz3.a"))?)?;
+        Ok(())
+    })
+}
+
+/// Unpacks the cvc5 release into `solvers/cvc5`.
+fn cvc5(root: &Path) -> Result<()> {
+    let url = format!(
+        "https://github.com/cvc5/cvc5/releases/download/cvc5-{CVC5_VERSION}/cvc5-Linux-x86_64-static.zip"
+    );
+    fetch(root, "cvc5", CVC5_VERSION, &url, |mut archive, dir| {
+        // The archive has one directory, `cvc5-Linux-x86_64-static`, with `lib`, `include` and `bin` in it.
+        archive.extract_unwrapped_root_dir(dir, zip::read::root_dir_common_filter)?;
         Ok(())
     })
 }

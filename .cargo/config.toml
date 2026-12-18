@@ -5,3 +5,5 @@ xtask = "run --package xtask --"
 [env]
 # The z3 bindings link the libz3.a `cargo x z3` unpacks here. An exported variable takes precedence.
 Z3_LIBRARY_PATH_OVERRIDE = { value = "solvers/z3/lib", relative = true }
+# The cvc5 bindings link the library `cargo x cvc5` unpacks here. An exported variable takes precedence.
+CVC5_LIB_DIR = { value = "solvers/cvc5/lib", relative = true }

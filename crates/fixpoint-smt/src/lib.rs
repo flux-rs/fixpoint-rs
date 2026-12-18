@@ -8,13 +8,20 @@
 //! theory sorts and operators contain neither `$` nor `!`, so no symbols clash.
 
 mod arena;
+#[cfg(feature = "cvc5-bindings")]
+#[allow(unsafe_code)]
+mod cvc5;
 mod cx;
 mod print;
+#[cfg(all(test, any(feature = "z3-bindings", feature = "cvc5-bindings")))]
+mod test_util;
 #[cfg(feature = "z3-bindings")]
 #[allow(unsafe_code)]
 mod z3;
 
 pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
+#[cfg(feature = "cvc5-bindings")]
+pub use cvc5::{Cvc5Cx, Cvc5Fun, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
 pub use cx::{
     DataCtor, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, Op, Quantifier, SortDesc,
 };
@@ -59,6 +66,10 @@ pub enum Error {
     #[cfg(feature = "z3-bindings")]
     #[error("z3: {0}")]
     Z3(String),
+    /// cvc5 rejected a term or declaration, or would wrongly accept it.
+    #[cfg(feature = "cvc5-bindings")]
+    #[error("cvc5: {0}")]
+    Cvc5(String),
 }
 
 /// Result type of this crate.

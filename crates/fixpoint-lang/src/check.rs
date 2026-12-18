@@ -9,14 +9,21 @@
 //! [`Context::app`] checks their number. A polymorphic sort is a [`Scheme`], whose parameters `@(i)` are
 //! [`SortKind::Param`] in its body; using it means instantiating it with fresh inference variables
 //! ([`SortKind::Var`]), which unification binds.
+//!
+//! The context also has the sort constructors, declared by name, and the environment of global names ([`Global`]).
+//! Parsed sorts become sorts of the context by [`Context::lower_sort`] and [`Context::lower_scheme`].
 
+mod env;
+mod lower;
 mod unify;
+
+pub use env::{DataCtor, Field, Global, GlobalKind};
 
 use std::fmt;
 
 use indexmap::map::Entry;
 use indexmap::{IndexMap, IndexSet};
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::symbol::Symbol;
 
@@ -114,6 +121,10 @@ pub struct Context {
     vars: Vec<Option<Sort>>,
     /// The sort constructors by name: [`SortCtor`] `n` is the `n`th.
     sort_ctors: IndexMap<Symbol, SortCtorKind, FxBuildHasher>,
+    /// The global names, in the order they were added.
+    globals: IndexMap<Symbol, Global, FxBuildHasher>,
+    /// The constructors of the datatypes defined so far.
+    datatypes: FxHashMap<SortCtor, Vec<DataCtor>>,
 }
 
 /// The handle of the entry at `index` of one of the context's tables.
@@ -128,13 +139,15 @@ impl Default for Context {
 }
 
 impl Context {
-    /// A context with no sort constructors and no inference variables.
+    /// A context with no sort constructors, no inference variables and no globals.
     pub fn new() -> Context {
         let mut cx = Context {
             sorts: IndexSet::default(),
             lists: IndexSet::default(),
             vars: Vec::new(),
             sort_ctors: IndexMap::default(),
+            globals: IndexMap::default(),
+            datatypes: FxHashMap::default(),
         };
         for (sort, kind) in [
             (Sort::INT, SortKind::Int),
@@ -218,7 +231,8 @@ impl Context {
         }
     }
 
-    /// Declares the sort constructor `name`; `Err` with the existing one if `name` is already declared.
+    /// Declares the sort constructor `name`; `Err` with the existing one if `name` is already declared. Names that
+    /// are never declared are opaque ([`Context::lower_sort`]), so declare the others before lowering sorts.
     pub fn declare_sort_ctor(
         &mut self,
         name: Symbol,

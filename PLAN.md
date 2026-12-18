@@ -53,6 +53,7 @@ crates/
 | Every constraint resends its full left-hand side | Solver scopes follow the tree, so sibling heads share their prefix (F4) |
 | Kvars are always padded with the scope during fusion | `Padding::Explicit` by default, `Padding::Scope` on request (1.5) |
 | One expression type with casts, kvars, substitutions and elaboration artefacts | Parsed AST and elaborated IR are different types; kvars are part of constraints, not expressions |
+| `Int` mixes with `Real` and with `numeric` sorts, and elaboration inserts conversions, to accommodate Liquid Haskell's overloaded literals | flux's rule: integer literals and arithmetic get numeric sort variables, which only `Int` or `Real` solves, and `Int` never mixes with `Real` (L3) |
 | Failures are thrown from anywhere and share an exit code with "unsafe" | `Result` everywhere; *safe*, *unsafe* and *error* are distinct outcomes |
 
 ## 1.3 Constraint tree
@@ -587,6 +588,7 @@ prefix too.
 
 `Qualifier` (parameters with sorts and wildcard flags, and a body) and the candidate table of 1.8, encoded through
 `Env`. Function-sorted arguments are used only if the option `:higher-order-qualifiers` allows it (LF's `--allowhoqs`).
+A monomorphic parameter's sort must equal the argument's (LF `candidatesP`).
 
 *Refs:* LF `Solver/Solution.hs`.
 *Accept:* candidate lists for `self_args` of 0, 1, 2 and all; repeated sort variables; duplicate removal. Wildcards
@@ -710,23 +712,30 @@ input; the tests that use `numeric` are in `tests/horn/pending/`.
 ### L3. Sorts and unification — M
 *Depends on: L1.*
 
-Interned sorts, polymorphic signatures, and unification on a union-find with an occurs check. LF's numeric rules:
-`numeric` sorts, and where `Int`, `Real` and numeric sorts mix. The environment has constants, constructors,
-selectors and testers, and takes theory signatures as input (S3 provides them; L4 connects the two).
+Sorts hash-consed in a per-task `check::Context` and used through Copy handles, function sorts curried like LF's,
+and sort constructors always applied to all their arguments. Polymorphic signatures are schemes, instantiated with
+fresh variables, and unification is on a union-find with an occurs check, by plain structural recursion. Numbers
+follow flux's rule (`SortVarVal` in flux's `rty/mod.rs`), not LF's (1.2): a variable may be numeric, which only `Int`
+or `Real` solves, and `Int` never mixes with `Real`. The environment has constants, constructors, selectors and
+testers, and takes theory signatures as input (S3 provides them; L4 connects the two). Parsed sorts are lowered to the
+context's; an undeclared sort name is an opaque constructor, as in LF.
 
 *Refs:* LF `SortCheck.hs` from `unify1` on.
-*Accept:* unit tests for each rule, including `numeric-sort-*` and the situation described in `pos/qual-poly-constant`.
+*Accept:* unit tests for each rule: variables, structure, arities, the occurs check, rigid parameters and numbers.
 
 ### L4. Elaboration — L
 *Depends on: L2, L3, S3. Commits:*
 
 1. Inference for expressions, producing an elaborated IR with resolved variables, instantiated polymorphic
-   applications and resolved numeric operators.
+   applications, and calls told from applications of function-sorted values.
 2. Qualifiers, whose sort variables stay abstract, and constraints.
 3. Global checks: unbound variables, duplicate names, irregular datatypes.
 
-One pass infers into mutable sort variables and one pass resolves them. LF's `elab` infers the same subexpression
-repeatedly; don't copy that.
+Each expression goes through three steps: *check* walks it once, unifying, and records each node's sort and what its
+names refer to in side tables indexed by the parser's `NodeId`s; *resolve* resolves each recorded sort, defaulting
+integer literals to `Int`; *build* translates it into the IR from these final facts. LF's `elab` infers the same
+subexpression repeatedly; don't copy that. Elaboration extends L3's `check::Context`, and declares datatypes before it
+lowers any sort.
 
 *Refs:* LF `SortCheck.hs` (`elab*`, `check*`), `Solver/Sanitize.hs`.
 *Accept:* `neg/T523` and `neg/test04` give the right error and position; `neg/irregular_adt_00` is rejected.

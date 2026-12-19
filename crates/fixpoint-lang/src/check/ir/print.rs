@@ -6,8 +6,10 @@
 
 use std::fmt;
 
-use super::{Arena, Arith, Binder, Cmp, ExprId, Lit, NodeKind, Slice};
-use crate::check::Context;
+use fixpoint_data_structures::Slice;
+
+use super::{Arena, Arith, Binder, Cmp, ExprId, Lit, NodeKind};
+use crate::check::{Context, Sort};
 use crate::symbol::Symbol;
 use crate::syntax::lexer::escape;
 
@@ -88,7 +90,12 @@ impl<'a> Printer<'a> {
     }
 
     /// Writes the global `name`, with the sorts of its instance `inst` if it has parameters.
-    fn fmt_global(self, f: &mut fmt::Formatter<'_>, name: Symbol, inst: Slice) -> fmt::Result {
+    fn fmt_global(
+        self,
+        f: &mut fmt::Formatter<'_>,
+        name: Symbol,
+        inst: Slice<Sort>,
+    ) -> fmt::Result {
         let sorts = self.arena.sorts(inst);
         if sorts.is_empty() {
             return write!(f, "{name}");

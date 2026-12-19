@@ -1,0 +1,12 @@
+//! Data structures shared by the fixpoint-rs crates.
+//!
+//! - [`Idx`], [`newtype_index!`] and [`IndexVec`]: tables indexed by a typed id instead of a `usize`, so that an
+//!   id of one table can't index another.
+//! - [`Pool`] and [`Slice`]: an append-only table of `T`s, and a typed slice of one, so that a node can refer to a
+//!   variable number of `T`s with a `Copy` handle.
+
+mod index;
+mod pool;
+
+pub use index::{Idx, IndexVec};
+pub use pool::{Pool, Slice};

@@ -1,15 +1,17 @@
 //! The elaborated items of a task: kvars, qualifiers, definitions, axioms and the constraint, whose expressions
 //! are nodes of the same [`Arena`].
 
+use fixpoint_data_structures::{Idx, newtype_index};
 use indexmap::map::Entry;
 
 use super::{Arena, Binder, ExprId};
 use crate::check::Sort;
 use crate::symbol::Symbol;
 
-/// A kvar: its index in [`Arena::kvars`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct KVarId(u32);
+newtype_index! {
+    /// A kvar: its index in [`Arena::kvars`].
+    pub struct KVarId;
+}
 
 /// The declaration of a kvar.
 #[derive(Debug)]
@@ -65,9 +67,10 @@ pub struct Axiom {
     pub patterns: Vec<Vec<ExprId>>,
 }
 
-/// A node of a constraint: its index in the arena's table of constraints.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct CstrId(u32);
+newtype_index! {
+    /// A node of a constraint: its index in the arena's table of constraints.
+    pub struct CstrId;
+}
 
 /// A node of the constraint, a tree whose children come before their parents. The variable of a `forall` is bound
 /// in its guards and body like that of an expression's binder: de Bruijn indices count both kinds of binders.
@@ -110,37 +113,37 @@ pub enum Pred {
 impl Arena {
     /// The kvars, in the order of their declarations.
     pub fn kvars(&self) -> impl Iterator<Item = KVarId> + use<> {
-        (0..super::index(self.kvars.len())).map(KVarId)
+        (0..self.kvars.len()).map(KVarId::new)
     }
 
     /// The kvar named `name`, if declared.
     pub fn kvar_id(&self, name: Symbol) -> Option<KVarId> {
         let index = self.kvars.get_index_of(&name)?;
-        Some(KVarId(super::index(index)))
+        Some(KVarId::new(index))
     }
 
     /// The declaration of `kvar`.
     pub fn kvar(&self, kvar: KVarId) -> &KVar {
-        &self.kvars[kvar.0 as usize]
+        &self.kvars[kvar.index()]
     }
 
     /// The declaration of `kvar`, to change.
     pub(crate) fn kvar_mut(&mut self, kvar: KVarId) -> &mut KVar {
-        &mut self.kvars[kvar.0 as usize]
+        &mut self.kvars[kvar.index()]
     }
 
     /// The name of `kvar`.
     pub fn kvar_name(&self, kvar: KVarId) -> Symbol {
         *self
             .kvars
-            .get_index(kvar.0 as usize)
+            .get_index(kvar.index())
             .expect("a kvar of this arena")
             .0
     }
 
     /// The node `id` of the constraint.
     pub fn cstr(&self, id: CstrId) -> &Cstr {
-        &self.cstrs[id.0 as usize]
+        &self.cstrs[id]
     }
 
     /// The root of the constraint of the task, the conjunction of its `constraint` items.
@@ -166,8 +169,6 @@ impl Arena {
 
     /// Adds a node of the constraint.
     pub(crate) fn push_cstr(&mut self, cstr: Cstr) -> CstrId {
-        let id = CstrId(super::next(&self.cstrs));
-        self.cstrs.push(cstr);
-        id
+        self.cstrs.push(cstr)
     }
 }

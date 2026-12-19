@@ -238,11 +238,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fixpoint-data-structures"
+version = "0.1.0"
+
+[[package]]
 name = "fixpoint-lang"
 version = "0.1.0"
 dependencies = [
  "ena",
  "fixpoint-core",
+ "fixpoint-data-structures",
  "fixpoint-smt",
  "indexmap",
  "proptest",

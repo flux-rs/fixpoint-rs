@@ -9,6 +9,7 @@ license = "BSD-3-Clause"
 rust-version = "1.97"
 
 [workspace.dependencies]
+fixpoint-data-structures = { path = "crates/fixpoint-data-structures" }
 fixpoint-smt = { path = "crates/fixpoint-smt" }
 fixpoint-core = { path = "crates/fixpoint-core" }
 fixpoint-lang = { path = "crates/fixpoint-lang" }

@@ -26,6 +26,7 @@ mod task;
 
 pub use task::{Axiom, Cstr, CstrId, DefineFun, KVar, KVarId, Pred, QualParam, Qualifier};
 
+use fixpoint_data_structures::{IndexVec, Pool, Slice, newtype_index};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 
@@ -33,15 +34,9 @@ use super::{GlobalKind, Sort};
 use crate::symbol::Symbol;
 use crate::syntax::{Quantifier, Span};
 
-/// An expression of an [`Arena`]. Using an id with an arena other than the one that made it is a bug.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExprId(u32);
-
-/// A slice of one of the tables of an [`Arena`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Slice {
-    start: u32,
-    len: u32,
+newtype_index! {
+    /// An expression of an [`Arena`]. Using an id with an arena other than the one that made it is a bug.
+    pub struct ExprId;
 }
 
 /// A variable bound by a quantifier, `let`, `lam` or declaration.
@@ -109,7 +104,7 @@ pub enum NodeKind {
         /// What it is.
         kind: GlobalKind,
         /// The sorts at which its parameters are instantiated.
-        inst: Slice,
+        inst: Slice<Sort>,
     },
     /// A literal.
     Lit(Lit),
@@ -141,7 +136,7 @@ pub enum NodeKind {
     /// The application of its first operand, a function-sorted value, to its second.
     Apply,
     /// A quantifier over the binders ([`Arena::binders`]) of its one operand, the body.
-    Quant(Quantifier, Slice),
+    Quant(Quantifier, Slice<Binder>),
     /// A function of the binder, whose body is the one operand.
     Lam(Binder),
     /// The second operand with the variable named here bound to the first.
@@ -154,7 +149,7 @@ pub enum NodeKind {
 #[derive(Clone, Copy, Debug)]
 struct Node {
     kind: NodeKind,
-    operands: Slice,
+    operands: Slice<ExprId>,
 }
 
 /// The elaborated IR of a task: its expressions, and its items: kvars, qualifiers, definitions, axioms and the
@@ -162,17 +157,17 @@ struct Node {
 #[derive(Debug, Default)]
 pub struct Arena {
     /// The nodes: [`ExprId`] `n` is the `n`th.
-    nodes: Vec<Node>,
+    nodes: IndexVec<ExprId, Node>,
     /// The sorts of the nodes.
-    sorts: Vec<Sort>,
+    sorts: IndexVec<ExprId, Sort>,
     /// The spans of the nodes.
-    spans: Vec<Span>,
+    spans: IndexVec<ExprId, Span>,
     /// The operands of the nodes.
-    operands: Vec<ExprId>,
+    operands: Pool<ExprId>,
     /// The binders of quantifiers.
-    binders: Vec<Binder>,
+    binders: Pool<Binder>,
     /// The sorts of instances of globals.
-    inst_sorts: Vec<Sort>,
+    inst_sorts: Pool<Sort>,
     /// The kvars, by name, in the order of their declarations.
     kvars: IndexMap<Symbol, KVar, FxBuildHasher>,
     /// The qualifiers, in order.
@@ -182,55 +177,40 @@ pub struct Arena {
     /// The axioms, in order.
     pub axioms: Vec<Axiom>,
     /// The nodes of the constraint.
-    cstrs: Vec<Cstr>,
+    cstrs: IndexVec<CstrId, Cstr>,
     /// The root of the constraint.
     constraint: Option<CstrId>,
-}
-
-/// `n` as a `u32`.
-fn index(n: usize) -> u32 {
-    u32::try_from(n).expect("an arena has fewer than 2^32 entries in each table")
-}
-
-/// The index of the next entry of `table`, as a `u32`.
-fn next<T>(table: &[T]) -> u32 {
-    index(table.len())
-}
-
-/// The entries of `slice` in `table`.
-fn range(slice: Slice) -> std::ops::Range<usize> {
-    slice.start as usize..(slice.start + slice.len) as usize
 }
 
 impl Arena {
     /// What `id` is.
     pub fn kind(&self, id: ExprId) -> NodeKind {
-        self.nodes[id.0 as usize].kind
+        self.nodes[id].kind
     }
 
     /// The operands of `id`.
     pub fn operands(&self, id: ExprId) -> &[ExprId] {
-        &self.operands[range(self.nodes[id.0 as usize].operands)]
+        &self.operands[self.nodes[id].operands]
     }
 
     /// The sort of `id`, resolved.
     pub fn sort(&self, id: ExprId) -> Sort {
-        self.sorts[id.0 as usize]
+        self.sorts[id]
     }
 
     /// Where `id` is written.
     pub fn span(&self, id: ExprId) -> Span {
-        self.spans[id.0 as usize]
+        self.spans[id]
     }
 
     /// The binders of a [`NodeKind::Quant`].
-    pub fn binders(&self, slice: Slice) -> &[Binder] {
-        &self.binders[range(slice)]
+    pub fn binders(&self, slice: Slice<Binder>) -> &[Binder] {
+        &self.binders[slice]
     }
 
     /// The sorts of an instance of a [`NodeKind::Global`].
-    pub fn sorts(&self, slice: Slice) -> &[Sort] {
-        &self.inst_sorts[range(slice)]
+    pub fn sorts(&self, slice: Slice<Sort>) -> &[Sort] {
+        &self.inst_sorts[slice]
     }
 
     /// Pushes a node of `kind` with `operands`.
@@ -241,36 +221,22 @@ impl Arena {
         sort: Sort,
         span: Span,
     ) -> ExprId {
-        let id = ExprId(next(&self.nodes));
-        let start = next(&self.operands);
-        let len = next(operands);
-        self.operands.extend_from_slice(operands);
-        self.nodes.push(Node {
-            kind,
-            operands: Slice { start, len },
-        });
+        let operands = self.operands.push_slice(operands);
+        let id = self.nodes.push(Node { kind, operands });
         self.sorts.push(sort);
         self.spans.push(span);
+        debug_assert_eq!(self.sorts.len(), self.nodes.len());
+        debug_assert_eq!(self.spans.len(), self.nodes.len());
         id
     }
 
     /// Adds `binders` to the table of binders.
-    pub(crate) fn push_binders(&mut self, binders: &[Binder]) -> Slice {
-        let start = next(&self.binders);
-        self.binders.extend_from_slice(binders);
-        Slice {
-            start,
-            len: next(binders),
-        }
+    pub(crate) fn push_binders(&mut self, binders: &[Binder]) -> Slice<Binder> {
+        self.binders.push_slice(binders)
     }
 
     /// Adds `sorts` to the table of sorts of instances.
-    pub(crate) fn push_sorts(&mut self, sorts: &[Sort]) -> Slice {
-        let start = next(&self.inst_sorts);
-        self.inst_sorts.extend_from_slice(sorts);
-        Slice {
-            start,
-            len: next(sorts),
-        }
+    pub(crate) fn push_sorts(&mut self, sorts: &[Sort]) -> Slice<Sort> {
+        self.inst_sorts.push_slice(sorts)
     }
 }

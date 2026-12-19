@@ -1,0 +1,12 @@
+[package]
+name = "fixpoint-data-structures"
+description = "Data structures shared by the fixpoint-rs crates: typed indices, index vectors and slice pools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

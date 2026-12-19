@@ -50,7 +50,7 @@ impl Context {
                 roots.push(self.elab_constraint(c)?);
             }
         }
-        let constraint = self.arena.push_cstr(Cstr::And(roots));
+        let constraint = self.push_cstr(Cstr::And(roots));
         Ok(ir::Task {
             arena: self.arena,
             qualifiers,
@@ -163,7 +163,7 @@ impl Context {
     /// Marks the kvar `k` as cut.
     fn cut(&mut self, k: Ident) -> Result<()> {
         let kvar = self.resolve_kvar(k)?;
-        self.arena.kvar_mut(kvar).cut = true;
+        self.kvar_mut(kvar).cut = true;
         Ok(())
     }
 

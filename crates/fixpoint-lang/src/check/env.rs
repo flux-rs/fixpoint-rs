@@ -139,7 +139,7 @@ impl Context {
         for (ctor, data_ctor) in (0..).zip(&ctors) {
             self.add_data_ctor(datatype, me, ctor, data_ctor)?;
         }
-        self.arena.datatypes.insert(datatype, ctors);
+        self.datatypes.insert(datatype, ctors);
         Ok(())
     }
 

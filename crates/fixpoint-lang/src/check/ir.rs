@@ -254,7 +254,7 @@ impl Arena {
     }
 
     /// Pushes a node of `kind` with `operands`.
-    pub(crate) fn push(
+    pub(crate) fn push_node(
         &mut self,
         kind: NodeKind,
         operands: &[ExprId],

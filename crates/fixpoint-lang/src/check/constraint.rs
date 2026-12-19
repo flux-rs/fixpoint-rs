@@ -63,7 +63,7 @@ impl Context {
                 }
             }
         };
-        Ok(self.arena.push_cstr(cstr))
+        Ok(self.push_cstr(cstr))
     }
 
     /// The check step for predicates: expressions are Booleans.
@@ -98,7 +98,7 @@ impl Context {
     /// The check step for a kvar application, whose arguments are at the sorts of the kvar's declaration.
     fn check_kvar_app(&mut self, app: &KVarApp) -> Result<()> {
         let kvar = self.resolve_kvar(app.kvar)?;
-        let sorts = self.arena.kvar(kvar).sorts.clone();
+        let sorts = self.kvar(kvar).sorts.clone();
         if sorts.len() != app.args.len() {
             let found = app.args.len();
             let msg = format!(

@@ -16,7 +16,7 @@ impl Context {
         let ops: Vec<_> = operands(e).iter().map(|op| self.build(op)).collect();
         let kind = self.node_kind(e);
         let sort = self.fact_sort(e.id);
-        self.arena.push(kind, &ops, sort, e.span)
+        self.push_node(kind, &ops, sort, e.span)
     }
 
     /// What the node of `e`, which isn't an application, is.
@@ -61,12 +61,12 @@ impl Context {
             let mut ops = vec![id];
             ops.extend(args[..call].iter().map(|arg| self.build(arg)));
             sort = self.result_after(sort, call);
-            id = self.arena.push(NodeKind::Call, &ops, sort, e.span);
+            id = self.push_node(NodeKind::Call, &ops, sort, e.span);
         }
         for arg in &args[call..] {
             let arg = self.build(arg);
             sort = self.result_after(sort, 1);
-            id = self.arena.push(NodeKind::Apply, &[id, arg], sort, e.span);
+            id = self.push_node(NodeKind::Apply, &[id, arg], sort, e.span);
         }
         id
     }

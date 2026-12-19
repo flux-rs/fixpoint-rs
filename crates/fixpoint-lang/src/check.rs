@@ -47,8 +47,7 @@ use std::ops::{Deref, DerefMut};
 
 use ena::unify::InPlaceUnificationTable;
 use fixpoint_data_structures::{Idx, newtype_index};
-use indexmap::IndexMap;
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::FxHashMap;
 
 use crate::symbol::Symbol;
 
@@ -147,8 +146,8 @@ pub struct Scheme {
     pub sort: Sort,
 }
 
-/// The state of elaborating one task: the arena being built, the maps from names to its handles, the items
-/// elaborated so far, and the state of inference. It dereferences to its arena.
+/// The state of elaborating one task: the arena being built, the maps from names to its handles, and the state of
+/// inference. It dereferences to its arena.
 pub struct Context {
     /// The arena being built.
     arena: ir::Arena,
@@ -158,12 +157,6 @@ pub struct Context {
     global_names: FxHashMap<Symbol, GlobalId>,
     /// The kvars, by name.
     kvar_names: FxHashMap<Symbol, ir::KVarId>,
-    /// The qualifiers elaborated so far, in order.
-    qualifiers: Vec<ir::Qualifier>,
-    /// The definitions elaborated so far, in order.
-    defines: IndexMap<GlobalId, ir::DefineFun, FxBuildHasher>,
-    /// The axioms elaborated so far, in order.
-    axioms: Vec<ir::Axiom>,
     /// The classes of inference variables, and what each is bound to (see [`unify`]).
     vars: InPlaceUnificationTable<SortVar>,
     /// The variables in scope where elaboration is.
@@ -200,9 +193,6 @@ impl Context {
             sort_ctor_names: FxHashMap::default(),
             global_names: FxHashMap::default(),
             kvar_names: FxHashMap::default(),
-            qualifiers: Vec::new(),
-            defines: IndexMap::default(),
-            axioms: Vec::new(),
             vars: InPlaceUnificationTable::new(),
             scope: scope::Scope::default(),
             facts: elab::Facts::default(),

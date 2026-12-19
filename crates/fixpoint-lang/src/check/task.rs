@@ -11,10 +11,12 @@
 
 use std::collections::hash_map::Entry;
 
+use indexmap::IndexMap;
+
 use super::elab::Facts;
 use super::ir::{self, Axiom, Cstr, DefineFun, KVar, QualParam, Qualifier};
 use super::sanitize;
-use super::{Context, DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtorKind};
+use super::{Context, DataCtor, Field, Global, GlobalId, GlobalKind, Scheme, Sort, SortCtorKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, SortKind, Span, Task};
 
@@ -27,8 +29,20 @@ impl Context {
         for item in &task.items {
             self.declare_item(&item.kind)?;
         }
+        let mut qualifiers = Vec::new();
+        let mut defines = IndexMap::default();
+        let mut axioms = Vec::new();
         for item in &task.items {
-            self.elab_item(&item.kind)?;
+            match &item.kind {
+                ItemKind::DefineFun(d) => {
+                    let (global, define) = self.elab_define(d)?;
+                    defines.insert(global, define);
+                }
+                ItemKind::Qualifier(q) => qualifiers.push(self.elab_qualifier(q)?),
+                ItemKind::Axiom(a) => axioms.push(self.elab_axiom(a)?),
+                ItemKind::Cut(k) => self.cut(*k)?,
+                _ => {}
+            }
         }
         let mut roots = Vec::new();
         for item in &task.items {
@@ -39,9 +53,9 @@ impl Context {
         let constraint = self.arena.push_cstr(Cstr::And(roots));
         Ok(ir::Task {
             arena: self.arena,
-            qualifiers: self.qualifiers,
-            defines: self.defines,
-            axioms: self.axioms,
+            qualifiers,
+            defines,
+            axioms,
             constraint,
         })
     }
@@ -146,17 +160,6 @@ impl Context {
         Ok(())
     }
 
-    /// Elaborates the definition, qualifier or axiom `item`.
-    fn elab_item(&mut self, item: &ItemKind) -> Result<()> {
-        match item {
-            ItemKind::DefineFun(d) => self.elab_define(d),
-            ItemKind::Qualifier(q) => self.elab_qualifier(q),
-            ItemKind::Axiom(a) => self.elab_axiom(a),
-            ItemKind::Cut(k) => self.cut(*k),
-            _ => Ok(()),
-        }
-    }
-
     /// Marks the kvar `k` as cut.
     fn cut(&mut self, k: Ident) -> Result<()> {
         let kvar = self.resolve_kvar(k)?;
@@ -164,8 +167,8 @@ impl Context {
         Ok(())
     }
 
-    /// Elaborates the body of the definition `d`, at its result sort.
-    fn elab_define(&mut self, d: &syntax::DefineFun) -> Result<()> {
+    /// Elaborates the body of the definition `d`, at its result sort, and returns it with the global it defines.
+    fn elab_define(&mut self, d: &syntax::DefineFun) -> Result<(GlobalId, DefineFun)> {
         let params = self.bind_locals(&d.params)?;
         let ret = self.lower_sort(&d.sort, 0)?;
         self.check_expect(&d.body, ret)?;
@@ -175,12 +178,11 @@ impl Context {
         let global = self
             .global_id(d.name.name)
             .expect("the definition is declared");
-        self.defines.insert(global, DefineFun { params, body });
-        Ok(())
+        Ok((global, DefineFun { params, body }))
     }
 
     /// Elaborates the qualifier `q`, whose sort parameters are those its parameters' sorts mention.
-    fn elab_qualifier(&mut self, q: &syntax::Qualifier) -> Result<()> {
+    fn elab_qualifier(&mut self, q: &syntax::Qualifier) -> Result<Qualifier> {
         sanitize::check_distinct(q.params.iter().map(|p| p.binder.name))?;
         let sorts = q.params.iter().map(|p| &p.binder.sort);
         self.scope.params = sorts.map(sort_params).max().unwrap_or(0);
@@ -196,18 +198,16 @@ impl Context {
         let body = self.build(&q.body);
         let sort_params = std::mem::take(&mut self.scope.params);
         let name = q.name.name;
-        let qualifier = Qualifier {
+        Ok(Qualifier {
             name,
             sort_params,
             params,
             body,
-        };
-        self.qualifiers.push(qualifier);
-        Ok(())
+        })
     }
 
     /// Elaborates the axiom `a`.
-    fn elab_axiom(&mut self, a: &syntax::Axiom) -> Result<()> {
+    fn elab_axiom(&mut self, a: &syntax::Axiom) -> Result<Axiom> {
         let binders = self.bind_locals(&a.binders)?;
         self.check_expect(&a.body, Sort::BOOL)?;
         for e in a.patterns.iter().flatten() {
@@ -221,13 +221,11 @@ impl Context {
             exprs.collect()
         });
         let patterns = patterns.collect();
-        let axiom = Axiom {
+        Ok(Axiom {
             binders,
             body,
             patterns,
-        };
-        self.axioms.push(axiom);
-        Ok(())
+        })
     }
 }
 

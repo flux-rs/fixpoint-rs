@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 
 use super::{Arena, Binder, ExprId};
-use crate::check::{GlobalId, Sort};
+use super::{GlobalId, Sort};
 use crate::symbol::Symbol;
 
 /// An elaborated task: its arena, and its items, which refer into the arena. Nothing in the arena refers to the

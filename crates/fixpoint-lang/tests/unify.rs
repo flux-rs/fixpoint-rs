@@ -2,7 +2,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-use fixpoint_lang::check::{Context, Scheme, Sort, SortCtor, SortCtorKind, SortKind};
+use fixpoint_lang::check::Context;
+use fixpoint_lang::ir::{Scheme, Sort, SortCtor, SortCtorKind, SortKind};
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::Span;
 

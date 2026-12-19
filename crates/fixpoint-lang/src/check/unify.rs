@@ -11,7 +11,8 @@
 
 use ena::unify::{UnifyKey, UnifyValue};
 
-use super::{Context, Scheme, Sort, SortKind, SortVar};
+use super::Context;
+use crate::ir::{Scheme, Sort, SortKind, SortVar};
 use crate::syntax::{Error, Result, Span};
 
 /// Why a step of unification failed.
@@ -41,11 +42,11 @@ impl UnifyKey for SortVar {
     type Value = VarValue;
 
     fn index(&self) -> u32 {
-        self.0
+        self.as_u32()
     }
 
     fn from_index(index: u32) -> SortVar {
-        SortVar(index)
+        SortVar::from_u32(index)
     }
 
     fn tag() -> &'static str {

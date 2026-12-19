@@ -1,99 +1,13 @@
-//! The environment of global names: constants, functions of theories, and the constructors, selectors and testers
-//! of datatypes. The globals are a table of the arena, indexed by [`GlobalId`]; the context maps their names to
-//! them.
+//! Binding the globals of the environment ([`crate::ir::Global`]) by name: constants, functions of theories, and
+//! the constructors, selectors and testers of datatypes.
 
 use std::collections::hash_map::Entry;
 
-use fixpoint_data_structures::newtype_index;
-
-use super::{Context, Scheme, Sort, SortCtor, SortCtorKind, SortKind, ir};
+use super::Context;
+use crate::ir::{
+    DataCtor, Field, Global, GlobalId, GlobalKind, Scheme, Sort, SortCtor, SortCtorKind, SortKind,
+};
 use crate::symbol::Symbol;
-
-newtype_index! {
-    /// A global of an [`ir::Arena`].
-    pub struct GlobalId;
-}
-
-/// A global name: its name, its sort and what it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Global {
-    /// Its name.
-    pub name: Symbol,
-    /// The sort, polymorphic for the constructors, selectors and testers of a datatype with parameters.
-    pub sort: Scheme,
-    /// What the name is.
-    pub kind: GlobalKind,
-}
-
-/// What a global name is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GlobalKind {
-    /// A constant or function of the task.
-    Constant,
-    /// A constant of the task declared `distinct`: distinct from the other `distinct` constants.
-    Distinct,
-    /// A function of the task defined by `define-fun`, whose definition is in [`Task::defines`].
-    ///
-    /// [`Task::defines`]: super::ir::Task::defines
-    Define,
-    /// A constant or function of a theory, such as `Set_cup`. Its signature is input, from the theories of the
-    /// solver (PLAN S3).
-    Theory,
-    /// The constructor `ctor` of `datatype` (an index into [`ir::Arena::data_ctors`]).
-    DataCtor {
-        /// The datatype.
-        datatype: SortCtor,
-        /// The constructor.
-        ctor: u32,
-    },
-    /// The selector of field `field` of the constructor `ctor` of `datatype`.
-    Selector {
-        /// The datatype.
-        datatype: SortCtor,
-        /// The constructor.
-        ctor: u32,
-        /// The field.
-        field: u32,
-    },
-    /// The tester of the constructor `ctor` of `datatype`, named `is$` and the name of the constructor, as in LF
-    /// (`testSymbol` in `Types/Names.hs`).
-    Tester {
-        /// The datatype.
-        datatype: SortCtor,
-        /// The constructor.
-        ctor: u32,
-    },
-}
-
-/// A constructor of a datatype.
-#[derive(Debug)]
-pub struct DataCtor {
-    /// The name of the constructor.
-    pub name: Symbol,
-    /// The fields.
-    pub fields: Vec<Field>,
-}
-
-/// A field of a constructor.
-#[derive(Debug)]
-pub struct Field {
-    /// The name of its selector.
-    pub name: Symbol,
-    /// Its sort, in which `@(i)` is the `i`th parameter of the datatype.
-    pub sort: Sort,
-}
-
-impl ir::Arena {
-    /// The global `id`.
-    pub fn global(&self, id: GlobalId) -> &Global {
-        &self.globals[id]
-    }
-
-    /// The constructors of `datatype`, as defined by [`Context::define_datatype`]; none if it isn't defined.
-    pub fn data_ctors(&self, datatype: SortCtor) -> &[DataCtor] {
-        self.datatypes.get(&datatype).map_or(&[], Vec::as_slice)
-    }
-}
 
 impl Context {
     /// Adds `global`; `Err` with its name if the name is already bound, leaving it as it was.
@@ -101,7 +15,7 @@ impl Context {
         match self.global_names.entry(global.name) {
             Entry::Occupied(_) => Err(global.name),
             Entry::Vacant(entry) => {
-                let id = self.arena.globals.push(global);
+                let id = self.arena.push_global(global);
                 entry.insert(id);
                 Ok(id)
             }
@@ -139,7 +53,7 @@ impl Context {
         for (ctor, data_ctor) in (0..).zip(&ctors) {
             self.add_data_ctor(datatype, me, ctor, data_ctor)?;
         }
-        self.datatypes.insert(datatype, ctors);
+        self.push_data_ctors(datatype, ctors);
         Ok(())
     }
 

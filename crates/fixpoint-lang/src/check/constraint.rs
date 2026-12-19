@@ -2,8 +2,8 @@
 //! built whole, by two walks that mirror each other. A `forall` binds its variable while its guards and body are
 //! checked, so the binders of constraints scope down the tree like those of expressions.
 
-use super::ir::{Binder, Cstr, CstrId, KVarId, Pred};
-use super::{Context, Sort};
+use super::Context;
+use crate::ir::{Binder, Cstr, CstrId, KVarId, Pred, Sort};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Constraint, ConstraintKind, Error, Ident, KVarApp, Result};
 

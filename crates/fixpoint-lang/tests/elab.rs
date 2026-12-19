@@ -6,7 +6,8 @@
 mod common;
 
 use common::parse_one;
-use fixpoint_lang::check::{Context, Global, GlobalKind, Sort};
+use fixpoint_lang::check::Context;
+use fixpoint_lang::ir::{Global, GlobalKind, Sort};
 use fixpoint_lang::symbol::Symbol;
 
 /// The globals of the tests, and their sorts.

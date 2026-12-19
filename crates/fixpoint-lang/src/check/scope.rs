@@ -2,8 +2,7 @@
 
 use rustc_hash::FxHashMap;
 
-use super::Sort;
-use super::ir::Binder;
+use crate::ir::{Binder, Sort};
 use crate::symbol::Symbol;
 
 /// The variables bound around what is being elaborated, and the number of sort parameters `@(n)` it may mention.

@@ -5,8 +5,9 @@
 mod common;
 
 use common::parse_one;
-use fixpoint_lang::check::{
-    Context, DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtor, SortCtorKind,
+use fixpoint_lang::check::Context;
+use fixpoint_lang::ir::{
+    DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtor, SortCtorKind,
 };
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::{self, Span};

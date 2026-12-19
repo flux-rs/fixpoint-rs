@@ -14,9 +14,11 @@ use std::collections::hash_map::Entry;
 use indexmap::IndexMap;
 
 use super::elab::Facts;
-use super::ir::{self, Axiom, Cstr, DefineFun, KVar, QualParam, Qualifier};
-use super::sanitize;
-use super::{Context, DataCtor, Field, Global, GlobalId, GlobalKind, Scheme, Sort, SortCtorKind};
+use super::{Context, sanitize};
+use crate::ir::{
+    self, Axiom, Cstr, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, KVar, QualParam,
+    Qualifier, Scheme, Sort, SortCtorKind,
+};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, SortKind, Span, Task};
 

@@ -9,8 +9,8 @@
 use std::slice;
 
 use super::elab::{NodeSort, Var};
-use super::ir::Binder;
-use super::{Context, Sort, SortKind, sanitize};
+use super::{Context, sanitize};
+use crate::ir::{Binder, Sort, SortKind};
 use crate::symbol::{Symbol, sym};
 use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
 

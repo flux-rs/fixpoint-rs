@@ -4,7 +4,8 @@
 //! The arena has the sorts, hash-consed, and the declarations: sort constructors, globals, the constructors of
 //! datatypes and kvars, each indexed by its handle and knowing its own name. It has the expressions, whose names and
 //! sorts are resolved, and the nodes of the constraint. Nothing in the arena refers to the items of the task, and
-//! resolving a name is up to elaboration ([`super::Context`]): the arena only maps handles to what they stand for.
+//! resolving a name is up to elaboration ([`crate::check::Context`]): the arena only maps handles to what they
+//! stand for.
 //!
 //! A node is referred to by an [`ExprId`]. Its sort and span are columns of the arena indexed by the id, and its
 //! operands are a slice of the arena's table of operands. Nodes are pushed after their operands, so ids are in
@@ -27,16 +28,19 @@
 //! operand says whether an operation is on integers or reals. A sort parameter `@(n)`, in the body of a qualifier,
 //! stays abstract: it unifies only with itself, and is not a number.
 
+mod env;
 mod print;
+mod sort;
 mod task;
 
+pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
+pub use sort::{Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortVar};
 pub use task::{Axiom, Cstr, CstrId, DefineFun, KVar, KVarId, Pred, QualParam, Qualifier, Task};
 
 use fixpoint_data_structures::{IndexVec, Pool, Slice, newtype_index};
 use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use super::{DataCtor, Global, GlobalId, Sort, SortCtor, SortCtorDecl, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{Quantifier, Span};
 
@@ -161,15 +165,15 @@ struct Node {
 #[derive(Debug)]
 pub struct Arena {
     /// The sorts: [`Sort`] `n` is the `n`th.
-    pub(super) sort_kinds: IndexSet<SortKind, FxBuildHasher>,
-    /// The lists of sorts: [`SortList`](super::SortList) `n` is the `n`th.
-    pub(super) sort_lists: IndexSet<Box<[Sort]>, FxBuildHasher>,
+    sort_kinds: IndexSet<SortKind, FxBuildHasher>,
+    /// The lists of sorts: [`SortList`] `n` is the `n`th.
+    sort_lists: IndexSet<Box<[Sort]>, FxBuildHasher>,
     /// The sort constructors.
-    pub(super) sort_ctors: IndexVec<SortCtor, SortCtorDecl>,
+    sort_ctors: IndexVec<SortCtor, SortCtorDecl>,
     /// The globals.
-    pub(super) globals: IndexVec<GlobalId, Global>,
+    globals: IndexVec<GlobalId, Global>,
     /// The constructors of the datatypes defined so far.
-    pub(super) datatypes: FxHashMap<SortCtor, Vec<DataCtor>>,
+    datatypes: FxHashMap<SortCtor, Vec<DataCtor>>,
     /// The kvars, in the order of their declarations.
     kvars: IndexVec<KVarId, KVar>,
     /// The nodes: [`ExprId`] `n` is the `n`th.

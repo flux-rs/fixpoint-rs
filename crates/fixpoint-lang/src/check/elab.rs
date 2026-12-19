@@ -1,5 +1,5 @@
 //! Elaborating the expressions of an item (a definition, qualifier, axiom or constraint) into the IR of
-//! [`super::ir`], in three steps:
+//! [`crate::ir`], in three steps:
 //!
 //! 1. *check* ([`super::infer`]) walks each expression of the item once, unifying, and records what it finds about
 //!    each node in [`Facts`], tables indexed by the parser's [`NodeId`]s;
@@ -16,8 +16,8 @@ use std::ops::Index;
 
 use fixpoint_data_structures::{Idx, IndexVec};
 
-use super::ir::{Binder, ExprId};
-use super::{Context, GlobalId, Sort, SortKind};
+use super::Context;
+use crate::ir::{Binder, ExprId, GlobalId, Sort, SortKind};
 use crate::syntax::{Error, Expr, NodeId, Result, Span};
 
 /// What the check step finds about the nodes of a task.

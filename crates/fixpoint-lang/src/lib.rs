@@ -2,5 +2,6 @@
 //! implementation of `fixpoint_core::Lang`.
 
 pub mod check;
+pub mod ir;
 pub mod symbol;
 pub mod syntax;

@@ -8,8 +8,7 @@ use std::fmt;
 
 use fixpoint_data_structures::Slice;
 
-use super::{Arena, Arith, Binder, Cmp, ExprId, Lit, NodeKind};
-use crate::check::{GlobalId, Sort};
+use super::{Arena, Arith, Binder, Cmp, ExprId, GlobalId, Lit, NodeKind, Sort};
 use crate::syntax::lexer::escape;
 
 impl Arena {

@@ -1,7 +1,8 @@
 //! Lowering parsed sorts to sorts of a [`Context`]: resolving names of sort constructors and checking arities and
 //! parameters, with errors at the parsed spans.
 
-use super::{Context, Scheme, Sort, SortCtor, SortCtorKind, SortKind};
+use super::Context;
+use crate::ir::{Scheme, Sort, SortCtor, SortCtorKind, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, Result};
 

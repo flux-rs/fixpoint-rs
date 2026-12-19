@@ -5,7 +5,7 @@
 mod common;
 
 use fixpoint_lang::check::Context;
-use fixpoint_lang::check::ir::{Cstr, CstrId, Pred, Task};
+use fixpoint_lang::ir::{Cstr, CstrId, Pred, Task};
 use fixpoint_lang::syntax::parse;
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.

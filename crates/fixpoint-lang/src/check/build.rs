@@ -3,7 +3,7 @@
 
 use super::Context;
 use super::elab::Var;
-use super::ir::{Arith, Cmp, ExprId, Lit, NodeKind};
+use crate::ir::{Arith, Cmp, ExprId, Lit, NodeKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, BinOp, Expr, ExprKind, NodeId};
 

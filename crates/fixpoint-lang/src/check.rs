@@ -43,7 +43,7 @@ use std::collections::hash_map::Entry;
 use std::ops::{Deref, DerefMut, Range};
 
 use ena::unify::InPlaceUnificationTable;
-use fixpoint_core::{Builder, KVarId};
+use fixpoint_core as core;
 use fixpoint_data_structures::Idx;
 use rustc_hash::FxHashMap;
 
@@ -64,9 +64,9 @@ pub struct Context {
     /// The globals, by name.
     global_names: FxHashMap<Symbol, GlobalId>,
     /// The kvars, by name.
-    kvar_names: FxHashMap<Symbol, KVarId>,
+    kvar_names: FxHashMap<Symbol, core::KVarId>,
     /// The constraint being built, which also declares the kvars.
-    cstr: Builder<ir::Lang>,
+    cstr: core::Builder<ir::Lang>,
 }
 
 /// The state of elaborating one item (a definition, qualifier, axiom or constraint): inference, the scope, and what
@@ -124,7 +124,7 @@ impl Context {
             sort_ctor_names: FxHashMap::default(),
             global_names: FxHashMap::default(),
             kvar_names: FxHashMap::default(),
-            cstr: Builder::new(),
+            cstr: core::Builder::new(),
         }
     }
 

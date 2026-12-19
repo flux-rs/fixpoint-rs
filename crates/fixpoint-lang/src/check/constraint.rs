@@ -3,7 +3,7 @@
 //! checked, so the binders of constraints scope down the tree like those of expressions.
 
 use super::{Context, ItemCx};
-use fixpoint_core::{Binder, CstrId, KVarId, Pred};
+use fixpoint_core as core;
 
 use crate::ir::{Lang, Sort};
 use crate::symbol::Symbol;
@@ -11,7 +11,7 @@ use crate::syntax::{self, Constraint, ConstraintKind, Error, Ident, KVarApp, Res
 
 impl ItemCx<'_> {
     /// Elaborates the constraint item `c`.
-    pub(crate) fn elab_constraint(&mut self, c: &Constraint) -> Result<CstrId> {
+    pub(crate) fn elab_constraint(&mut self, c: &Constraint) -> Result<core::CstrId> {
         self.check_constraint(c)?;
         self.resolve_nodes()?;
         self.build_constraint(c)
@@ -38,8 +38,8 @@ impl ItemCx<'_> {
 
     /// The build step for the constraint `c`, checked and resolved. A head of several conjuncts becomes an `and`
     /// of heads, one per conjunct, with the same tag.
-    fn build_constraint(&mut self, c: &Constraint) -> Result<CstrId> {
-        let err = |e: fixpoint_core::Error| Error::new(c.span, e.to_string());
+    fn build_constraint(&mut self, c: &Constraint) -> Result<core::CstrId> {
+        let err = |e: core::Error| Error::new(c.span, e.to_string());
         match &c.kind {
             ConstraintKind::Head { preds, tag } => {
                 let preds = self.build_preds(preds)?;
@@ -63,7 +63,7 @@ impl ItemCx<'_> {
                 body,
             } => {
                 let sort = self.lower_item_sort(&binder.sort)?;
-                let binder = Binder {
+                let binder = core::Binder {
                     var: binder.name.name,
                     sort,
                 };
@@ -83,9 +83,9 @@ impl ItemCx<'_> {
     }
 
     /// The build step for predicates.
-    fn build_preds(&mut self, preds: &[syntax::Pred]) -> Result<Vec<Pred<Lang>>> {
+    fn build_preds(&mut self, preds: &[syntax::Pred]) -> Result<Vec<core::Pred<Lang>>> {
         let preds = preds.iter().map(|p| match p {
-            syntax::Pred::Expr(e) => Ok(Pred::Expr(self.build(e))),
+            syntax::Pred::Expr(e) => Ok(core::Pred::Expr(self.build(e))),
             syntax::Pred::KVar(app) => self.build_kvar_app(app),
         });
         preds.collect()
@@ -109,21 +109,21 @@ impl ItemCx<'_> {
     }
 
     /// The build step for a kvar application.
-    fn build_kvar_app(&mut self, app: &KVarApp) -> Result<Pred<Lang>> {
+    fn build_kvar_app(&mut self, app: &KVarApp) -> Result<core::Pred<Lang>> {
         let kvar = self.resolve_kvar(app.kvar)?;
         let args = app.args.iter().map(|e| self.build(e)).collect();
-        Ok(Pred::KVar(fixpoint_core::KVarApp { kvar, args }))
+        Ok(core::Pred::KVar(core::KVarApp { kvar, args }))
     }
 }
 
 impl Context {
     /// The kvar named `name`, if declared.
-    pub fn kvar_id(&self, name: Symbol) -> Option<KVarId> {
+    pub fn kvar_id(&self, name: Symbol) -> Option<core::KVarId> {
         self.kvar_names.get(&name).copied()
     }
 
     /// The kvar `k`, which must be declared.
-    pub(crate) fn resolve_kvar(&self, k: Ident) -> Result<KVarId> {
+    pub(crate) fn resolve_kvar(&self, k: Ident) -> Result<core::KVarId> {
         let msg = || format!("unbound kvar `${k}`");
         self.kvar_id(k.name)
             .ok_or_else(|| Error::new(k.span, msg()))

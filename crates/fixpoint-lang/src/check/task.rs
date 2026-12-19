@@ -11,7 +11,7 @@
 
 use std::collections::hash_map::Entry;
 
-use fixpoint_core::KVarDecl;
+use fixpoint_core as core;
 use indexmap::IndexMap;
 
 use super::{Context, ItemCx, sanitize};
@@ -164,7 +164,7 @@ impl Context {
             let msg = format!("the kvar `${}` is declared twice", k.name);
             return Err(Error::new(k.name.span, msg));
         };
-        let kvar = KVarDecl {
+        let kvar = core::KVarDecl {
             name,
             sorts,
             self_args: k.self_args,

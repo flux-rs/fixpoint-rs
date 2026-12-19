@@ -6,6 +6,8 @@ mod print;
 
 pub(crate) use print::List;
 
+use fixpoint_data_structures::newtype_index;
+
 use super::parser::Ident;
 use super::sort::Sort;
 use super::span::Span;
@@ -23,10 +25,12 @@ pub struct Expr {
     pub id: NodeId,
 }
 
-/// The id of a parsed expression, like rustc's `HirId`: the parser numbers the expressions of a task densely from 0,
-/// each after its subexpressions. Elaboration (L4) keeps what it finds about expressions in tables indexed by it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NodeId(pub u32);
+newtype_index! {
+    /// The id of a parsed expression, like rustc's `HirId`: the parser numbers the expressions of a task densely
+    /// from 0, each after its subexpressions. Elaboration (L4) keeps what it finds about expressions in tables
+    /// indexed by it.
+    pub struct NodeId;
+}
 
 /// The kinds of expressions.
 #[derive(Debug)]

@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Pos, corpus, expr, parse_one, sorts_and_exprs};
+use fixpoint_data_structures::Idx;
 use fixpoint_lang::syntax::{Expr, ExprKind, Parser, Span, read};
 use proptest::prelude::*;
 
@@ -93,7 +94,7 @@ fn node_ids() {
     let ExprKind::App(f, args) = &e.kind else {
         panic!()
     };
-    let ids = [f.id, args[0].id, args[1].id, e.id].map(|id| id.0);
+    let ids = [f.id, args[0].id, args[1].id, e.id].map(Idx::index);
     assert_eq!(ids, [0, 1, 3, 4]);
 }
 

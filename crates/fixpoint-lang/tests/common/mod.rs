@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use fixpoint_data_structures::Idx;
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::expr::BIN_OPS;
 use fixpoint_lang::syntax::{
@@ -218,7 +219,7 @@ pub fn mk_expr(kind: ExprKind) -> Expr {
     Expr {
         kind,
         span: Span::default(),
-        id: NodeId(0),
+        id: NodeId::new(0),
     }
 }
 

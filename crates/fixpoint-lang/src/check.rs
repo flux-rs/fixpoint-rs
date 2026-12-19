@@ -37,16 +37,18 @@ pub use env::{DataCtor, Field, Global, GlobalKind};
 use std::fmt;
 
 use ena::unify::InPlaceUnificationTable;
+use fixpoint_data_structures::{Idx, newtype_index};
 use indexmap::map::Entry;
 use indexmap::{IndexMap, IndexSet};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::symbol::Symbol;
 
-/// A sort, hash-consed in a [`Context`]: equal sorts made in the same context are equal handles. Using a sort with
-/// a context other than the one that made it is a bug.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Sort(u32);
+newtype_index! {
+    /// A sort, hash-consed in a [`Context`]: equal sorts made in the same context are equal handles. Using a sort with
+    /// a context other than the one that made it is a bug.
+    pub struct Sort;
+}
 
 impl Sort {
     /// `Int`.
@@ -57,9 +59,10 @@ impl Sort {
     pub const REAL: Sort = Sort(2);
 }
 
-/// A list of sorts, the arguments of a [`SortKind::App`], hash-consed in a [`Context`] like sorts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SortList(u32);
+newtype_index! {
+    /// A list of sorts, the arguments of a [`SortKind::App`], hash-consed in a [`Context`] like sorts.
+    pub struct SortList;
+}
 
 /// What a [`Sort`] is. The sorts inside are handles, so this is `Copy`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -95,9 +98,10 @@ pub enum SortKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SortVar(u32);
 
-/// A sort constructor of a [`Context`]: a datatype, a sort of a theory, or an opaque sort.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SortCtor(u32);
+newtype_index! {
+    /// A sort constructor of a [`Context`]: a datatype, a sort of a theory, or an opaque sort.
+    pub struct SortCtor;
+}
 
 /// What a sort constructor is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,11 +153,6 @@ pub struct Context {
     facts: elab::Facts,
 }
 
-/// The handle of the entry at `index` of one of the context's tables.
-fn handle(index: usize) -> u32 {
-    u32::try_from(index).expect("a task has fewer than 2^32 sorts, variables and sort constructors")
-}
-
 impl Default for Context {
     fn default() -> Context {
         Context::new()
@@ -197,12 +196,12 @@ impl Context {
 
     /// The sort of `kind`.
     pub fn mk(&mut self, kind: SortKind) -> Sort {
-        Sort(handle(self.sorts.insert_full(kind).0))
+        Sort::new(self.sorts.insert_full(kind).0)
     }
 
     /// What `sort` is. An inference variable stays one even if it is bound: see [`Context::resolve`].
     pub fn kind(&self, sort: Sort) -> SortKind {
-        self.sorts[sort.0 as usize]
+        self.sorts[sort.index()]
     }
 
     /// The function sort from `args` to `ret`, curried; `ret` itself if there are no `args`.
@@ -214,7 +213,7 @@ impl Context {
 
     /// The sorts of `args`.
     pub fn args(&self, args: SortList) -> &[Sort] {
-        &self.lists[args.0 as usize]
+        &self.lists[args.index()]
     }
 
     /// `ctor` applied to `args`; `Err` with a message if a theory sort or datatype takes another number of
@@ -236,7 +235,7 @@ impl Context {
 
     /// `ctor` applied to `args`, unchecked.
     fn mk_app(&mut self, ctor: SortCtor, args: &[Sort]) -> Sort {
-        let args = SortList(handle(self.lists.insert_full(args.into()).0));
+        let args = SortList::new(self.lists.insert_full(args.into()).0);
         self.mk(SortKind::App { ctor, args })
     }
 
@@ -274,9 +273,9 @@ impl Context {
         kind: SortCtorKind,
     ) -> Result<SortCtor, SortCtor> {
         match self.sort_ctors.entry(name) {
-            Entry::Occupied(entry) => Err(SortCtor(handle(entry.index()))),
+            Entry::Occupied(entry) => Err(SortCtor::new(entry.index())),
             Entry::Vacant(entry) => {
-                let ctor = SortCtor(handle(entry.index()));
+                let ctor = SortCtor::new(entry.index());
                 entry.insert(kind);
                 Ok(ctor)
             }
@@ -285,9 +284,7 @@ impl Context {
 
     /// The sort constructor named `name`, if declared.
     pub fn sort_ctor(&self, name: Symbol) -> Option<SortCtor> {
-        self.sort_ctors
-            .get_index_of(&name)
-            .map(|index| SortCtor(handle(index)))
+        self.sort_ctors.get_index_of(&name).map(SortCtor::new)
     }
 
     /// The name of `ctor`.
@@ -303,7 +300,7 @@ impl Context {
     /// The entry of `ctor` in the table of sort constructors.
     fn sort_ctor_entry(&self, ctor: SortCtor) -> (&Symbol, &SortCtorKind) {
         self.sort_ctors
-            .get_index(ctor.0 as usize)
+            .get_index(ctor.index())
             .expect("a sort constructor of this context")
     }
 

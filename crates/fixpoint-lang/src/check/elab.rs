@@ -14,6 +14,8 @@
 use std::mem;
 use std::ops::Index;
 
+use fixpoint_data_structures::{Idx, IndexVec};
+
 use super::ir::{Binder, ExprId};
 use super::{Context, GlobalKind, Sort, SortKind};
 use crate::syntax::{Error, Expr, NodeId, Result, Span};
@@ -37,7 +39,7 @@ pub(crate) struct Facts {
 
 impl Facts {
     /// Empty tables for the nodes `0..nodes`.
-    pub(crate) fn new(nodes: u32) -> Facts {
+    pub(crate) fn new(nodes: usize) -> Facts {
         Facts {
             sorts: NodeMap::new(nodes),
             vars: NodeMap::new(nodes),
@@ -50,33 +52,33 @@ impl Facts {
 
 /// A table with an entry for some of the nodes of a task, indexed by [`NodeId`].
 #[derive(Debug)]
-pub(crate) struct NodeMap<T>(Vec<Option<T>>);
+pub(crate) struct NodeMap<T>(IndexVec<NodeId, Option<T>>);
 
 impl<T> NodeMap<T> {
     /// A table for the nodes `0..nodes`, with no entry.
-    fn new(nodes: u32) -> NodeMap<T> {
+    fn new(nodes: usize) -> NodeMap<T> {
         NodeMap((0..nodes).map(|_| None).collect())
     }
 
     /// Sets the entry of the node `id` to `value`.
     pub(crate) fn insert(&mut self, id: NodeId, value: T) {
-        self.0[id.0 as usize] = Some(value);
+        self.0[id] = Some(value);
     }
 
     /// The entry of the node `id`, if any.
     pub(crate) fn get(&self, id: NodeId) -> Option<&T> {
-        self.0[id.0 as usize].as_ref()
+        self.0[id].as_ref()
     }
 
     /// The entry of the node `id`, if any, to change.
     fn get_mut(&mut self, id: NodeId) -> Option<&mut T> {
-        self.0[id.0 as usize].as_mut()
+        self.0[id].as_mut()
     }
 }
 
 impl<T> Default for NodeMap<T> {
     fn default() -> Self {
-        NodeMap(Vec::new())
+        NodeMap(IndexVec::new())
     }
 }
 
@@ -117,7 +119,7 @@ impl Context {
     /// resolves and builds it (see the module docs), and returns its root in the arena. The parser numbers the
     /// nodes of `e` up to `e`'s own.
     pub fn elab_expr(&mut self, e: &Expr, expected: Option<Sort>) -> Result<ExprId> {
-        self.facts = Facts::new(e.id.0 + 1);
+        self.facts = Facts::new(e.id.index() + 1);
         let sort = self.check(e)?;
         if let Some(expected) = expected {
             self.unify(sort, expected, e.span)?;

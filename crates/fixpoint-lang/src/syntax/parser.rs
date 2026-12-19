@@ -3,6 +3,8 @@
 use std::cell::Cell;
 use std::fmt;
 
+use fixpoint_data_structures::Idx;
+
 use super::expr::NodeId;
 use super::lexer::{AtomKind, unescape};
 use super::sexp::{SExpr, SExprKind, SExprs};
@@ -14,7 +16,7 @@ use crate::symbol::Symbol;
 pub struct Parser<'a> {
     file: &'a SExprs<'a>,
     /// The number of expressions parsed so far.
-    nodes: Cell<u32>,
+    nodes: Cell<usize>,
 }
 
 /// A name and where it occurs.
@@ -51,11 +53,11 @@ impl<'a> Parser<'a> {
     pub(crate) fn next_node(&self) -> NodeId {
         let id = self.nodes.get();
         self.nodes.set(id + 1);
-        NodeId(id)
+        NodeId::new(id)
     }
 
     /// The number of expressions parsed so far.
-    pub(crate) fn nodes(&self) -> u32 {
+    pub(crate) fn nodes(&self) -> usize {
         self.nodes.get()
     }
 

@@ -17,7 +17,7 @@ pub struct Task {
     /// The items.
     pub items: Vec<Item>,
     /// The number of its expressions, whose [`NodeId`](super::NodeId)s are `0..nodes`.
-    pub nodes: u32,
+    pub nodes: usize,
 }
 
 /// A top-level item.

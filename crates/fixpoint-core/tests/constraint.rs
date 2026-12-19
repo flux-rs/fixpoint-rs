@@ -231,4 +231,6 @@ fn dep() {
     assert_eq!(dep.succs(k1), [k2]);
     assert_eq!(dep.succs(k2), [k2]);
     assert_eq!(dep.succs(k3), []);
+    assert!(dep.flows_into(k0, k2) && dep.flows_into(k2, k2));
+    assert!(!dep.flows_into(k2, k0) && !dep.flows_into(k1, k1));
 }

@@ -1,16 +1,18 @@
-//! Horn constraint solving: the [`ToSmt`] trait, the constraint tree ([`Constraint`]), and the dependencies between
-//! kvars ([`Dep`]).
+//! Horn constraint solving: the [`ToSmt`] trait, the constraint tree ([`Constraint`]), the dependencies between
+//! kvars ([`Dep`]), and their partition into cut and acyclic kvars ([`Partition`]).
 
 use std::fmt::Debug;
 
 mod constraint;
 mod dep;
+mod partition;
 
 pub use constraint::{
     Binder, BinderId, Builder, Constraint, CstrId, Error, GuardId, Head, HeadId, KVarApp, KVarDecl,
     KVarId, NodeKind, Pred, Printer,
 };
 pub use dep::Dep;
+pub use partition::Partition;
 
 /// A client's language: the types of what a [`Constraint`] holds without looking inside. Methods to encode them
 /// into SMT come with the algorithms that need them.

@@ -16,3 +16,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 fixpoint-data-structures.workspace = true
+proptest.workspace = true

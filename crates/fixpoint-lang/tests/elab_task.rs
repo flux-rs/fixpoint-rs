@@ -4,7 +4,7 @@
 
 mod common;
 
-use fixpoint_core::{Constraint, CstrId, Dep, NodeKind, Pred};
+use fixpoint_core::{Constraint, CstrId, Dep, NodeKind, Partition, Pred};
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{Lang, Task};
 use fixpoint_lang::syntax::parse;
@@ -86,7 +86,7 @@ fn corpus() {
 }
 
 /// The dependencies of `c` agree with its heads: a kvar in the hypotheses of a head of `k` flows into `k`, and the
-/// heads and uses of each kvar apply it.
+/// heads and uses of each kvar apply it. Every kvar is cut or acyclic.
 fn check_dep(c: &Constraint<Lang>) {
     let dep = Dep::new(c);
     for k in c.kvars() {
@@ -98,6 +98,8 @@ fn check_dep(c: &Constraint<Lang>) {
             assert!(matches!(c.guard(g), Pred::KVar(app) if app.kvar == k));
         }
     }
+    let p = Partition::new(c, &dep, true);
+    assert_eq!(p.cut().count() + p.acyclic().len(), c.kvars().len());
 }
 
 /// A head of several conjuncts is an `and` of heads with the same tag, and the constraint is the conjunction of the

@@ -95,18 +95,18 @@ impl Dep {
         }
     }
 
-    /// The heads of `k`, in tree order.
+    /// The heads where `k` occurs, in tree order.
     pub fn heads(&self, k: KVarId) -> &[HeadId] {
         &self.heads[k]
     }
 
-    /// The guards that apply `k`, in tree order.
+    /// The guards that mention `k`, in tree order.
     pub fn uses(&self, k: KVarId) -> &[GuardId] {
         &self.uses[k]
     }
 
-    /// The kvars applied in the hypotheses of `h`, each once, in the order of their first application from the root
-    /// down.
+    /// The kvars appearing in the hypotheses of `h`, deduplicated, ordered by their first ocurrence
+    /// on the path from the root down to `h`.
     pub fn hyps(&self, h: HeadId) -> &[KVarId] {
         &self.hyps[h]
     }
@@ -115,9 +115,14 @@ impl Dep {
     pub fn succs(&self, k: KVarId) -> &[KVarId] {
         &self.succs[k]
     }
+
+    /// Whether `from` flows into `to`: whether `from` is applied in the hypotheses of a head of `to`.
+    pub fn flows_into(&self, from: KVarId, to: KVarId) -> bool {
+        self.succs[from].binary_search(&to).is_ok()
+    }
 }
 
-/// The kvars applied by `guards`, with their positions.
+/// The kvars appearing in `guards`, with their positions.
 fn guard_kvars<L: ToSmt>(guards: &[Pred<L>]) -> impl Iterator<Item = (u32, KVarId)> + '_ {
     guards.iter().enumerate().filter_map(|(i, g)| match g {
         Pred::KVar(app) => Some((u32::try_from(i).expect("fewer than 2^32 guards"), app.kvar)),

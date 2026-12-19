@@ -2,11 +2,11 @@
 //! the elaborated expressions and items.
 //!
 //! What elaboration produces is an [`ir::Task`]: an [`ir::Arena`], which has every table that something refers to
-//! by a handle (sorts, sort constructors, globals, kvars, expressions and the nodes of the constraint), and the
-//! items that refer into it (qualifiers, definitions, axioms and the root of the constraint). A [`Context`] builds
-//! it: it owns the arena being built and the maps from names to the handles of the arena, which are dropped once the
-//! task is elaborated. The context dereferences to its arena. Each item is elaborated by an [`ItemCx`] of its own,
-//! which has the state of inference and dereferences to the context.
+//! by a handle (sorts, sort constructors, globals and expressions), the items that refer into it (qualifiers,
+//! definitions and axioms), and the constraint with its kvars, a [`fixpoint_core::Constraint`]. A [`Context`]
+//! builds it: it owns the arena and the constraint being built and the maps from names to their handles, which are
+//! dropped once the task is elaborated. The context dereferences to its arena. Each item is elaborated by an
+//! [`ItemCx`] of its own, which has the state of inference and dereferences to the context.
 //!
 //! Elaborated sorts are separate from the parsed sorts of [`crate::syntax::sort`]: they have no spans and their names
 //! are resolved. A [`Sort`] is a `Copy` handle to a sort hash-consed in an arena, so equal sorts are equal handles.
@@ -43,6 +43,7 @@ use std::collections::hash_map::Entry;
 use std::ops::{Deref, DerefMut, Range};
 
 use ena::unify::InPlaceUnificationTable;
+use fixpoint_core::{Builder, KVarId};
 use fixpoint_data_structures::Idx;
 use rustc_hash::FxHashMap;
 
@@ -63,7 +64,9 @@ pub struct Context {
     /// The globals, by name.
     global_names: FxHashMap<Symbol, GlobalId>,
     /// The kvars, by name.
-    kvar_names: FxHashMap<Symbol, ir::KVarId>,
+    kvar_names: FxHashMap<Symbol, KVarId>,
+    /// The constraint being built, which also declares the kvars.
+    cstr: Builder<ir::Lang>,
 }
 
 /// The state of elaborating one item (a definition, qualifier, axiom or constraint): inference, the scope, and what
@@ -121,6 +124,7 @@ impl Context {
             sort_ctor_names: FxHashMap::default(),
             global_names: FxHashMap::default(),
             kvar_names: FxHashMap::default(),
+            cstr: Builder::new(),
         }
     }
 

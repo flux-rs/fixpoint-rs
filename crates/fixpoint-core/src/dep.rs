@@ -1,0 +1,124 @@
+//! The dependencies between kvars (the paper's `Dep`; LF's `Graph/Deps.hs`).
+//!
+//! The hypotheses of a head are the guards on its path. A kvar `κ` *flows into* a kvar `κ'` if `κ` is applied in a
+//! guard on the path to a head of `κ'`: a solution of `κ` is assumed to find one of `κ'`.
+
+use fixpoint_data_structures::IndexVec;
+
+use crate::{Constraint, GuardId, HeadId, KVarId, NodeKind, Pred, ToSmt};
+
+/// The kvar dependencies of a [`Constraint`]: where each kvar is used, and which kvars flow into which.
+#[derive(Debug)]
+pub struct Dep {
+    /// The heads of each kvar, in tree order.
+    heads: IndexVec<KVarId, Vec<HeadId>>,
+    /// The guards that apply each kvar, in tree order.
+    uses: IndexVec<KVarId, Vec<GuardId>>,
+    /// The kvars applied in the hypotheses of each head, without repetitions, from the root down.
+    hyps: IndexVec<HeadId, Vec<KVarId>>,
+    /// The kvars each kvar flows into, ascending.
+    succs: IndexVec<KVarId, Vec<KVarId>>,
+}
+
+impl Dep {
+    /// The dependencies of `cstr`.
+    pub fn new<L: ToSmt>(cstr: &Constraint<L>) -> Dep {
+        let nkvars = cstr.kvars().len();
+        let mut heads = IndexVec::from_elem_n(Vec::new(), nkvars);
+        let mut uses = IndexVec::from_elem_n(Vec::new(), nkvars);
+        let mut hyps = IndexVec::from_elem_n(Vec::new(), cstr.heads().len());
+
+        // The kvars applied in guards on the path to the current node, each once, and how many guards on the path
+        // apply each.
+        let mut path: Vec<KVarId> = Vec::new();
+        let mut on_path: IndexVec<KVarId, u32> = IndexVec::from_elem_n(0, nkvars);
+        // `(node, true)` enters `node`, `(node, false)` leaves it. Children are entered in order.
+        let mut stack = vec![(cstr.root(), true)];
+        while let Some((node, enter)) = stack.pop() {
+            match cstr.kind(node) {
+                NodeKind::Head(h) if enter => {
+                    if let Pred::KVar(app) = &cstr.head(*h).pred {
+                        heads[app.kvar].push(*h);
+                    }
+                    hyps[*h] = path.clone();
+                }
+                NodeKind::Head(_) => {}
+                NodeKind::And(children) if enter => {
+                    stack.extend(children.iter().rev().map(|&c| (c, true)));
+                }
+                NodeKind::And(_) => {}
+                NodeKind::Forall { guards, body, .. } => {
+                    for (index, k) in guard_kvars(guards) {
+                        if enter {
+                            uses[k].push(GuardId { node, index });
+                            if on_path[k] == 0 {
+                                path.push(k);
+                            }
+                            on_path[k] += 1;
+                        } else {
+                            on_path[k] -= 1;
+                        }
+                    }
+                    if enter {
+                        stack.push((node, false));
+                        stack.push((*body, true));
+                    } else {
+                        // The kvars no longer on the path are those this node added last.
+                        while path.last().is_some_and(|&k| on_path[k] == 0) {
+                            path.pop();
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut succs = IndexVec::from_elem_n(Vec::new(), nkvars);
+        for h in cstr.heads() {
+            if let Pred::KVar(app) = &cstr.head(h).pred {
+                for &k in &hyps[h] {
+                    succs[k].push(app.kvar);
+                }
+            }
+        }
+        for k in succs.indices() {
+            let s: &mut Vec<KVarId> = &mut succs[k];
+            s.sort_unstable();
+            s.dedup();
+        }
+        Dep {
+            heads,
+            uses,
+            hyps,
+            succs,
+        }
+    }
+
+    /// The heads of `k`, in tree order.
+    pub fn heads(&self, k: KVarId) -> &[HeadId] {
+        &self.heads[k]
+    }
+
+    /// The guards that apply `k`, in tree order.
+    pub fn uses(&self, k: KVarId) -> &[GuardId] {
+        &self.uses[k]
+    }
+
+    /// The kvars applied in the hypotheses of `h`, each once, in the order of their first application from the root
+    /// down.
+    pub fn hyps(&self, h: HeadId) -> &[KVarId] {
+        &self.hyps[h]
+    }
+
+    /// The kvars `k` flows into, ascending.
+    pub fn succs(&self, k: KVarId) -> &[KVarId] {
+        &self.succs[k]
+    }
+}
+
+/// The kvars applied by `guards`, with their positions.
+fn guard_kvars<L: ToSmt>(guards: &[Pred<L>]) -> impl Iterator<Item = (u32, KVarId)> + '_ {
+    guards.iter().enumerate().filter_map(|(i, g)| match g {
+        Pred::KVar(app) => Some((u32::try_from(i).expect("fewer than 2^32 guards"), app.kvar)),
+        Pred::Expr(_) => None,
+    })
+}

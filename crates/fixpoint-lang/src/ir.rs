@@ -1,11 +1,11 @@
 //! The elaborated IR of a task: an [`Arena`], with every table that something refers to by a handle, and a
-//! [`Task`], with the items of the task, which refer into its arena.
+//! [`Task`], with the items of the task, which refer into its arena. The constraint and its kvars are a
+//! [`fixpoint_core::Constraint`] over the language [`Lang`], whose expressions are nodes of the arena.
 //!
-//! The arena has the sorts, hash-consed, and the declarations: sort constructors, globals, the constructors of
-//! datatypes and kvars, each indexed by its handle and knowing its own name. It has the expressions, whose names and
-//! sorts are resolved, and the nodes of the constraint. Nothing in the arena refers to the items of the task, and
-//! resolving a name is up to elaboration ([`crate::check::Context`]): the arena only maps handles to what they
-//! stand for.
+//! The arena has the sorts, hash-consed, and the declarations: sort constructors, globals and the constructors of
+//! datatypes, each indexed by its handle and knowing its own name. It has the expressions, whose names and sorts are
+//! resolved. Nothing in the arena refers to the items of the task, and resolving a name is up to elaboration
+//! ([`crate::check::Context`]): the arena only maps handles to what they stand for.
 //!
 //! A node is referred to by an [`ExprId`]. Its sort and span are columns of the arena indexed by the id, and its
 //! operands are a slice of the arena's table of operands. Nodes are pushed after their operands, so ids are in
@@ -35,8 +35,11 @@ mod task;
 
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
 pub use sort::{Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortVar};
-pub use task::{Axiom, Cstr, CstrId, DefineFun, KVar, KVarId, Pred, QualParam, Qualifier, Task};
+pub use task::{Axiom, DefineFun, QualParam, Qualifier, Task};
 
+use std::fmt;
+
+use fixpoint_core::ToSmt;
 use fixpoint_data_structures::{IndexVec, Pool, Slice, newtype_index};
 use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -47,6 +50,41 @@ use crate::syntax::{Quantifier, Span};
 newtype_index! {
     /// An expression of an [`Arena`]. Using an id with an arena other than the one that made it is a bug.
     pub struct ExprId;
+}
+
+/// The built-in language, as [`fixpoint_core`] sees it: constraints over the expressions of an [`Arena`]. The
+/// variables of a constraint are named only as hints: in expressions, they are de Bruijn indices like any binder.
+#[derive(Debug)]
+pub struct Lang;
+
+impl ToSmt for Lang {
+    type Var = Symbol;
+    type KVar = Symbol;
+    type Sort = Sort;
+    type Expr = ExprId;
+    type Tag = Option<Box<str>>;
+}
+
+/// Prints the expressions and sorts of constraints over the arena.
+impl fixpoint_core::Printer<Lang> for Arena {
+    fn var(&self, v: &Symbol, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{v}")
+    }
+    fn kvar(&self, k: &Symbol, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{k}")
+    }
+    fn sort(&self, s: &Sort, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.display_sort(*s))
+    }
+    fn expr(&self, e: &ExprId, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.display(*e))
+    }
+    fn tag(&self, t: &Option<Box<str>>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match t {
+            Some(t) => write!(f, "{t:?}"),
+            None => f.write_str("_"),
+        }
+    }
 }
 
 /// A variable bound by a quantifier, `let`, `lam` or declaration.
@@ -160,8 +198,7 @@ struct Node {
     operands: Slice<ExprId>,
 }
 
-/// The tables of a task that are referred to by handles: sorts, declarations, expressions and the nodes of the
-/// constraint. See the module docs.
+/// The tables of a task that are referred to by handles: sorts, declarations and expressions. See the module docs.
 #[derive(Debug)]
 pub struct Arena {
     /// The sorts: [`Sort`] `n` is the `n`th.
@@ -174,8 +211,6 @@ pub struct Arena {
     globals: IndexVec<GlobalId, Global>,
     /// The constructors of the datatypes defined so far.
     datatypes: FxHashMap<SortCtor, Vec<DataCtor>>,
-    /// The kvars, in the order of their declarations.
-    kvars: IndexVec<KVarId, KVar>,
     /// The nodes: [`ExprId`] `n` is the `n`th.
     nodes: IndexVec<ExprId, Node>,
     /// The sorts of the nodes.
@@ -188,8 +223,6 @@ pub struct Arena {
     binders: Pool<Binder>,
     /// The sorts of instances of globals.
     inst_sorts: Pool<Sort>,
-    /// The nodes of the constraint.
-    cstrs: IndexVec<CstrId, Cstr>,
 }
 
 impl Default for Arena {
@@ -207,14 +240,12 @@ impl Arena {
             sort_ctors: IndexVec::new(),
             globals: IndexVec::new(),
             datatypes: FxHashMap::default(),
-            kvars: IndexVec::new(),
             nodes: IndexVec::new(),
             node_sorts: IndexVec::new(),
             spans: IndexVec::new(),
             operands: Pool::new(),
             binders: Pool::new(),
             inst_sorts: Pool::new(),
-            cstrs: IndexVec::new(),
         };
         for (sort, kind) in [
             (Sort::INT, SortKind::Int),

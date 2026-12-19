@@ -11,3 +11,8 @@ workspace = true
 
 [dependencies]
 fixpoint-smt.workspace = true
+fixpoint-data-structures.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+fixpoint-data-structures.workspace = true

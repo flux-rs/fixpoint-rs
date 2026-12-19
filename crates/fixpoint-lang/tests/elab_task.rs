@@ -4,8 +4,9 @@
 
 mod common;
 
+use fixpoint_core::{Constraint, CstrId, Dep, NodeKind, Pred};
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{Cstr, CstrId, Pred, Task};
+use fixpoint_lang::ir::{Lang, Task};
 use fixpoint_lang::syntax::parse;
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
@@ -21,16 +22,17 @@ fn elaborate(src: &str) -> Result<Task, String> {
 fn preds(src: &str) -> Vec<String> {
     let task = elaborate(src).unwrap_or_else(|err| panic!("{src}: {err}"));
     let mut out = Vec::new();
-    push_preds(&task, task.constraint, &mut out);
+    push_preds(&task, task.constraint.root(), &mut out);
     out
 }
 
-/// Pushes the predicates of the constraint `id` to `out`, printed in the order of the file.
-fn push_preds(task: &Task, id: CstrId, out: &mut Vec<String>) {
-    match task.arena.cstr(id) {
-        Cstr::Head { preds, .. } => out.extend(preds.iter().map(|p| pred(task, p))),
-        Cstr::And(cs) => cs.iter().for_each(|&c| push_preds(task, c, out)),
-        Cstr::Forall { guards, body, .. } => {
+/// Pushes the predicates of the constraint `node` to `out`, printed in the order of the file.
+fn push_preds(task: &Task, node: CstrId, out: &mut Vec<String>) {
+    let c = &task.constraint;
+    match c.kind(node) {
+        NodeKind::Head(h) => out.push(pred(task, &c.head(*h).pred)),
+        NodeKind::And(cs) => cs.iter().for_each(|&n| push_preds(task, n, out)),
+        NodeKind::Forall { guards, body, .. } => {
             out.extend(guards.iter().map(|p| pred(task, p)));
             push_preds(task, *body, out);
         }
@@ -38,13 +40,17 @@ fn push_preds(task: &Task, id: CstrId, out: &mut Vec<String>) {
 }
 
 /// The predicate `p`, printed.
-fn pred(task: &Task, p: &Pred) -> String {
+fn pred(task: &Task, p: &Pred<Lang>) -> String {
     let arena = &task.arena;
     match p {
         Pred::Expr(e) => arena.display(*e).to_string(),
-        Pred::KVar { kvar, args } => {
-            let args = args.iter().map(|&arg| format!(" {}", arena.display(arg)));
-            format!("(${}{})", arena.kvar(*kvar).name, args.collect::<String>())
+        Pred::KVar(app) => {
+            let args = app
+                .args
+                .iter()
+                .map(|&arg| format!(" {}", arena.display(arg)));
+            let name = task.constraint.kvar(app.kvar).name;
+            format!("(${name}{})", args.collect::<String>())
         }
     }
 }
@@ -65,6 +71,9 @@ fn corpus() {
         let name = path.strip_prefix(&dir).unwrap().with_extension("");
         let name = name.to_str().unwrap();
         let result = elaborate(&src);
+        if let Ok(task) = &result {
+            check_dep(&task.constraint);
+        }
         let rejected = src.starts_with(";@ error");
         if name.starts_with("pending/") {
             let msg = format!("{name} has its outcome now: move it out of `pending`");
@@ -73,6 +82,40 @@ fn corpus() {
             assert_eq!(result.is_err(), rejected, "{name}: {:?}", result.err());
         }
     }
+}
+
+/// The dependencies of `c` agree with its heads: a kvar in the hypotheses of a head of `k` flows into `k`, and the
+/// heads and uses of each kvar apply it.
+fn check_dep(c: &Constraint<Lang>) {
+    let dep = Dep::new(c);
+    for k in c.kvars() {
+        for &h in dep.heads(k) {
+            assert!(matches!(&c.head(h).pred, Pred::KVar(app) if app.kvar == k));
+            assert!(dep.hyps(h).iter().all(|&j| dep.succs(j).contains(&k)));
+        }
+        for &g in dep.uses(k) {
+            assert!(matches!(c.guard(g), Pred::KVar(app) if app.kvar == k));
+        }
+    }
+}
+
+/// A head of several conjuncts is an `and` of heads with the same tag, and the constraint is the conjunction of the
+/// constraint items.
+#[test]
+fn constraint_tree() {
+    let src = "(var $k (Int))
+               (constraint (forall ((x Int) ($k x)) (tag (and ((> x 0)) ($k x)) \"t\")))
+               (constraint ($k 1))";
+    let task = elaborate(src).unwrap();
+    let c = &task.constraint;
+    let printed = c.display(c.root(), &task.arena).to_string();
+    // Bound variables are printed as de Bruijn indices.
+    let expected = "(and (forall ((x Int) ($k ^0)) (and (tag (> ^0 0) \"t\") (tag ($k ^0) \"t\"))) (tag ($k 1) _))";
+    assert_eq!(printed, expected);
+    let dep = Dep::new(c);
+    let k = c.kvars().next().unwrap();
+    assert_eq!(dep.heads(k).len(), 2);
+    assert_eq!(dep.succs(k), [k]);
 }
 
 /// The `error` files of the regression suite give their error at its position.
@@ -235,7 +278,8 @@ fn defined_twice() {
 #[test]
 fn no_constraint() {
     let task = elaborate("(var $k (Int))").unwrap();
-    assert!(matches!(task.arena.cstr(task.constraint), Cstr::And(cs) if cs.is_empty()));
+    let c = &task.constraint;
+    assert!(matches!(c.kind(c.root()), NodeKind::And(cs) if cs.is_empty()));
 }
 
 /// Regular datatypes: within a group of mutually recursive datatypes, they are applied to their parameters only, in
@@ -321,10 +365,9 @@ fn distinct_binders() {
 fn cuts() {
     let task = elaborate("(cut $k)\n(var $k (Int))\n(var $j (Int))").unwrap();
     let cut = |name: &str| {
-        let arena = &task.arena;
-        arena
-            .kvars()
-            .any(|k| arena.kvar(k).name.as_str() == name && arena.kvar(k).cut)
+        let c = &task.constraint;
+        c.kvars()
+            .any(|k| c.kvar(k).name.as_str() == name && c.kvar(k).cut)
     };
     assert!(cut("k") && !cut("j"));
     assert_eq!(error("(cut $k)"), "1:6: unbound kvar `$k`");

@@ -3,7 +3,9 @@
 //! checked, so the binders of constraints scope down the tree like those of expressions.
 
 use super::{Context, ItemCx};
-use crate::ir::{Binder, Cstr, CstrId, KVarId, Pred, Sort};
+use fixpoint_core::{Binder, CstrId, KVarId, Pred};
+
+use crate::ir::{Lang, Sort};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Constraint, ConstraintKind, Error, Ident, KVarApp, Result};
 
@@ -34,17 +36,26 @@ impl ItemCx<'_> {
         }
     }
 
-    /// The build step for the constraint `c`, checked and resolved.
+    /// The build step for the constraint `c`, checked and resolved. A head of several conjuncts becomes an `and`
+    /// of heads, one per conjunct, with the same tag.
     fn build_constraint(&mut self, c: &Constraint) -> Result<CstrId> {
-        let cstr = match &c.kind {
+        let err = |e: fixpoint_core::Error| Error::new(c.span, e.to_string());
+        match &c.kind {
             ConstraintKind::Head { preds, tag } => {
                 let preds = self.build_preds(preds)?;
-                let tag = tag.clone();
-                Cstr::Head { preds, tag }
+                let mut heads = Vec::with_capacity(preds.len());
+                for p in preds {
+                    heads.push(self.cstr.head(p, tag.clone()).map_err(err)?);
+                }
+                match heads[..] {
+                    [head] => Ok(head),
+                    _ => self.cstr.and(heads).map_err(err),
+                }
             }
             ConstraintKind::And(cs) => {
                 let cs = cs.iter().map(|c| self.build_constraint(c));
-                Cstr::And(cs.collect::<Result<_>>()?)
+                let cs = cs.collect::<Result<_>>()?;
+                self.cstr.and(cs).map_err(err)
             }
             ConstraintKind::Forall {
                 binder,
@@ -52,18 +63,15 @@ impl ItemCx<'_> {
                 body,
             } => {
                 let sort = self.lower_item_sort(&binder.sort)?;
-                let name = binder.name.name;
-                let binder = Binder { name, sort };
+                let binder = Binder {
+                    var: binder.name.name,
+                    sort,
+                };
                 let guards = self.build_preds(guards)?;
                 let body = self.build_constraint(body)?;
-                Cstr::Forall {
-                    binder,
-                    guards,
-                    body,
-                }
+                self.cstr.forall(binder, guards, body).map_err(err)
             }
-        };
-        Ok(self.push_cstr(cstr))
+        }
     }
 
     /// The check step for predicates: expressions are Booleans.
@@ -75,7 +83,7 @@ impl ItemCx<'_> {
     }
 
     /// The build step for predicates.
-    fn build_preds(&mut self, preds: &[syntax::Pred]) -> Result<Vec<Pred>> {
+    fn build_preds(&mut self, preds: &[syntax::Pred]) -> Result<Vec<Pred<Lang>>> {
         let preds = preds.iter().map(|p| match p {
             syntax::Pred::Expr(e) => Ok(Pred::Expr(self.build(e))),
             syntax::Pred::KVar(app) => self.build_kvar_app(app),
@@ -86,7 +94,7 @@ impl ItemCx<'_> {
     /// The check step for a kvar application, whose arguments are at the sorts of the kvar's declaration.
     fn check_kvar_app(&mut self, app: &KVarApp) -> Result<()> {
         let kvar = self.resolve_kvar(app.kvar)?;
-        let sorts = self.kvar(kvar).sorts.clone();
+        let sorts = self.cstr.kvar(kvar).sorts.clone();
         if sorts.len() != app.args.len() {
             let found = app.args.len();
             let msg = format!(
@@ -101,10 +109,10 @@ impl ItemCx<'_> {
     }
 
     /// The build step for a kvar application.
-    fn build_kvar_app(&mut self, app: &KVarApp) -> Result<Pred> {
+    fn build_kvar_app(&mut self, app: &KVarApp) -> Result<Pred<Lang>> {
         let kvar = self.resolve_kvar(app.kvar)?;
         let args = app.args.iter().map(|e| self.build(e)).collect();
-        Ok(Pred::KVar { kvar, args })
+        Ok(Pred::KVar(fixpoint_core::KVarApp { kvar, args }))
     }
 }
 

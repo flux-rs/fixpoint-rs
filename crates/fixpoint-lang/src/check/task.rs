@@ -11,12 +11,13 @@
 
 use std::collections::hash_map::Entry;
 
+use fixpoint_core::KVarDecl;
 use indexmap::IndexMap;
 
 use super::{Context, ItemCx, sanitize};
 use crate::ir::{
-    self, Axiom, Cstr, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, KVar, QualParam,
-    Qualifier, Scheme, Sort, SortCtorKind,
+    self, Axiom, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, QualParam, Qualifier,
+    Scheme, Sort, SortCtorKind,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, SortKind, Span, Task};
@@ -56,7 +57,14 @@ impl Context {
                 roots.push(cx.elab_constraint(c)?);
             }
         }
-        let constraint = self.push_cstr(Cstr::And(roots));
+        let root = self
+            .cstr
+            .and(roots)
+            .expect("the roots are nodes of the builder");
+        let constraint = self
+            .cstr
+            .finish(root)
+            .expect("each constraint item is a tree");
         Ok(ir::Task {
             arena: self.arena,
             qualifiers,
@@ -156,20 +164,20 @@ impl Context {
             let msg = format!("the kvar `${}` is declared twice", k.name);
             return Err(Error::new(k.name.span, msg));
         };
-        let kvar = KVar {
+        let kvar = KVarDecl {
             name,
             sorts,
             self_args: k.self_args,
             cut: false,
         };
-        entry.insert(self.arena.push_kvar(kvar));
+        entry.insert(self.cstr.declare_kvar(kvar));
         Ok(())
     }
 
     /// Marks the kvar `k` as cut.
     fn cut(&mut self, k: Ident) -> Result<()> {
         let kvar = self.resolve_kvar(k)?;
-        self.kvar_mut(kvar).cut = true;
+        self.cstr.set_cut(kvar);
         Ok(())
     }
 }

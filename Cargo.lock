@@ -234,7 +234,9 @@ dependencies = [
 name = "fixpoint-core"
 version = "0.1.0"
 dependencies = [
+ "fixpoint-data-structures",
  "fixpoint-smt",
+ "thiserror",
 ]
 
 [[package]]

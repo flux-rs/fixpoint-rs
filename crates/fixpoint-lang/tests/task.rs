@@ -124,13 +124,14 @@ fn constraints() {
             "(tag (and ($k x) (p)) \"a\\\"b\")",
         ),
         (
-            "(forall ((x Int) (and ($k x) ((> x 0)))) (forall ((y Int) (true)) ((= x y))))",
-            "(forall ((x Int) (and ($k x) ((> x 0)))) (forall ((y Int) (true)) ((= x y))))",
+            "(forall ((x Int)) (=> (and ($k x) ((> x 0))) (forall ((y Int)) ((= x y)))))",
+            "(forall ((x Int)) (=> (and ($k x) ((> x 0))) (forall ((y Int)) ((= x y)))))",
         ),
         (
-            "(forall ((x Int) (and)) (and))",
-            "(forall ((x Int) (and)) (and))",
+            "(=> (and ($k x) (and (p))) (and))",
+            "(=> (and ($k x) (p)) (and))",
         ),
+        ("(=> (and) (and))", "(=> (and) (and))"),
     ];
     for (src, printed) in cases {
         let c = parse_constraint(src).unwrap_or_else(|e| panic!("{src}: {e}"));
@@ -140,19 +141,17 @@ fn constraints() {
 
 #[test]
 fn spans() {
-    let src = "(constraint\n  (forall ((x Int) ($k x))\n    (tag ((> x 0)) \"t\")))";
+    let src = "(constraint\n  (forall ((x Int)) (=> ($k x)\n    (tag ((> x 0)) \"t\"))))";
     let task = parse_task(src).unwrap();
     let text = |span: Span| &src[span.lo as usize..span.hi as usize];
     let ItemKind::Constraint(c) = &task.items[0].kind else {
         panic!()
     };
     assert_eq!(text(task.items[0].span), src);
-    let fixpoint_lang::syntax::ConstraintKind::Forall {
-        binder,
-        guards,
-        body,
-    } = &c.kind
-    else {
+    let fixpoint_lang::syntax::ConstraintKind::Forall { binder, body } = &c.kind else {
+        panic!()
+    };
+    let fixpoint_lang::syntax::ConstraintKind::Implies { guards, body } = &body.kind else {
         panic!()
     };
     assert_eq!(text(c.span), &src[14..src.len() - 1]);
@@ -292,16 +291,17 @@ fn errors() {
             "1:22: expected a constraint, found `y`",
         ),
         (
-            "(constraint (forall ((x Int)) (x)))",
-            "1:21: expected a binder `((x sort) p)`, found a list",
+            "(constraint (forall ((x Int) (y)) (x)))",
+            "1:21: expected a binder `((x sort))`, found a list",
         ),
         (
-            "(constraint (forall ((x Int) (y)) (x) (y)))",
-            "1:13: expected `(forall ((x sort) p) c)`",
+            "(constraint (forall ((x Int)) (x) (y)))",
+            "1:13: expected `(forall ((x sort)) c)`",
         ),
+        ("(constraint (=> (p)))", "1:13: expected `(=> p c)`"),
         (
-            "(constraint (forall ((x Int) (and (p) q)) (x)))",
-            "1:39: expected a predicate `(e)`, `($k e..)` or `(and p..)`, found `q`",
+            "(constraint (=> (and (p) q) (x)))",
+            "1:26: expected a predicate `(e)`, `($k e..)` or `(and p..)`, found `q`",
         ),
         ("(constraint (tag (p)))", "1:13: expected `(tag p \"tag\")`"),
         (
@@ -317,8 +317,8 @@ fn errors() {
             "1:17: expected an expression, found `$j`",
         ),
         (
-            "(constraint\n  (and (x)\n    (forall ((y Int) (true)) ((+ y)))))",
-            "3:31: expected `(+ e e)`",
+            "(constraint\n  (and (x)\n    (forall ((y Int)) ((+ y)))))",
+            "3:24: expected `(+ e e)`",
         ),
     ];
     for (src, expected) in cases {

@@ -35,13 +35,18 @@ pub enum ConstraintKind {
     },
     /// `(and c..)`
     And(Vec<Constraint>),
-    /// `(forall ((x sort) p) c)`: `body` holds for every `x` that satisfies the conjunction of `guards`.
+    /// `(forall ((x sort)) c)`: `body` holds for every `x`.
     Forall {
         /// The variable.
         binder: Binder,
+        /// The constraint under the binder.
+        body: Box<Constraint>,
+    },
+    /// `(=> p c)`: `body` holds if the conjunction of `guards` does.
+    Implies {
         /// The conjuncts of `p`.
         guards: Vec<Pred>,
-        /// The constraint under the binder.
+        /// The constraint under the hypothesis.
         body: Box<Constraint>,
     },
 }
@@ -84,8 +89,10 @@ impl<'a> Parser<'a> {
                 });
             }
             (Some(sym::forall), [bind, body]) => return self.forall(e.span, bind, body),
+            (Some(sym::imp), [p, body]) => return self.implies(e.span, p, body),
             (Some(sym::tag), [p, tag]) => return self.head(e.span, p, Some(tag)),
-            (Some(sym::forall), _) => "(forall ((x sort) p) c)",
+            (Some(sym::forall), _) => "(forall ((x sort)) c)",
+            (Some(sym::imp), _) => "(=> p c)",
             (Some(sym::tag), _) => "(tag p \"tag\")",
             _ => return self.head(e.span, e, None),
         };
@@ -103,17 +110,20 @@ impl<'a> Parser<'a> {
 
     /// `(forall bind body)`, at `span`.
     fn forall(&self, span: Span, bind: &'a SExpr, body: &'a SExpr) -> Result<Constraint> {
-        let Some([binder, guards]) = self.list(bind) else {
-            return Err(self.expected("a binder `((x sort) p)`", bind));
+        let Some([binder]) = self.list(bind) else {
+            return Err(self.expected("a binder `((x sort))`", bind));
         };
         let binder = self.binder(binder)?;
-        let guards = self.preds(guards)?;
         let body = Box::new(self.constraint(body)?);
-        let kind = ConstraintKind::Forall {
-            binder,
-            guards,
-            body,
-        };
+        let kind = ConstraintKind::Forall { binder, body };
+        Ok(Constraint { kind, span })
+    }
+
+    /// `(=> p body)`, at `span`.
+    fn implies(&self, span: Span, p: &'a SExpr, body: &'a SExpr) -> Result<Constraint> {
+        let guards = self.preds(p)?;
+        let body = Box::new(self.constraint(body)?);
+        let kind = ConstraintKind::Implies { guards, body };
         Ok(Constraint { kind, span })
     }
 
@@ -158,11 +168,8 @@ impl fmt::Display for Constraint {
                 cs.iter().try_for_each(|c| write!(f, " {c}"))?;
                 f.write_str(")")
             }
-            ConstraintKind::Forall {
-                binder,
-                guards,
-                body,
-            } => write!(f, "(forall ({binder} {}) {body})", Preds(guards)),
+            ConstraintKind::Forall { binder, body } => write!(f, "(forall ({binder}) {body})"),
+            ConstraintKind::Implies { guards, body } => write!(f, "(=> {} {body})", Preds(guards)),
         }
     }
 }

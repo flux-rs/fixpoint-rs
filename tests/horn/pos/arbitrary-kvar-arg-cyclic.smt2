@@ -24,21 +24,21 @@
 (var $k2 (int int int)) ;; orig: $k0
 
 (constraint
- (forall ((reftgen$p$0 (Adt0)) (true))
+ (forall ((reftgen$p$0 (Adt0)))
   (and
    (and
     ($k0 0 (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0))
     ($k1 (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0))
     ($k2 (fld0$1 reftgen$p$0) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0)))
-   (forall ((a0 int) (true))
-    (forall ((a1 (Adt0)) (true))
-     (forall ((_$ int) (and ($k0 a0 (fld0$0 a1) (fld0$1 a1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0)) ($k1 (fld0$0 a1) (fld0$1 a1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0)) ($k2 (fld0$1 a1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0))))
+   (forall ((a0 int))
+    (forall ((a1 (Adt0)))
+     (forall ((_$ int)) (=> (and ($k0 a0 (fld0$0 a1) (fld0$1 a1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0)) ($k1 (fld0$0 a1) (fld0$1 a1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0)) ($k2 (fld0$1 a1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0)))
       (and
-       (forall ((_$ int) ((not (< a0 10))))
-        (tag ((= (fld0$0 a1) (fld0$0 reftgen$p$0))) "0"))
-       (forall ((_$ int) ((< a0 10)))
+       (forall ((_$ int)) (=> ((not (< a0 10)))
+        (tag ((= (fld0$0 a1) (fld0$0 reftgen$p$0))) "0")))
+       (forall ((_$ int)) (=> ((< a0 10))
         (and
          ($k0 (+ a0 1) (fld0$0 a1) (+ (fld0$1 a1) 1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0))
          ($k1 (fld0$0 a1) (+ (fld0$1 a1) 1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0))
-         ($k2 (+ (fld0$1 a1) 1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0)))))))))))
+         ($k2 (+ (fld0$1 a1) 1) (fld0$0 reftgen$p$0) (fld0$1 reftgen$p$0)))))))))))))
 

@@ -9,7 +9,7 @@
 
 (constraint
   (and
-    (forall ((x Int) ((> x 0)))
-      (forall ((y Int) ((> y x)))
-        (forall ((v Int) ((= v (f_add x y))))
-          ((> v 0)))))))
+    (forall ((x Int)) (=> ((> x 0))
+      (forall ((y Int)) (=> ((> y x))
+        (forall ((v Int)) (=> ((= v (f_add x y)))
+          ((> v 0))))))))))

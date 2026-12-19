@@ -59,7 +59,7 @@ crates/
 ## 1.3 Constraint tree
 
 ```
-c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. guards → c        guard ::= p | κ(e..)
+c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. c | guards → c        guard ::= p | κ(e..)
 ```
 
 - `Constraint<E: Embedding>` owns flat vectors indexed by `NodeId`, `BinderId`, `KVarId`, `HeadId`. Nodes store their
@@ -197,9 +197,9 @@ The difference is observable. This is *safe* in LF and must be *unsafe* with `Ex
 
 ```
 (var $k (Int))
-(constraint (forall ((x Int) ((>= x 0))) (and
-  (forall ((v Int) ((= v x))) ($k v))
-  (forall ((y Int) ($k y)) ((= y x))))))
+(constraint (forall ((x Int)) (=> ((>= x 0)) (and
+  (forall ((v Int)) (=> ((= v x)) ($k v)))
+  (forall ((y Int)) (=> ($k y) ((= y x))))))))
 ```
 
 **Effect on the regression suite.** I rewrote every test so that no two heads share binders (which removes padding) and
@@ -238,7 +238,7 @@ binders, and the assertion `g ⇒ (cube_1 ∨ .. ∨ cube_m)`. Inside a cube, a 
   ```
   (var $k (Int))
   (constraint (and ($k 1) ($k 2)
-    (forall ((x Int) ($k x)) (forall ((y Int) ($k y)) ((= x y))))))
+    (forall ((x Int)) (=> ($k x) (forall ((y Int)) (=> ($k y) ((= x y))))))))
   ```
 
 - With `Padding::Scope`, an instance also captures constants for the shared binders, and may be shared only by uses

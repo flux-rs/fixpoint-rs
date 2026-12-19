@@ -16,7 +16,7 @@
 (constraint
   (and
     ($k 0)
-    (forall ((x int) ($k x))
+    (forall ((x int)) (=> ($k x)
       (and
         ($k (+ x 1))
-        ((> x 0))))))
+        ((> x 0)))))))

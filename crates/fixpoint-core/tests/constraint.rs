@@ -61,45 +61,57 @@ fn app(kvar: KVarId, args: &[&'static str]) -> Pred<S> {
     })
 }
 
-fn forall(b: &mut Builder<S>, var: &'static str, guards: Vec<Pred<S>>, body: CstrId) -> CstrId {
-    b.forall(Binder { var, sort: "Int" }, guards, body).unwrap()
+fn forall(b: &mut Builder<S>, var: &'static str, body: CstrId) -> CstrId {
+    b.forall(Binder { var, sort: "Int" }, body).unwrap()
+}
+
+fn implies(b: &mut Builder<S>, guards: Vec<Pred<S>>, body: CstrId) -> CstrId {
+    b.implies(guards, body).unwrap()
 }
 
 fn show(c: &Constraint<S>) -> String {
     c.display(c.root(), &Plain).to_string()
 }
 
-/// `(forall ((x Int) ($k x)) (and (tag (> x 0) a) (forall ((y Int) (= y x)) (tag ($k y) b))))`, with its nodes.
-fn example() -> (Constraint<S>, [CstrId; 5], KVarId) {
+/// `(forall ((x Int)) (=> ($k x) (and (tag (> x 0) a) (forall ((y Int)) (=> (= y x) (tag ($k y) b))))))`, with its
+/// nodes.
+fn example() -> (Constraint<S>, [CstrId; 7], KVarId) {
     let mut b = Builder::<S>::new();
     let k = kvar(&mut b, "k", 1);
     let ha = b.head(Pred::Expr("(> x 0)"), "a").unwrap();
     let hb = b.head(app(k, &["y"]), "b").unwrap();
-    let fy = forall(&mut b, "y", vec![Pred::Expr("(= y x)")], hb);
+    let iy = implies(&mut b, vec![Pred::Expr("(= y x)")], hb);
+    let fy = forall(&mut b, "y", iy);
     let and = b.and(vec![ha, fy]).unwrap();
-    let fx = forall(&mut b, "x", vec![app(k, &["x"])], and);
-    (b.finish(fx).unwrap(), [fx, and, ha, fy, hb], k)
+    let ix = implies(&mut b, vec![app(k, &["x"])], and);
+    let fx = forall(&mut b, "x", ix);
+    (b.finish(fx).unwrap(), [fx, ix, and, ha, fy, iy, hb], k)
 }
 
 #[test]
 fn print() {
     let (c, ..) = example();
-    let expected =
-        "(forall ((x Int) ($k x)) (and (tag (> x 0) a) (forall ((y Int) (= y x)) (tag ($k y) b))))";
+    let expected = concat!(
+        "(forall ((x Int)) (=> ($k x) (and (tag (> x 0) a) ",
+        "(forall ((y Int)) (=> (= y x) (tag ($k y) b))))))",
+    );
     assert_eq!(show(&c), expected);
 }
 
 #[test]
 fn tree() {
-    let (c, [fx, and, ha, fy, hb], _) = example();
+    let (c, nodes @ [fx, ix, and, _, fy, iy, hb], _) = example();
     assert_eq!(c.root(), fx);
     assert_eq!(c.parent(fx), None);
-    assert_eq!(c.parent(hb), Some(fy));
+    assert_eq!(c.parent(hb), Some(iy));
     assert_eq!(c.parent(fy), Some(and));
-    assert_eq!([fx, and, ha, fy, hb].map(|n| c.depth(n)), [0, 1, 2, 2, 3]);
-    assert_eq!(c.ancestors(hb).collect::<Vec<_>>(), [hb, fy, and, fx]);
-    for a in [fx, and, ha, fy, hb] {
-        for d in [fx, and, ha, fy, hb] {
+    assert_eq!(nodes.map(|n| c.depth(n)), [0, 1, 2, 3, 3, 4, 5]);
+    assert_eq!(
+        c.ancestors(hb).collect::<Vec<_>>(),
+        [hb, iy, fy, and, ix, fx]
+    );
+    for a in nodes {
+        for d in nodes {
             let walk = c.ancestors(d).any(|n| n == a);
             assert_eq!(c.is_ancestor(a, d), walk, "{a:?} above {d:?}");
         }
@@ -137,14 +149,7 @@ fn errors() {
             found: 1
         }
     );
-    let found = b.forall(
-        Binder {
-            var: "x",
-            sort: "Int",
-        },
-        vec![app(k, &[])],
-        CstrId::new(0),
-    );
+    let found = b.implies(vec![app(k, &[])], CstrId::new(0));
     assert!(matches!(found, Err(Error::KVarArity { .. })));
 
     let mut other = Builder::<S>::new();
@@ -184,21 +189,24 @@ fn errors() {
 fn dep() {
     // k0 flows into k1 and k2; k1 into k2; k2 into itself. k3 is never applied.
     //
-    //   (forall ((x Int) ($k0 x))
+    //   (forall ((x Int)) (=> ($k0 x)
     //     (and (tag ($k1 x) h0)
-    //          (forall ((y Int) ($k1 y) ($k0 y)) (tag ($k2 y) h1))
-    //          (forall ((z Int) ($k2 z)) (and (tag ($k2 z) h2) (tag (> z 0) h3)))))
+    //          (forall ((y Int)) (=> (and ($k1 y) ($k0 y)) (tag ($k2 y) h1)))
+    //          (forall ((z Int)) (=> ($k2 z) (and (tag ($k2 z) h2) (tag (> z 0) h3)))))))
     let mut b = Builder::<S>::new();
     let [k0, k1, k2, k3] = ["k0", "k1", "k2", "k3"].map(|n| kvar(&mut b, n, 1));
     let h0 = b.head(app(k1, &["x"]), "h0").unwrap();
     let h1 = b.head(app(k2, &["y"]), "h1").unwrap();
-    let fy = forall(&mut b, "y", vec![app(k1, &["y"]), app(k0, &["y"])], h1);
+    let iy = implies(&mut b, vec![app(k1, &["y"]), app(k0, &["y"])], h1);
+    let fy = forall(&mut b, "y", iy);
     let h2 = b.head(app(k2, &["z"]), "h2").unwrap();
     let h3 = b.head(Pred::Expr("(> z 0)"), "h3").unwrap();
     let a = b.and(vec![h2, h3]).unwrap();
-    let fz = forall(&mut b, "z", vec![app(k2, &["z"])], a);
+    let iz = implies(&mut b, vec![app(k2, &["z"])], a);
+    let fz = forall(&mut b, "z", iz);
     let and = b.and(vec![h0, fy, fz]).unwrap();
-    let fx = forall(&mut b, "x", vec![app(k0, &["x"])], and);
+    let ix = implies(&mut b, vec![app(k0, &["x"])], and);
+    let fx = forall(&mut b, "x", ix);
     let c = b.finish(fx).unwrap();
     let dep = Dep::new(&c);
 
@@ -209,11 +217,11 @@ fn dep() {
     assert_eq!(
         dep.uses(k0),
         [
-            GuardId { node: fx, index: 0 },
-            GuardId { node: fy, index: 1 }
+            GuardId { node: ix, index: 0 },
+            GuardId { node: iy, index: 1 }
         ]
     );
-    assert_eq!(dep.uses(k1), [GuardId { node: fy, index: 0 }]);
+    assert_eq!(dep.uses(k1), [GuardId { node: iy, index: 0 }]);
     assert_eq!(dep.uses(k3), []);
     assert_eq!(dep.hyps(h0), [k0]);
     assert_eq!(dep.hyps(h1), [k0, k1]);

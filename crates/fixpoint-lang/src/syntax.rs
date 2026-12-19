@@ -92,7 +92,8 @@
 //!              | expr
 //!
 //! constraint ::= '(' 'and' constraint* ')'
-//!              | '(' 'forall' '(' binder pred ')' constraint ')'
+//!              | '(' 'forall' '(' binder ')' constraint ')'
+//!              | '(' '=>' pred constraint ')'                     a constraint under a hypothesis
 //!              | '(' 'tag' pred string ')'                        a head with a tag
 //!              | pred                                             a head
 //! pred       ::= '(' expr ')'

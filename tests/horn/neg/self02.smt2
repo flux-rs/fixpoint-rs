@@ -9,10 +9,10 @@
 
 (constraint
   (and
-    (forall ((x Int) ((= x 1)))
-      ($k x))
-    (forall ((x Int) ($k x))
+    (forall ((x Int)) (=> ((= x 1))
+      ($k x)))
+    (forall ((x Int)) (=> ($k x)
       (and
-        (forall ((y Int) ((= y (+ x 1))))
-          ($k y))
-        ((> x 0))))))
+        (forall ((y Int)) (=> ((= y (+ x 1)))
+          ($k y)))
+        ((> x 0)))))))

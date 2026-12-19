@@ -1,14 +1,14 @@
 //! The constraint tree (PLAN 1.3):
 //!
 //! ```text
-//! c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. guards → c        guard ::= p | κ(e..)
+//! c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. c | guards → c        guard ::= p | κ(e..)
 //! ```
 //!
 //! A [`Constraint`] is built bottom-up with a [`Builder`], and is immutable once [finished](Builder::finish). Its
 //! nodes, binders, kvars and heads are tables indexed by [`CstrId`], [`BinderId`], [`KVarId`] and [`HeadId`]. Each
 //! node knows its parent, its depth and its pre- and post-order numbers, so ancestor tests take constant time and
-//! walking a path allocates nothing. A head's environment is its path to the root: the binders and guards of the
-//! `forall`s above it.
+//! walking a path allocates nothing. A head's environment is its path to the root: the binders of the `forall`s and
+//! the guards of the implications above it.
 
 use std::fmt;
 
@@ -70,13 +70,18 @@ pub enum NodeKind<L: ToSmt> {
     Head(HeadId),
     /// The conjunction of the children.
     And(Vec<CstrId>),
-    /// `body` holds for every value of `binder` that satisfies the conjunction of `guards`.
+    /// `body` holds for every value of `binder`.
     Forall {
-        /// The variable, in scope in `guards` and `body`.
+        /// The variable, in scope in `body`.
         binder: BinderId,
-        /// The conjuncts of the guard.
-        guards: Vec<Pred<L>>,
         /// The constraint under the binder.
+        body: CstrId,
+    },
+    /// `body` holds if the conjunction of `guards` does.
+    Implies {
+        /// The conjuncts of the hypothesis.
+        guards: Vec<Pred<L>>,
+        /// The constraint under the hypothesis.
         body: CstrId,
     },
 }
@@ -132,10 +137,10 @@ pub struct Head<L: ToSmt> {
     pub tag: L::Tag,
 }
 
-/// A guard: the `index`th guard of the `forall` node `node`.
+/// A guard: the `index`th guard of the implication `node`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GuardId {
-    /// The `forall`.
+    /// The implication.
     pub node: CstrId,
     /// The position of the guard among the guards of `node`.
     pub index: u32,
@@ -231,7 +236,7 @@ impl<L: ToSmt> Constraint<L> {
     /// The guard `g`.
     pub fn guard(&self, g: GuardId) -> &Pred<L> {
         match &self.nodes[g.node].kind {
-            NodeKind::Forall { guards, .. } => &guards[g.index as usize],
+            NodeKind::Implies { guards, .. } => &guards[g.index as usize],
             _ => panic!("{g:?} is not a guard"),
         }
     }
@@ -306,21 +311,18 @@ impl<L: ToSmt> Builder<L> {
         Ok(self.nodes.push(NodeKind::And(children)))
     }
 
-    /// `∀ binder. guards → body`.
-    pub fn forall(
-        &mut self,
-        binder: Binder<L>,
-        guards: Vec<Pred<L>>,
-        body: CstrId,
-    ) -> Result<CstrId> {
-        guards.iter().try_for_each(|g| self.check_pred(g))?;
+    /// `∀ binder. body`.
+    pub fn forall(&mut self, binder: Binder<L>, body: CstrId) -> Result<CstrId> {
         self.check_node(body)?;
         let binder = self.binders.push(binder);
-        Ok(self.nodes.push(NodeKind::Forall {
-            binder,
-            guards,
-            body,
-        }))
+        Ok(self.nodes.push(NodeKind::Forall { binder, body }))
+    }
+
+    /// `guards → body`.
+    pub fn implies(&mut self, guards: Vec<Pred<L>>, body: CstrId) -> Result<CstrId> {
+        guards.iter().try_for_each(|g| self.check_pred(g))?;
+        self.check_node(body)?;
+        Ok(self.nodes.push(NodeKind::Implies { guards, body }))
     }
 
     /// The constraint whose root is `root`. Every node made must be in the tree under `root`, exactly once.
@@ -361,10 +363,11 @@ impl<L: ToSmt> Builder<L> {
                         push_child(&mut stack, c)?;
                     }
                 }
-                NodeKind::Forall { binder, body, .. } => {
+                NodeKind::Forall { binder, body } => {
                     binder_nodes[*binder] = node;
                     push_child(&mut stack, *body)?;
                 }
+                NodeKind::Implies { body, .. } => push_child(&mut stack, *body)?,
             }
         }
         if let Some((node, _)) = place.iter_enumerated().find(|(_, p)| p.2 == unset) {
@@ -487,22 +490,27 @@ impl<L: ToSmt, P: Printer<L>> fmt::Display for Display<'_, L, P> {
                 }
                 f.write_str(")")
             }
-            NodeKind::Forall {
-                binder,
-                guards,
-                body,
-            } => {
+            NodeKind::Forall { binder, body } => {
                 let b = cstr.binder(*binder);
                 f.write_str("(forall ((")?;
                 p.var(&b.var, f)?;
                 f.write_str(" ")?;
                 p.sort(&b.sort, f)?;
-                f.write_str(")")?;
-                for g in guards {
-                    f.write_str(" ")?;
+                write!(f, ")) {})", sub(*body))
+            }
+            NodeKind::Implies { guards, body } => {
+                f.write_str("(=> ")?;
+                if let [g] = &guards[..] {
                     pred(cstr, p, g, f)?;
+                } else {
+                    f.write_str("(and")?;
+                    for g in guards {
+                        f.write_str(" ")?;
+                        pred(cstr, p, g, f)?;
+                    }
+                    f.write_str(")")?;
                 }
-                write!(f, ") {})", sub(*body))
+                write!(f, " {})", sub(*body))
             }
         }
     }

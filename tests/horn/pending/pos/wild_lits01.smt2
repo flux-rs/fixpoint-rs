@@ -23,10 +23,10 @@
   (and
     (and
       (and
-        (forall ((a0 Adt0) (true))
-          (forall ((_$ Int) ($k0 a0))
+        (forall ((a0 Adt0))
+          (forall ((_$ Int)) (=> ($k0 a0)
             (and
-              (forall ((_$ Int) (true))
+              (forall ((_$ Int))
                 (and
                   ((= (fld0$0 a0) 99))
                   ((= (Map_select (fld0$1 a0) 1) "HELLO"))
@@ -36,8 +36,8 @@
 
                )
               ((< 0 10))
-              ((= (< 0 10) (< 0 10))))))
-        (forall ((a0 Adt0) (true))
+              ((= (< 0 10) (< 0 10)))))))
+        (forall ((a0 Adt0))
           (and
             ((= a0 a0))
             ((= 99 99))
@@ -92,8 +92,8 @@
                  "PROFILE")))))
             ((= 3 3))
             ((= "WORLD" "WORLD"))
-            (forall ((_$ Int) (false))
-              (true))
+            (forall ((_$ Int)) (=> (false)
+              (true)))
             ($k0
              ((mkadt0$0
                (fld0$0

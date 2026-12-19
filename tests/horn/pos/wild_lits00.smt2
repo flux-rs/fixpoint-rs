@@ -14,8 +14,8 @@
 (constraint
   (and
     ($k0 5)
-    (forall ((x Int) ($k0 x))
-      ((= x 5))
+    (forall ((x Int)) (=> ($k0 x)
+      ((= x 5)))
     )
   )
 )

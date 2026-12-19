@@ -47,7 +47,9 @@ impl Dep {
                     stack.extend(children.iter().rev().map(|&c| (c, true)));
                 }
                 NodeKind::And(_) => {}
-                NodeKind::Forall { guards, body, .. } => {
+                NodeKind::Forall { body, .. } if enter => stack.push((*body, true)),
+                NodeKind::Forall { .. } => {}
+                NodeKind::Implies { guards, body } => {
                     for (index, k) in guard_kvars(guards) {
                         if enter {
                             uses[k].push(GuardId { node, index });

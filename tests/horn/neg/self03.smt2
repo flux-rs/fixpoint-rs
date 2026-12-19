@@ -7,7 +7,7 @@
 (constraint
   (and
     ($k)
-    (forall ((u Int) ($k))
-      ($k))
-    (forall ((x Int) ($k))
-      ((> x 0)))))
+    (forall ((u Int)) (=> ($k)
+      ($k)))
+    (forall ((x Int)) (=> ($k)
+      ((> x 0))))))

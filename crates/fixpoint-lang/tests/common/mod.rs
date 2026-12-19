@@ -92,11 +92,14 @@ impl<'a> Walker<'a> {
             (Walk::Top, ..) => self.top(head, items),
             (Walk::Constraint, Some("and"), [_, cs @ ..]) => self.all(Walk::Constraint, cs),
             (Walk::Constraint, Some("forall"), [_, bind, c]) => {
-                let [var_sort, pred] = file.items(bind) else {
+                let [var_sort] = file.items(bind) else {
                     panic!("binder")
                 };
                 self.one(Walk::Binders, var_sort);
-                self.one(Walk::Pred, pred);
+                self.one(Walk::Constraint, c);
+            }
+            (Walk::Constraint, Some("=>"), [_, p, c]) => {
+                self.one(Walk::Pred, p);
                 self.one(Walk::Constraint, c);
             }
             (Walk::Constraint, Some("tag"), [_, p, _]) => self.one(Walk::Pred, p),

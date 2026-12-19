@@ -8,11 +8,11 @@
 
 (constraint
   (and
-    (forall ((c Int) (true))
-      (forall ((x Int) (true))
-        (forall ((y Int) ((= y (- x c))))
-          (forall ((z Int) ((= z (- y c))))
-            (forall ((a Int) ((= a (M x c))))
-              (forall ((b Int) ((= b (M y c))))
-                (forall ((d Int) ((= d (M z c))))
-                  ((= a d)))))))))))
+    (forall ((c Int))
+      (forall ((x Int))
+        (forall ((y Int)) (=> ((= y (- x c)))
+          (forall ((z Int)) (=> ((= z (- y c)))
+            (forall ((a Int)) (=> ((= a (M x c)))
+              (forall ((b Int)) (=> ((= b (M y c)))
+                (forall ((d Int)) (=> ((= d (M z c)))
+                  ((= a d))))))))))))))))

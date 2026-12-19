@@ -1,6 +1,6 @@
 //! Elaborating constraints. A constraint item is one item (see [`super::elab`]): it is checked whole, resolved, and
-//! built whole, by two walks that mirror each other. A `forall` binds its variable while its guards and body are
-//! checked, so the binders of constraints scope down the tree like those of expressions.
+//! built whole, by two walks that mirror each other. A `forall` binds its variable while its body is checked, so the
+//! binders of constraints scope down the tree like those of expressions.
 
 use super::{Context, ItemCx};
 use fixpoint_core as core;
@@ -22,16 +22,15 @@ impl ItemCx<'_> {
         match &c.kind {
             ConstraintKind::Head { preds, .. } => self.check_preds(preds),
             ConstraintKind::And(cs) => cs.iter().try_for_each(|c| self.check_constraint(c)),
-            ConstraintKind::Forall {
-                binder,
-                guards,
-                body,
-            } => {
+            ConstraintKind::Forall { binder, body } => {
                 self.bind_local(binder)?;
-                self.check_preds(guards)?;
                 self.check_constraint(body)?;
                 self.scope.pop(1);
                 Ok(())
+            }
+            ConstraintKind::Implies { guards, body } => {
+                self.check_preds(guards)?;
+                self.check_constraint(body)
             }
         }
     }
@@ -57,19 +56,19 @@ impl ItemCx<'_> {
                 let cs = cs.collect::<Result<_>>()?;
                 self.cstr.and(cs).map_err(err)
             }
-            ConstraintKind::Forall {
-                binder,
-                guards,
-                body,
-            } => {
+            ConstraintKind::Forall { binder, body } => {
                 let sort = self.lower_item_sort(&binder.sort)?;
                 let binder = core::Binder {
                     var: binder.name.name,
                     sort,
                 };
+                let body = self.build_constraint(body)?;
+                self.cstr.forall(binder, body).map_err(err)
+            }
+            ConstraintKind::Implies { guards, body } => {
                 let guards = self.build_preds(guards)?;
                 let body = self.build_constraint(body)?;
-                self.cstr.forall(binder, guards, body).map_err(err)
+                self.cstr.implies(guards, body).map_err(err)
             }
         }
     }

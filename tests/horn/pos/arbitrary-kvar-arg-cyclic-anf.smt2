@@ -24,26 +24,26 @@
 (var $k2 (int int int)) ;; orig: $k0
 
 (constraint
- (forall ((p0 (Adt0)) (true))
-  (forall ((p00 int) ((= p00 (fld00 p0))))
-   (forall ((p01 int) ((= p01 (fld01 p0))))
+ (forall ((p0 (Adt0)))
+  (forall ((p00 int)) (=> ((= p00 (fld00 p0)))
+   (forall ((p01 int)) (=> ((= p01 (fld01 p0)))
     (and
      (and
       ($k0 0 p00 p01 p00 p01)
       ($k1 p00 p01 p00 p01)
       ($k2 p01 p00 p01))
-     (forall ((a0 int) (true))
-      (forall ((a1 (Adt0)) (true))
-       (forall ((a10 int) ((= a10 (fld00 a1))))
-        (forall ((a11 int) ((= a11 (fld01 a1))))
-         (forall ((_$ int) (and ($k0 a0 a10 a11 p00 p01) ($k1 a10 a11 p00 p01) ($k2 a11 p00 p01)))
+     (forall ((a0 int))
+      (forall ((a1 (Adt0)))
+       (forall ((a10 int)) (=> ((= a10 (fld00 a1)))
+        (forall ((a11 int)) (=> ((= a11 (fld01 a1)))
+         (forall ((_$ int)) (=> (and ($k0 a0 a10 a11 p00 p01) ($k1 a10 a11 p00 p01) ($k2 a11 p00 p01))
           (and
-           (forall ((_$ int) ((not (< a0 10))))
-            (tag ((= a10 p00)) "0"))
-           (forall ((_$ int) ((< a0 10)))
-            (forall  ((a0_plus int) ((= a0_plus (+ a0 1))))
-             (forall  ((a11_plus int) ((= a11_plus (+ a11 1))))
+           (forall ((_$ int)) (=> ((not (< a0 10)))
+            (tag ((= a10 p00)) "0")))
+           (forall ((_$ int)) (=> ((< a0 10))
+            (forall  ((a0_plus int)) (=> ((= a0_plus (+ a0 1)))
+             (forall  ((a11_plus int)) (=> ((= a11_plus (+ a11 1)))
               (and
                ($k0 a0_plus a10 a11_plus p00 p01)
                ($k1 a10 a11_plus p00 p01)
-               ($k2 a11_plus p00 p01))))))))))))))))
+               ($k2 a11_plus p00 p01))))))))))))))))))))))))

@@ -32,7 +32,8 @@ fn push_preds(task: &Task, node: CstrId, out: &mut Vec<String>) {
     match c.kind(node) {
         NodeKind::Head(h) => out.push(pred(task, &c.head(*h).pred)),
         NodeKind::And(cs) => cs.iter().for_each(|&n| push_preds(task, n, out)),
-        NodeKind::Forall { guards, body, .. } => {
+        NodeKind::Forall { body, .. } => push_preds(task, *body, out),
+        NodeKind::Implies { guards, body } => {
             out.extend(guards.iter().map(|p| pred(task, p)));
             push_preds(task, *body, out);
         }
@@ -104,13 +105,16 @@ fn check_dep(c: &Constraint<Lang>) {
 #[test]
 fn constraint_tree() {
     let src = "(var $k (Int))
-               (constraint (forall ((x Int) ($k x)) (tag (and ((> x 0)) ($k x)) \"t\")))
+               (constraint (forall ((x Int)) (=> ($k x) (tag (and ((> x 0)) ($k x)) \"t\"))))
                (constraint ($k 1))";
     let task = elaborate(src).unwrap();
     let c = &task.constraint;
     let printed = c.display(c.root(), &task.arena).to_string();
     // Bound variables are printed as de Bruijn indices.
-    let expected = "(and (forall ((x Int) ($k ^0)) (and (tag (> ^0 0) \"t\") (tag ($k ^0) \"t\"))) (tag ($k 1) _))";
+    let expected = concat!(
+        "(and (forall ((x Int)) (=> ($k ^0) (and (tag (> ^0 0) \"t\") (tag ($k ^0) \"t\")))) ",
+        "(tag ($k 1) _))",
+    );
     assert_eq!(printed, expected);
     let dep = Dep::new(c);
     let k = c.kvars().next().unwrap();
@@ -126,7 +130,7 @@ fn corpus_errors() {
         ("T523", "17:21: unbound variable `a1`"),
         (
             "test04",
-            "8:26: cannot unify `(func 0 (Int) Bool)` with `Bool`",
+            "8:31: cannot unify `(func 0 (Int) Bool)` with `Bool`",
         ),
         (
             "irregular_adt_00",
@@ -140,13 +144,13 @@ fn corpus_errors() {
     }
 }
 
-/// The variable of a `forall` is bound in its guards and body, its de Bruijn index counting the binders of
+/// The variable of a `forall` is bound in its body, guards included, its de Bruijn index counting the binders of
 /// constraints and expressions alike.
 #[test]
 fn constraint_binders() {
-    let src = "(constraint (forall ((x Int) ((> x 0)))
-        (and (forall ((y Int) ((= y x))) ((exists ((z Int)) (< (+ x y) z))))
-             ((> x 1)))))";
+    let src = "(constraint (forall ((x Int)) (=> ((> x 0))
+        (and (forall ((y Int)) (=> ((= y x)) ((exists ((z Int)) (< (+ x y) z)))))
+             ((> x 1))))))";
     let printed = [
         "(> ^0 0)",
         "(= ^0 ^1)",
@@ -154,20 +158,20 @@ fn constraint_binders() {
         "(> ^0 1)",
     ];
     assert_eq!(preds(src), printed);
-    let src = "(constraint (and (forall ((x Int) (true)) ((> x 0))) ((> x 1))))";
-    assert_eq!(error(src), "1:58: unbound variable `x`");
+    let src = "(constraint (and (forall ((x Int)) ((> x 0))) ((> x 1))))";
+    assert_eq!(error(src), "1:51: unbound variable `x`");
 }
 
 /// Guards and heads are Booleans; the arguments of a kvar are at the sorts of its declaration.
 #[test]
 fn constraint_preds() {
     let src = "(var $k (Int Real))
-        (constraint (forall ((x Int) ($k x 1)) ($k 1 1.5)))";
+        (constraint (forall ((x Int)) (=> ($k x 1) ($k 1 1.5))))";
     assert_eq!(preds(src), ["($k ^0 1)", "($k 1 1.5)"]);
-    let src = "(var $k (Int Real))\n(constraint (forall ((x Int) (true)) ($k 1 x)))";
-    assert_eq!(error(src), "2:44: cannot unify `Int` with `Real`");
-    let src = "(constraint (forall ((x Int) (x)) ((> x 0))))";
-    assert_eq!(error(src), "1:31: cannot unify `Int` with `Bool`");
+    let src = "(var $k (Int Real))\n(constraint (forall ((x Int)) ($k 1 x)))";
+    assert_eq!(error(src), "2:37: cannot unify `Int` with `Real`");
+    let src = "(constraint (forall ((x Int)) (=> (x) ((> x 0)))))";
+    assert_eq!(error(src), "1:36: cannot unify `Int` with `Bool`");
     let src = "(var $k (Int Bool))\n(constraint ($k 1 2))";
     assert_eq!(error(src), "2:19: expected a number, found `Bool`");
 }

@@ -14,7 +14,7 @@ fn unify(cx: &mut Context, a: Sort, b: Sort) -> Result<(), String> {
 /// `sort`, resolved and printed.
 fn show(cx: &mut Context, sort: Sort) -> String {
     let sort = cx.resolve(sort);
-    cx.display(sort).to_string()
+    cx.display_sort(sort).to_string()
 }
 
 fn declare(cx: &mut Context, name: &str, kind: SortCtorKind) -> SortCtor {
@@ -46,18 +46,21 @@ fn sorts_are_hash_consed() {
     assert_eq!(a, b);
     assert_eq!(cx.mk(SortKind::Bool), Sort::BOOL);
     let f = cx.func(&[a, Sort::BOOL], Sort::REAL);
-    assert_eq!(cx.display(f).to_string(), "(func 0 ((Vec Int) Bool) Real)");
+    assert_eq!(
+        cx.display_sort(f).to_string(),
+        "(func 0 ((Vec Int) Bool) Real)"
+    );
     assert_eq!(cx.func(&[], Sort::REAL), Sort::REAL);
-    let SortKind::Func { arg, ret } = cx.kind(f) else {
+    let SortKind::Func { arg, ret } = cx.sort_kind(f) else {
         panic!()
     };
     assert_eq!(arg, a);
-    assert_eq!(cx.display(ret).to_string(), "(func 0 (Bool) Real)");
+    assert_eq!(cx.display_sort(ret).to_string(), "(func 0 (Bool) Real)");
     let p = cx.mk(SortKind::Param(1));
     let nested = cx.app(vec, &[p]).unwrap();
     let g = cx.func(&[f], nested);
     assert_eq!(
-        cx.display(g).to_string(),
+        cx.display_sort(g).to_string(),
         "(func 0 ((func 0 ((Vec Int) Bool) Real)) (Vec @(1)))"
     );
 }
@@ -66,10 +69,10 @@ fn sorts_are_hash_consed() {
 fn sort_ctors_are_declared_once() {
     let Fruits { mut cx, vec, .. } = fruits();
     let name = Symbol::intern("Vec");
-    assert_eq!(cx.sort_ctor(name), Some(vec));
-    assert_eq!(cx.sort_ctor_name(vec), name);
+    assert_eq!(cx.sort_ctor_id(name), Some(vec));
+    assert_eq!(cx.sort_ctor(vec).name, name);
     assert_eq!(cx.declare_sort_ctor(name, SortCtorKind::Opaque), Err(vec));
-    assert_eq!(cx.sort_ctor_kind(vec), SortCtorKind::Datatype { arity: 1 });
+    assert_eq!(cx.sort_ctor(vec).kind, SortCtorKind::Datatype { arity: 1 });
 }
 
 /// `unify1 f e θ (FVar i) t = unifyVar ..`, on either side.
@@ -179,9 +182,9 @@ fn arity() {
         cx.app(vec, &[]).unwrap_err(),
         "`Vec` takes 1 sort argument, found 0"
     );
-    let ctor = cx.sort_ctor(Symbol::intern("Apple")).unwrap();
+    let ctor = cx.sort_ctor_id(Symbol::intern("Apple")).unwrap();
     let applied = cx.app(ctor, &[Sort::INT]).unwrap();
-    assert_eq!(cx.display(applied).to_string(), "(Apple Int)");
+    assert_eq!(cx.display_sort(applied).to_string(), "(Apple Int)");
     assert_eq!(
         unify(&mut cx, apple, applied).unwrap_err(),
         "cannot unify `Apple` with `(Apple Int)`"
@@ -224,7 +227,7 @@ fn qual_poly_constant() {
         },
         &gt_args,
     );
-    assert_eq!(cx.display(gt).to_string(), "(func 0 (?1 ?1) Bool)");
+    assert_eq!(cx.display_sort(gt).to_string(), "(func 0 (?1 ?1) Bool)");
     unify(&mut cx, b, gt).unwrap();
     assert_eq!(show(&mut cx, f), "(func 0 ((func 0 (?1 ?1) Bool)) Int)");
     unify(&mut cx, gt_args[0], Sort::INT).unwrap();
@@ -245,8 +248,8 @@ fn instances_are_independent() {
     let a = cx.instantiate(scheme, &args);
     let args = cx.fresh_vars(1);
     let b = cx.instantiate(scheme, &args);
-    assert_eq!(cx.display(a).to_string(), "(func 0 (?0) (Vec ?0))");
-    assert_eq!(cx.display(b).to_string(), "(func 0 (?1) (Vec ?1))");
+    assert_eq!(cx.display_sort(a).to_string(), "(func 0 (?0) (Vec ?0))");
+    assert_eq!(cx.display_sort(b).to_string(), "(func 0 (?1) (Vec ?1))");
     for (sort, arg) in [(a, Sort::INT), (b, Sort::BOOL)] {
         let va = cx.app(vec, &[arg]).unwrap();
         let expected = cx.func(&[arg], va);
@@ -269,9 +272,12 @@ fn instantiation_is_simultaneous() {
     };
     let vp1 = cx.app(vec, &[p1]).unwrap();
     let sort = cx.instantiate(scheme, &[vp1, Sort::INT]);
-    assert_eq!(cx.display(sort).to_string(), "(func 0 ((Vec @(1))) Int)");
+    assert_eq!(
+        cx.display_sort(sort).to_string(),
+        "(func 0 ((Vec @(1))) Int)"
+    );
     let sort = cx.instantiate(scheme, &[Sort::BOOL]);
-    assert_eq!(cx.display(sort).to_string(), "(func 0 (Bool) @(1))");
+    assert_eq!(cx.display_sort(sort).to_string(), "(func 0 (Bool) @(1))");
 }
 
 /// Joining a chain of variables from its end makes one class, with one name, which one binding binds.

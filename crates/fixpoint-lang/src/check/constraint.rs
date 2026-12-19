@@ -4,6 +4,7 @@
 
 use super::ir::{Binder, Cstr, CstrId, KVarId, Pred};
 use super::{Context, Sort};
+use crate::symbol::Symbol;
 use crate::syntax::{self, Constraint, ConstraintKind, Error, Ident, KVarApp, Result};
 
 impl Context {
@@ -82,17 +83,21 @@ impl Context {
         preds.collect()
     }
 
+    /// The kvar named `name`, if declared.
+    pub fn kvar_id(&self, name: Symbol) -> Option<KVarId> {
+        self.kvar_names.get(&name).copied()
+    }
+
     /// The kvar `k`, which must be declared.
-    pub(crate) fn kvar_id(&self, k: Ident) -> Result<KVarId> {
+    pub(crate) fn resolve_kvar(&self, k: Ident) -> Result<KVarId> {
         let msg = || format!("unbound kvar `${k}`");
-        self.arena
-            .kvar_id(k.name)
+        self.kvar_id(k.name)
             .ok_or_else(|| Error::new(k.span, msg()))
     }
 
     /// The check step for a kvar application, whose arguments are at the sorts of the kvar's declaration.
     fn check_kvar_app(&mut self, app: &KVarApp) -> Result<()> {
-        let kvar = self.kvar_id(app.kvar)?;
+        let kvar = self.resolve_kvar(app.kvar)?;
         let sorts = self.arena.kvar(kvar).sorts.clone();
         if sorts.len() != app.args.len() {
             let found = app.args.len();
@@ -109,7 +114,7 @@ impl Context {
 
     /// The build step for a kvar application.
     fn build_kvar_app(&mut self, app: &KVarApp) -> Result<Pred> {
-        let kvar = self.kvar_id(app.kvar)?;
+        let kvar = self.resolve_kvar(app.kvar)?;
         let args = app.args.iter().map(|e| self.build(e)).collect();
         Ok(Pred::KVar { kvar, args })
     }

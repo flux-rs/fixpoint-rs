@@ -1,24 +1,31 @@
-//! Sort checking and elaboration: elaborated sorts, unification, the environment and the elaborated IR, all owned
-//! by a per-task [`Context`].
+//! Sort checking and elaboration of a task into the IR of [`ir`]: elaborated sorts, unification, the environment and
+//! the elaborated expressions and items.
+//!
+//! What elaboration produces is an [`ir::Task`]: an [`ir::Arena`], which has every table that something refers to
+//! by a handle (sorts, sort constructors, globals, kvars, expressions and the nodes of the constraint), and the
+//! items that refer into it (qualifiers, definitions, axioms and the root of the constraint). A [`Context`] builds
+//! it: it owns the arena being built, the maps from names to the handles of the arena, and the state of inference,
+//! which are dropped once the task is elaborated. The context dereferences to its arena.
 //!
 //! Elaborated sorts are separate from the parsed sorts of [`crate::syntax::sort`]: they have no spans and their names
-//! are resolved. A [`Sort`] is a `Copy` handle to a sort hash-consed in a [`Context`], so equal sorts are equal
-//! handles. Its structure ([`SortKind`]) and its printing ([`Context::display`]) go through the context.
+//! are resolved. A [`Sort`] is a `Copy` handle to a sort hash-consed in an arena, so equal sorts are equal handles.
+//! Its structure ([`SortKind`]) and its printing ([`ir::Arena::display_sort`]) go through the arena.
 //!
 //! Function sorts are curried, as in liquid-fixpoint (LF, `Types/Sorts.hs`): a function sort has one argument and a
 //! result. A sort constructor, unlike in LF, is applied to all its arguments at once, a [`SortList`], and
-//! [`Context::app`] checks their number. A polymorphic sort is a [`Scheme`], whose parameters `@(i)` are
+//! [`ir::Arena::app`] checks their number. A polymorphic sort is a [`Scheme`], whose parameters `@(i)` are
 //! [`SortKind::Param`] in its body; using it means instantiating it with fresh inference variables
-//! ([`SortKind::Var`]), which unification binds.
+//! ([`SortKind::Var`]), which unification binds. The variables stay in the arena's sorts, but no sort of the IR
+//! mentions them.
 //!
-//! The context also has the sort constructors, declared by name, and the environment of global names ([`Global`]).
-//! Parsed sorts become sorts of the context by [`Context::lower_sort`] and [`Context::lower_scheme`].
+//! Names are resolved by the context, in three namespaces: sort constructors, globals ([`Global`]) and kvars. A sort
+//! may share its name with a global, as a datatype with its constructor. Parsed sorts become sorts of the arena by
+//! [`Context::lower_sort`] and [`Context::lower_scheme`].
 //!
-//! Elaboration turns the parsed expressions of an item into the IR of [`ir`], in the context's [`ir::Arena`], in
-//! three steps: check infers the sorts of each expression and records them, resolve resolves them once for the
-//! item, and build translates each expression. No expression is checked twice. [`Context::elab_expr`] elaborates
-//! one expression as an item of its own, and [`Context::elaborate`] a whole task; [`Context::take_arena`] then moves
-//! the IR out.
+//! Elaboration turns the parsed expressions of an item into nodes of the arena in three steps: check infers the
+//! sorts of each expression and records them, resolve resolves them once for the item, and build translates each
+//! expression. No expression is checked twice. [`Context::elab_expr`] elaborates one expression as an item of its
+//! own, and [`Context::elaborate`] a whole task, returning it.
 
 mod build;
 mod constraint;
@@ -32,21 +39,22 @@ mod scope;
 mod task;
 mod unify;
 
-pub use env::{DataCtor, Field, Global, GlobalKind};
+pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
 
+use std::collections::hash_map::Entry;
 use std::fmt;
+use std::ops::{Deref, DerefMut};
 
 use ena::unify::InPlaceUnificationTable;
 use fixpoint_data_structures::{Idx, newtype_index};
-use indexmap::map::Entry;
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::symbol::Symbol;
 
 newtype_index! {
-    /// A sort, hash-consed in a [`Context`]: equal sorts made in the same context are equal handles. Using a sort with
-    /// a context other than the one that made it is a bug.
+    /// A sort, hash-consed in an [`ir::Arena`]: equal sorts made in the same arena are equal handles. Using a sort
+    /// with an arena other than the one that made it is a bug.
     pub struct Sort;
 }
 
@@ -60,7 +68,7 @@ impl Sort {
 }
 
 newtype_index! {
-    /// A list of sorts, the arguments of a [`SortKind::App`], hash-consed in a [`Context`] like sorts.
+    /// A list of sorts, the arguments of a [`SortKind::App`], hash-consed in an [`ir::Arena`] like sorts.
     pub struct SortList;
 }
 
@@ -99,8 +107,17 @@ pub enum SortKind {
 pub struct SortVar(u32);
 
 newtype_index! {
-    /// A sort constructor of a [`Context`]: a datatype, a sort of a theory, or an opaque sort.
+    /// A sort constructor of an [`ir::Arena`]: a datatype, a sort of a theory, or an opaque sort.
     pub struct SortCtor;
+}
+
+/// A sort constructor: its name and what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SortCtorDecl {
+    /// Its name.
+    pub name: Symbol,
+    /// What it is.
+    pub kind: SortCtorKind,
 }
 
 /// What a sort constructor is.
@@ -130,26 +147,28 @@ pub struct Scheme {
     pub sort: Sort,
 }
 
-/// The state of sort checking and elaboration for one task: the hash-consed sorts, the inference variables, the
-/// sort constructors, the environment and the elaborated IR.
+/// The state of elaborating one task: the arena being built, the maps from names to its handles, the items
+/// elaborated so far, and the state of inference. It dereferences to its arena.
 pub struct Context {
-    /// The sorts: [`Sort`] `n` is the `n`th.
-    sorts: IndexSet<SortKind, FxBuildHasher>,
-    /// The lists of sorts: [`SortList`] `n` is the `n`th.
-    lists: IndexSet<Box<[Sort]>, FxBuildHasher>,
+    /// The arena being built.
+    arena: ir::Arena,
+    /// The sort constructors, by name.
+    sort_ctor_names: FxHashMap<Symbol, SortCtor>,
+    /// The globals, by name.
+    global_names: FxHashMap<Symbol, GlobalId>,
+    /// The kvars, by name.
+    kvar_names: FxHashMap<Symbol, ir::KVarId>,
+    /// The qualifiers elaborated so far, in order.
+    qualifiers: Vec<ir::Qualifier>,
+    /// The definitions elaborated so far, in order.
+    defines: IndexMap<GlobalId, ir::DefineFun, FxBuildHasher>,
+    /// The axioms elaborated so far, in order.
+    axioms: Vec<ir::Axiom>,
     /// The classes of inference variables, and what each is bound to (see [`unify`]).
     vars: InPlaceUnificationTable<SortVar>,
-    /// The sort constructors by name: [`SortCtor`] `n` is the `n`th.
-    sort_ctors: IndexMap<Symbol, SortCtorKind, FxBuildHasher>,
-    /// The global names, in the order they were added.
-    globals: IndexMap<Symbol, Global, FxBuildHasher>,
-    /// The constructors of the datatypes defined so far.
-    datatypes: FxHashMap<SortCtor, Vec<DataCtor>>,
-    /// The IR elaborated so far.
-    arena: ir::Arena,
     /// The variables in scope where elaboration is.
     scope: scope::Scope,
-    /// What the check step found about the nodes of the task being elaborated.
+    /// What the check step found about the nodes of the item being elaborated.
     facts: elab::Facts,
 }
 
@@ -159,89 +178,40 @@ impl Default for Context {
     }
 }
 
-impl Context {
-    /// A context with no sort constructors, no inference variables and no globals.
-    pub fn new() -> Context {
-        let mut cx = Context {
-            sorts: IndexSet::default(),
-            lists: IndexSet::default(),
-            vars: InPlaceUnificationTable::new(),
-            sort_ctors: IndexMap::default(),
-            globals: IndexMap::default(),
-            datatypes: FxHashMap::default(),
-            arena: ir::Arena::default(),
-            scope: scope::Scope::default(),
-            facts: elab::Facts::default(),
-        };
-        for (sort, kind) in [
-            (Sort::INT, SortKind::Int),
-            (Sort::BOOL, SortKind::Bool),
-            (Sort::REAL, SortKind::Real),
-        ] {
-            let made = cx.mk(kind);
-            debug_assert_eq!(made, sort);
-        }
-        cx
-    }
+impl Deref for Context {
+    type Target = ir::Arena;
 
-    /// The IR elaborated so far.
-    pub fn arena(&self) -> &ir::Arena {
+    fn deref(&self) -> &ir::Arena {
         &self.arena
     }
+}
 
-    /// Moves out the IR elaborated so far, leaving an empty arena.
-    pub fn take_arena(&mut self) -> ir::Arena {
-        std::mem::take(&mut self.arena)
+impl DerefMut for Context {
+    fn deref_mut(&mut self) -> &mut ir::Arena {
+        &mut self.arena
     }
+}
 
-    /// The sort of `kind`.
-    pub fn mk(&mut self, kind: SortKind) -> Sort {
-        Sort::new(self.sorts.insert_full(kind).0)
-    }
-
-    /// What `sort` is. An inference variable stays one even if it is bound: see [`Context::resolve`].
-    pub fn kind(&self, sort: Sort) -> SortKind {
-        self.sorts[sort.index()]
-    }
-
-    /// The function sort from `args` to `ret`, curried; `ret` itself if there are no `args`.
-    pub fn func(&mut self, args: &[Sort], ret: Sort) -> Sort {
-        args.iter()
-            .rev()
-            .fold(ret, |ret, &arg| self.mk(SortKind::Func { arg, ret }))
-    }
-
-    /// The sorts of `args`.
-    pub fn args(&self, args: SortList) -> &[Sort] {
-        &self.lists[args.index()]
-    }
-
-    /// `ctor` applied to `args`; `Err` with a message if a theory sort or datatype takes another number of
-    /// arguments.
-    pub fn app(&mut self, ctor: SortCtor, args: &[Sort]) -> Result<Sort, String> {
-        if let SortCtorKind::Theory { arity } | SortCtorKind::Datatype { arity } =
-            self.sort_ctor_kind(ctor)
-            && arity as usize != args.len()
-        {
-            let name = self.sort_ctor_name(ctor);
-            let plural = if arity == 1 { "" } else { "s" };
-            let found = args.len();
-            return Err(format!(
-                "`{name}` takes {arity} sort argument{plural}, found {found}"
-            ));
+impl Context {
+    /// A context with an empty arena: no sort constructors, no globals and no kvars.
+    pub fn new() -> Context {
+        Context {
+            arena: ir::Arena::new(),
+            sort_ctor_names: FxHashMap::default(),
+            global_names: FxHashMap::default(),
+            kvar_names: FxHashMap::default(),
+            qualifiers: Vec::new(),
+            defines: IndexMap::default(),
+            axioms: Vec::new(),
+            vars: InPlaceUnificationTable::new(),
+            scope: scope::Scope::default(),
+            facts: elab::Facts::default(),
         }
-        Ok(self.mk_app(ctor, args))
-    }
-
-    /// `ctor` applied to `args`, unchecked.
-    fn mk_app(&mut self, ctor: SortCtor, args: &[Sort]) -> Sort {
-        let args = SortList::new(self.lists.insert_full(args.into()).0);
-        self.mk(SortKind::App { ctor, args })
     }
 
     /// The sorts inside `sort`: the arguments of an application, or the argument and result of a function.
     fn children(&self, sort: Sort) -> Vec<Sort> {
-        match self.kind(sort) {
+        match self.sort_kind(sort) {
             SortKind::App { args, .. } => self.args(args).to_vec(),
             SortKind::Func { arg, ret } => vec![arg, ret],
             _ => Vec::new(),
@@ -250,7 +220,7 @@ impl Context {
 
     /// `sort` with each sort inside replaced by its image by `f`.
     fn map_children(&mut self, sort: Sort, mut f: impl FnMut(&mut Context, Sort) -> Sort) -> Sort {
-        match self.kind(sort) {
+        match self.sort_kind(sort) {
             SortKind::App { ctor, args } => {
                 let args = self.args(args).to_vec();
                 let args: Vec<Sort> = args.into_iter().map(|arg| f(self, arg)).collect();
@@ -272,48 +242,88 @@ impl Context {
         name: Symbol,
         kind: SortCtorKind,
     ) -> Result<SortCtor, SortCtor> {
-        match self.sort_ctors.entry(name) {
-            Entry::Occupied(entry) => Err(SortCtor::new(entry.index())),
+        match self.sort_ctor_names.entry(name) {
+            Entry::Occupied(entry) => Err(*entry.get()),
             Entry::Vacant(entry) => {
-                let ctor = SortCtor::new(entry.index());
-                entry.insert(kind);
+                let ctor = self.arena.push_sort_ctor(SortCtorDecl { name, kind });
+                entry.insert(ctor);
                 Ok(ctor)
             }
         }
     }
 
     /// The sort constructor named `name`, if declared.
-    pub fn sort_ctor(&self, name: Symbol) -> Option<SortCtor> {
-        self.sort_ctors.get_index_of(&name).map(SortCtor::new)
+    pub fn sort_ctor_id(&self, name: Symbol) -> Option<SortCtor> {
+        self.sort_ctor_names.get(&name).copied()
+    }
+}
+
+impl ir::Arena {
+    /// The sort of `kind`.
+    pub fn mk(&mut self, kind: SortKind) -> Sort {
+        Sort::new(self.sort_kinds.insert_full(kind).0)
     }
 
-    /// The name of `ctor`.
-    pub fn sort_ctor_name(&self, ctor: SortCtor) -> Symbol {
-        *self.sort_ctor_entry(ctor).0
+    /// What `sort` is. An inference variable stays one even if it is bound: see [`Context::resolve`].
+    pub fn sort_kind(&self, sort: Sort) -> SortKind {
+        self.sort_kinds[sort.index()]
     }
 
-    /// What `ctor` is.
-    pub fn sort_ctor_kind(&self, ctor: SortCtor) -> SortCtorKind {
-        *self.sort_ctor_entry(ctor).1
+    /// The function sort from `args` to `ret`, curried; `ret` itself if there are no `args`.
+    pub fn func(&mut self, args: &[Sort], ret: Sort) -> Sort {
+        args.iter()
+            .rev()
+            .fold(ret, |ret, &arg| self.mk(SortKind::Func { arg, ret }))
     }
 
-    /// The entry of `ctor` in the table of sort constructors.
-    fn sort_ctor_entry(&self, ctor: SortCtor) -> (&Symbol, &SortCtorKind) {
-        self.sort_ctors
-            .get_index(ctor.index())
-            .expect("a sort constructor of this context")
+    /// The sorts of `args`.
+    pub fn args(&self, args: SortList) -> &[Sort] {
+        &self.sort_lists[args.index()]
+    }
+
+    /// `ctor` applied to `args`; `Err` with a message if a theory sort or datatype takes another number of
+    /// arguments.
+    pub fn app(&mut self, ctor: SortCtor, args: &[Sort]) -> Result<Sort, String> {
+        if let SortCtorKind::Theory { arity } | SortCtorKind::Datatype { arity } =
+            self.sort_ctor(ctor).kind
+            && arity as usize != args.len()
+        {
+            let name = self.sort_ctor(ctor).name;
+            let plural = if arity == 1 { "" } else { "s" };
+            let found = args.len();
+            return Err(format!(
+                "`{name}` takes {arity} sort argument{plural}, found {found}"
+            ));
+        }
+        Ok(self.mk_app(ctor, args))
+    }
+
+    /// `ctor` applied to `args`, unchecked.
+    pub(crate) fn mk_app(&mut self, ctor: SortCtor, args: &[Sort]) -> Sort {
+        let args = SortList::new(self.sort_lists.insert_full(args.into()).0);
+        self.mk(SortKind::App { ctor, args })
+    }
+
+    /// The sort constructor `ctor`.
+    pub fn sort_ctor(&self, ctor: SortCtor) -> &SortCtorDecl {
+        &self.sort_ctors[ctor]
+    }
+
+    /// Adds the sort constructor `decl`, whose name isn't declared yet.
+    fn push_sort_ctor(&mut self, decl: SortCtorDecl) -> SortCtor {
+        self.sort_ctors.push(decl)
     }
 
     /// `sort` written as in the source, with inference variables written `?n`, bound or not:
     /// [resolve](Context::resolve) it first to see what they stand for. Parts shared within the sort are written
     /// each time they occur.
-    pub fn display(&self, sort: Sort) -> impl fmt::Display + '_ {
+    pub fn display_sort(&self, sort: Sort) -> impl fmt::Display + '_ {
         fmt::from_fn(move |f| self.fmt_sort(f, sort))
     }
 
     /// Writes `sort`.
     fn fmt_sort(&self, f: &mut fmt::Formatter<'_>, sort: Sort) -> fmt::Result {
-        match self.kind(sort) {
+        match self.sort_kind(sort) {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
             SortKind::Real => f.write_str("Real"),
@@ -330,7 +340,7 @@ impl Context {
 
     /// Writes `ctor` applied to `args`: its name alone if there are none.
     fn fmt_app(&self, f: &mut fmt::Formatter<'_>, ctor: SortCtor, args: SortList) -> fmt::Result {
-        let name = self.sort_ctor_name(ctor);
+        let name = self.sort_ctor(ctor).name;
         if self.args(args).is_empty() {
             return write!(f, "{name}");
         }
@@ -344,7 +354,7 @@ impl Context {
 
     /// Writes the rest of a function sort whose result is `ret`: the arguments after the first, and the result.
     fn fmt_func(&self, f: &mut fmt::Formatter<'_>, ret: Sort) -> fmt::Result {
-        let SortKind::Func { arg, ret } = self.kind(ret) else {
+        let SortKind::Func { arg, ret } = self.sort_kind(ret) else {
             f.write_str(") ")?;
             self.fmt_sort(f, ret)?;
             return f.write_str(")");

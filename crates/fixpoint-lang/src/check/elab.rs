@@ -17,7 +17,7 @@ use std::ops::Index;
 use fixpoint_data_structures::{Idx, IndexVec};
 
 use super::ir::{Binder, ExprId};
-use super::{Context, GlobalKind, Sort, SortKind};
+use super::{Context, GlobalId, Sort, SortKind};
 use crate::syntax::{Error, Expr, NodeId, Result, Span};
 
 /// What the check step finds about the nodes of a task.
@@ -105,10 +105,10 @@ pub(crate) struct NodeSort {
 pub(crate) enum Var {
     /// The variable bound by the `n`th innermost enclosing binder.
     Local(u32),
-    /// A global, of `kind`, at the instance whose parameters are `inst`.
+    /// The global `global`, at the instance whose parameters are `inst`.
     Global {
-        /// What it is.
-        kind: GlobalKind,
+        /// The global.
+        global: GlobalId,
         /// The sorts at which its parameters are instantiated.
         inst: Vec<Sort>,
     },
@@ -133,7 +133,7 @@ impl Context {
         for id in mem::take(&mut self.facts.lits) {
             let NodeSort { sort, span } = self.facts.sorts[id];
             let resolved = self.resolve(sort);
-            if let SortKind::Var(_) = self.kind(resolved) {
+            if let SortKind::Var(_) = self.sort_kind(resolved) {
                 self.unify(sort, Sort::INT, span)?;
             }
         }
@@ -170,7 +170,7 @@ impl Context {
 
     /// Whether `sort` has inference variables.
     fn has_vars(&self, sort: Sort) -> bool {
-        match self.kind(sort) {
+        match self.sort_kind(sort) {
             SortKind::Var(_) => true,
             _ => (self.children(sort).into_iter()).any(|child| self.has_vars(child)),
         }
@@ -184,7 +184,7 @@ impl Context {
     /// The sort of the result of applying a function of `sort` to `n` arguments: `sort` without its first `n`
     /// arguments, as far as it is a function sort.
     pub(crate) fn result_after(&self, sort: Sort, n: usize) -> Sort {
-        (0..n).fold(sort, |sort, _| match self.kind(sort) {
+        (0..n).fold(sort, |sort, _| match self.sort_kind(sort) {
             SortKind::Func { ret, .. } => ret,
             _ => sort,
         })

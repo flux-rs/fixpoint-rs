@@ -106,7 +106,7 @@ impl Context {
 
     /// `sort` with `@(i)` replaced by `args[i]`.
     fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
-        if let SortKind::Param(i) = self.kind(sort)
+        if let SortKind::Param(i) = self.sort_kind(sort)
             && let Some(&arg) = args.get(i as usize)
         {
             return arg;
@@ -124,7 +124,7 @@ impl Context {
     /// The representative of `sort`: what its class is bound to, or the root of the class if unbound, if it is a
     /// variable; `sort` itself otherwise.
     fn probe(&mut self, sort: Sort) -> Sort {
-        let SortKind::Var(var) = self.kind(sort) else {
+        let SortKind::Var(var) = self.sort_kind(sort) else {
             return sort;
         };
         match self.vars.probe_value(var) {
@@ -158,7 +158,7 @@ impl Context {
         if a == b {
             return Ok(());
         }
-        match pair.map(|sort| self.kind(sort)) {
+        match pair.map(|sort| self.sort_kind(sort)) {
             [SortKind::Var(x), SortKind::Var(y)] => self.vars.unify_var_var(x, y),
             [SortKind::Var(var), _] => self.bind(var, pair),
             [_, SortKind::Var(var)] => self.bind(var, [b, a]),
@@ -194,7 +194,7 @@ impl Context {
     /// Whether the representative `var` occurs in `sort`, through bound variables.
     fn occurs(&mut self, var: SortVar, sort: Sort) -> bool {
         let sort = self.probe(sort);
-        match self.kind(sort) {
+        match self.sort_kind(sort) {
             SortKind::Var(other) => other == var,
             _ => (self.children(sort).into_iter()).any(|child| self.occurs(var, child)),
         }
@@ -227,6 +227,6 @@ impl Context {
     /// `sort`, resolved and printed.
     fn show(&mut self, sort: Sort) -> String {
         let sort = self.resolve(sort);
-        self.display(sort).to_string()
+        self.display_sort(sort).to_string()
     }
 }

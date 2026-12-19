@@ -9,17 +9,19 @@
 //! Each definition, qualifier, axiom and constraint is one item of [`super::elab`]: it is checked whole, resolved,
 //! and built whole. The facts are allocated once for all the nodes of the task.
 
+use std::collections::hash_map::Entry;
+
 use super::elab::Facts;
-use super::ir::{Axiom, Cstr, DefineFun, KVar, QualParam, Qualifier};
+use super::ir::{self, Axiom, Cstr, DefineFun, KVar, QualParam, Qualifier};
 use super::sanitize;
 use super::{Context, DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtorKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, SortKind, Span, Task};
 
 impl Context {
-    /// Elaborates `task` into the arena, stopping at the first error. Its constraint is the conjunction of its
-    /// `constraint` items.
-    pub fn elaborate(&mut self, task: &Task) -> Result<()> {
+    /// Elaborates `task`, stopping at the first error, and returns it with the context's arena. Its constraint is
+    /// the conjunction of its `constraint` items.
+    pub fn elaborate(mut self, task: &Task) -> Result<ir::Task> {
         self.facts = Facts::new(task.nodes);
         self.declare_sorts(task)?;
         for item in &task.items {
@@ -34,9 +36,14 @@ impl Context {
                 roots.push(self.elab_constraint(c)?);
             }
         }
-        let root = self.arena.push_cstr(Cstr::And(roots));
-        self.arena.set_constraint(root);
-        Ok(())
+        let constraint = self.arena.push_cstr(Cstr::And(roots));
+        Ok(ir::Task {
+            arena: self.arena,
+            qualifiers: self.qualifiers,
+            defines: self.defines,
+            axioms: self.axioms,
+            constraint,
+        })
     }
 
     /// Declares the sort constructors of `declare-datatype` items, and then defines the datatypes.
@@ -86,7 +93,7 @@ impl Context {
             ItemKind::DefineFun(d) => {
                 let sort = self.define_sort(d)?;
                 let kind = GlobalKind::Define;
-                self.declare_global(d.name, Global { sort, kind })
+                self.declare_global(d.name, sort, kind)
             }
             ItemKind::KVar(k) => self.declare_kvar(k),
             _ => Ok(()),
@@ -96,13 +103,19 @@ impl Context {
     /// Declares the constant `c`, a global of `kind`.
     fn declare_constant(&mut self, c: &syntax::ConstDecl, kind: GlobalKind) -> Result<()> {
         let sort = self.lower_scheme(&c.sort)?;
-        self.declare_global(c.name, Global { sort, kind })
+        self.declare_global(c.name, sort, kind)
     }
 
-    /// Adds the global `name`, which must be new.
-    fn declare_global(&mut self, name: Ident, global: Global) -> Result<()> {
-        self.add_global(name.name, global)
-            .map_err(|_| defined_twice(name.name, name.span))
+    /// Adds the global `name` of `sort` and `kind`, which must be new.
+    fn declare_global(&mut self, name: Ident, sort: Scheme, kind: GlobalKind) -> Result<()> {
+        let global = Global {
+            name: name.name,
+            sort,
+            kind,
+        };
+        self.add_global(global)
+            .map_err(|_| defined_twice(name.name, name.span))?;
+        Ok(())
     }
 
     /// The sort of the function `d` defines.
@@ -118,16 +131,18 @@ impl Context {
     fn declare_kvar(&mut self, k: &syntax::KVarDecl) -> Result<()> {
         let sorts = k.sorts.iter().map(|sort| self.lower_sort(sort, 0));
         let sorts = sorts.collect::<Result<_>>()?;
-        let self_args = k.self_args;
-        let kvar = KVar {
-            sorts,
-            self_args,
-            cut: false,
-        };
-        if !self.arena.declare_kvar(k.name.name, kvar) {
+        let name = k.name.name;
+        let Entry::Vacant(entry) = self.kvar_names.entry(name) else {
             let msg = format!("the kvar `${}` is declared twice", k.name);
             return Err(Error::new(k.name.span, msg));
-        }
+        };
+        let kvar = KVar {
+            name,
+            sorts,
+            self_args: k.self_args,
+            cut: false,
+        };
+        entry.insert(self.arena.push_kvar(kvar));
         Ok(())
     }
 
@@ -144,7 +159,7 @@ impl Context {
 
     /// Marks the kvar `k` as cut.
     fn cut(&mut self, k: Ident) -> Result<()> {
-        let kvar = self.kvar_id(k)?;
+        let kvar = self.resolve_kvar(k)?;
         self.arena.kvar_mut(kvar).cut = true;
         Ok(())
     }
@@ -157,9 +172,10 @@ impl Context {
         self.scope.pop(params.len());
         self.resolve_facts()?;
         let body = self.build(&d.body);
-        self.arena
-            .defines
-            .insert(d.name.name, DefineFun { params, body });
+        let global = self
+            .global_id(d.name.name)
+            .expect("the definition is declared");
+        self.defines.insert(global, DefineFun { params, body });
         Ok(())
     }
 
@@ -186,7 +202,7 @@ impl Context {
             params,
             body,
         };
-        self.arena.qualifiers.push(qualifier);
+        self.qualifiers.push(qualifier);
         Ok(())
     }
 
@@ -210,7 +226,7 @@ impl Context {
             body,
             patterns,
         };
-        self.arena.axioms.push(axiom);
+        self.axioms.push(axiom);
         Ok(())
     }
 }

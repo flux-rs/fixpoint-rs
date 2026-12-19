@@ -22,7 +22,7 @@ impl Context {
     /// What the node of `e`, which isn't an application, is.
     fn node_kind(&mut self, e: &Expr) -> NodeKind {
         match &e.kind {
-            ExprKind::Var(x) => self.var_kind(e.id, *x),
+            ExprKind::Var(_) => self.var_kind(e.id),
             ExprKind::Lit(lit) => NodeKind::Lit(ir_lit(lit)),
             ExprKind::Neg(_) => NodeKind::Neg,
             ExprKind::Not(_) => NodeKind::Not,
@@ -40,13 +40,12 @@ impl Context {
         }
     }
 
-    /// The variable `name`, the node `id`.
-    fn var_kind(&mut self, id: NodeId, name: Symbol) -> NodeKind {
+    /// The variable of the node `id`.
+    fn var_kind(&mut self, id: NodeId) -> NodeKind {
         match &self.facts.vars[id] {
             Var::Local(index) => NodeKind::Bound(*index),
-            Var::Global { kind, inst } => NodeKind::Global {
-                name,
-                kind: *kind,
+            Var::Global { global, inst } => NodeKind::Global {
+                global: *global,
                 inst: self.arena.push_sorts(inst),
             },
         }

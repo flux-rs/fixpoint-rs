@@ -20,7 +20,7 @@ fn lower(cx: &mut Context, src: &str, params: u32) -> Result<String, String> {
     let sort = cx
         .lower_sort(&parse(src), params)
         .map_err(|e| e.display(src).to_string())?;
-    Ok(cx.display(sort).to_string())
+    Ok(cx.display_sort(sort).to_string())
 }
 
 fn scheme(cx: &mut Context, src: &str) -> Scheme {
@@ -31,9 +31,14 @@ fn declare(cx: &mut Context, name: &str, kind: SortCtorKind) -> SortCtor {
     cx.declare_sort_ctor(Symbol::intern(name), kind).unwrap()
 }
 
+/// The global named `name`.
+fn global(cx: &Context, name: &str) -> Global {
+    *cx.global(cx.global_id(Symbol::intern(name)).unwrap())
+}
+
 /// The global `name`, its sort instantiated with fresh variables.
 fn instance(cx: &mut Context, name: &str) -> Sort {
-    let global = cx.global(Symbol::intern(name)).unwrap();
+    let global = global(cx, name);
     let args = cx.fresh_vars(global.sort.params);
     cx.instantiate(global.sort, &args)
 }
@@ -74,7 +79,9 @@ fn lowers_sorts() {
     for (src, printed) in cases {
         assert_eq!(lower(&mut cx, src, 2).unwrap(), printed, "{src}");
     }
-    let kind = cx.sort_ctor_kind(cx.sort_ctor(Symbol::intern("a##a29r")).unwrap());
+    let kind = cx
+        .sort_ctor(cx.sort_ctor_id(Symbol::intern("a##a29r")).unwrap())
+        .kind;
     assert_eq!(kind, SortCtorKind::Opaque);
 }
 
@@ -130,12 +137,12 @@ fn lowers_schemes() {
     let s = scheme(&mut cx, "(func 2 (@(0) (Vec @(1))) @(1))");
     assert_eq!(s.params, 2);
     assert_eq!(
-        cx.display(s.sort).to_string(),
+        cx.display_sort(s.sort).to_string(),
         "(func 0 (@(0) (Vec @(1))) @(1))"
     );
     let s = scheme(&mut cx, "(func 1 () (Vec @(0)))");
     assert_eq!(s.params, 1);
-    assert_eq!(cx.display(s.sort).to_string(), "(Vec @(0))");
+    assert_eq!(cx.display_sort(s.sort).to_string(), "(Vec @(0))");
     let s = scheme(&mut cx, "(Vec int)");
     assert_eq!(s.params, 0);
     let src = "(func 1 (@(1)) int)";
@@ -151,22 +158,25 @@ fn constants() {
     let mut cx = context();
     let name = Symbol::intern("gt");
     let sort = scheme(&mut cx, "(func 1 (@(0) @(0)) bool)");
-    let global = Global {
+    let gt = Global {
+        name,
         sort,
         kind: GlobalKind::Constant,
     };
-    cx.add_global(name, global).unwrap();
-    assert_eq!(cx.global(name), Some(global));
+    let id = cx.add_global(gt).unwrap();
+    assert_eq!(cx.global_id(name), Some(id));
+    assert_eq!(*cx.global(id), gt);
     let other = Global {
+        name,
         sort: Scheme {
             params: 0,
             sort: Sort::INT,
         },
         kind: GlobalKind::Constant,
     };
-    assert_eq!(cx.add_global(name, other), Err(name));
-    assert_eq!(cx.global(name), Some(global));
-    assert_eq!(cx.global(Symbol::intern("lt")), None);
+    assert_eq!(cx.add_global(other), Err(name));
+    assert_eq!(*cx.global(id), gt);
+    assert_eq!(cx.global_id(Symbol::intern("lt")), None);
 }
 
 /// Theory signatures are input: here `Set_cup`, as S3 would give it.
@@ -177,9 +187,9 @@ fn theory_functions() {
         &mut cx,
         "(func 1 ((Set_Set @(0)) (Set_Set @(0))) (Set_Set @(0)))",
     );
+    let name = Symbol::intern("Set_cup");
     let kind = GlobalKind::Theory;
-    cx.add_global(Symbol::intern("Set_cup"), Global { sort, kind })
-        .unwrap();
+    cx.add_global(Global { name, sort, kind }).unwrap();
     let cup = instance(&mut cx, "Set_cup");
     let ints = cx.lower_sort(&parse("(Set_Set Int)"), 0).unwrap();
     let ret = cx.fresh_var();
@@ -190,7 +200,7 @@ fn theory_functions() {
 
 /// Defines `(declare-datatype Vec (par (T) ((VNil) (VCons (head T) (tail (Vec T))))))`.
 fn define_vec(cx: &mut Context) -> SortCtor {
-    let vec = cx.sort_ctor(Symbol::intern("Vec")).unwrap();
+    let vec = cx.sort_ctor_id(Symbol::intern("Vec")).unwrap();
     let field = |cx: &mut Context, name: &str, src: &str| Field {
         name: Symbol::intern(name),
         sort: cx.lower_sort(&parse(src), 1).unwrap(),
@@ -256,9 +266,13 @@ fn datatypes() {
         ),
     ];
     for (name, sort, kind) in cases {
-        let global = cx.global(Symbol::intern(name)).unwrap();
+        let global = global(&cx, name);
         assert_eq!(global.sort.params, 1, "{name}");
-        assert_eq!(cx.display(global.sort.sort).to_string(), sort, "{name}");
+        assert_eq!(
+            cx.display_sort(global.sort.sort).to_string(),
+            sort,
+            "{name}"
+        );
         assert_eq!(global.kind, kind, "{name}");
     }
     let names: Vec<_> = cx
@@ -314,7 +328,7 @@ fn mutual_datatypes() {
         cx.define_datatype(datatype, ctors).unwrap();
     }
     let node = instance(&mut cx, "node");
-    assert_eq!(cx.display(node).to_string(), "(func 0 (Forest) Tree)");
+    assert_eq!(cx.display_sort(node).to_string(), "(func 0 (Forest) Tree)");
 }
 
 #[test]
@@ -322,20 +336,21 @@ fn datatype_errors() {
     let mut cx = context();
     let name = Symbol::intern("VCons");
     let global = Global {
+        name,
         sort: Scheme {
             params: 0,
             sort: Sort::INT,
         },
         kind: GlobalKind::Constant,
     };
-    cx.add_global(name, global).unwrap();
-    let vec = cx.sort_ctor(Symbol::intern("Vec")).unwrap();
+    cx.add_global(global).unwrap();
+    let vec = cx.sort_ctor_id(Symbol::intern("Vec")).unwrap();
     let ctors = vec![DataCtor {
         name,
         fields: Vec::new(),
     }];
     assert_eq!(cx.define_datatype(vec, ctors), Err(name));
-    let set = cx.sort_ctor(Symbol::intern("Set_Set")).unwrap();
+    let set = cx.sort_ctor_id(Symbol::intern("Set_Set")).unwrap();
     assert_eq!(
         cx.define_datatype(set, Vec::new()),
         Err(Symbol::intern("Set_Set"))

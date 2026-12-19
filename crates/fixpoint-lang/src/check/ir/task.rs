@@ -1,21 +1,40 @@
-//! The elaborated items of a task: kvars, qualifiers, definitions, axioms and the constraint, whose expressions
-//! are nodes of the same [`Arena`].
+//! The elaborated task ([`Task`]): its qualifiers, definitions, axioms and constraint, which refer into its
+//! [`Arena`]; and the kvars and the nodes of the constraint, which are tables of the arena.
 
-use fixpoint_data_structures::{Idx, newtype_index};
-use indexmap::map::Entry;
+use fixpoint_data_structures::newtype_index;
+use indexmap::IndexMap;
+use rustc_hash::FxBuildHasher;
 
 use super::{Arena, Binder, ExprId};
-use crate::check::Sort;
+use crate::check::{GlobalId, Sort};
 use crate::symbol::Symbol;
 
+/// An elaborated task: its arena, and its items, which refer into the arena. Nothing in the arena refers to the
+/// items.
+#[derive(Debug)]
+pub struct Task {
+    /// The arena of the task.
+    pub arena: Arena,
+    /// The qualifiers, in order.
+    pub qualifiers: Vec<Qualifier>,
+    /// The functions defined by `define-fun`, by their globals, in order.
+    pub defines: IndexMap<GlobalId, DefineFun, FxBuildHasher>,
+    /// The axioms, in order.
+    pub axioms: Vec<Axiom>,
+    /// The root of the constraint, the conjunction of the task's `constraint` items: `(and)` if there are none.
+    pub constraint: CstrId,
+}
+
 newtype_index! {
-    /// A kvar: its index in [`Arena::kvars`].
+    /// A kvar of an [`Arena`].
     pub struct KVarId;
 }
 
 /// The declaration of a kvar.
 #[derive(Debug)]
 pub struct KVar {
+    /// Its name, without the `$`.
+    pub name: Symbol,
     /// The sorts of its arguments.
     pub sorts: Vec<Sort>,
     /// How many of the first arguments are self arguments.
@@ -113,58 +132,27 @@ pub enum Pred {
 impl Arena {
     /// The kvars, in the order of their declarations.
     pub fn kvars(&self) -> impl Iterator<Item = KVarId> + use<> {
-        (0..self.kvars.len()).map(KVarId::new)
-    }
-
-    /// The kvar named `name`, if declared.
-    pub fn kvar_id(&self, name: Symbol) -> Option<KVarId> {
-        let index = self.kvars.get_index_of(&name)?;
-        Some(KVarId::new(index))
+        self.kvars.indices()
     }
 
     /// The declaration of `kvar`.
     pub fn kvar(&self, kvar: KVarId) -> &KVar {
-        &self.kvars[kvar.index()]
+        &self.kvars[kvar]
     }
 
     /// The declaration of `kvar`, to change.
     pub(crate) fn kvar_mut(&mut self, kvar: KVarId) -> &mut KVar {
-        &mut self.kvars[kvar.index()]
+        &mut self.kvars[kvar]
     }
 
-    /// The name of `kvar`.
-    pub fn kvar_name(&self, kvar: KVarId) -> Symbol {
-        *self
-            .kvars
-            .get_index(kvar.index())
-            .expect("a kvar of this arena")
-            .0
+    /// Adds the kvar `kvar`, whose name isn't declared yet.
+    pub(crate) fn push_kvar(&mut self, kvar: KVar) -> KVarId {
+        self.kvars.push(kvar)
     }
 
     /// The node `id` of the constraint.
     pub fn cstr(&self, id: CstrId) -> &Cstr {
         &self.cstrs[id]
-    }
-
-    /// The root of the constraint of the task, the conjunction of its `constraint` items.
-    pub fn constraint(&self) -> Option<CstrId> {
-        self.constraint
-    }
-
-    /// Declares the kvar `name`, unless it is already declared; returns whether it wasn't.
-    pub(crate) fn declare_kvar(&mut self, name: Symbol, kvar: KVar) -> bool {
-        match self.kvars.entry(name) {
-            Entry::Occupied(_) => false,
-            Entry::Vacant(entry) => {
-                entry.insert(kvar);
-                true
-            }
-        }
-    }
-
-    /// Sets the root of the constraint.
-    pub(crate) fn set_constraint(&mut self, root: CstrId) {
-        self.constraint = Some(root);
     }
 
     /// Adds a node of the constraint.

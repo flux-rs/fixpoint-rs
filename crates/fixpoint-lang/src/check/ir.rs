@@ -1,4 +1,10 @@
-//! The elaborated IR: expressions whose names and sorts are resolved, in a flat [`Arena`].
+//! The elaborated IR of a task: an [`Arena`], with every table that something refers to by a handle, and a
+//! [`Task`], with the items of the task, which refer into its arena.
+//!
+//! The arena has the sorts, hash-consed, and the declarations: sort constructors, globals, the constructors of
+//! datatypes and kvars, each indexed by its handle and knowing its own name. It has the expressions, whose names and
+//! sorts are resolved, and the nodes of the constraint. Nothing in the arena refers to the items of the task, and
+//! resolving a name is up to elaboration ([`super::Context`]): the arena only maps handles to what they stand for.
 //!
 //! A node is referred to by an [`ExprId`]. Its sort and span are columns of the arena indexed by the id, and its
 //! operands are a slice of the arena's table of operands. Nodes are pushed after their operands, so ids are in
@@ -24,13 +30,13 @@
 mod print;
 mod task;
 
-pub use task::{Axiom, Cstr, CstrId, DefineFun, KVar, KVarId, Pred, QualParam, Qualifier};
+pub use task::{Axiom, Cstr, CstrId, DefineFun, KVar, KVarId, Pred, QualParam, Qualifier, Task};
 
 use fixpoint_data_structures::{IndexVec, Pool, Slice, newtype_index};
-use indexmap::IndexMap;
-use rustc_hash::FxBuildHasher;
+use indexmap::IndexSet;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use super::{GlobalKind, Sort};
+use super::{DataCtor, Global, GlobalId, Sort, SortCtor, SortCtorDecl, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{Quantifier, Span};
 
@@ -96,13 +102,11 @@ pub enum Lit {
 pub enum NodeKind {
     /// The variable bound by the `n`th innermost enclosing binder.
     Bound(u32),
-    /// A global, at the instance of its sort given by `inst`, the sorts of its parameters
+    /// A global ([`Arena::global`]), at the instance of its sort given by `inst`, the sorts of its parameters
     /// ([`Arena::sorts`]).
     Global {
-        /// Its name.
-        name: Symbol,
-        /// What it is.
-        kind: GlobalKind,
+        /// The global.
+        global: GlobalId,
         /// The sorts at which its parameters are instantiated.
         inst: Slice<Sort>,
     },
@@ -152,14 +156,26 @@ struct Node {
     operands: Slice<ExprId>,
 }
 
-/// The elaborated IR of a task: its expressions, and its items: kvars, qualifiers, definitions, axioms and the
-/// constraint ([`Cstr`]).
-#[derive(Debug, Default)]
+/// The tables of a task that are referred to by handles: sorts, declarations, expressions and the nodes of the
+/// constraint. See the module docs.
+#[derive(Debug)]
 pub struct Arena {
+    /// The sorts: [`Sort`] `n` is the `n`th.
+    pub(super) sort_kinds: IndexSet<SortKind, FxBuildHasher>,
+    /// The lists of sorts: [`SortList`](super::SortList) `n` is the `n`th.
+    pub(super) sort_lists: IndexSet<Box<[Sort]>, FxBuildHasher>,
+    /// The sort constructors.
+    pub(super) sort_ctors: IndexVec<SortCtor, SortCtorDecl>,
+    /// The globals.
+    pub(super) globals: IndexVec<GlobalId, Global>,
+    /// The constructors of the datatypes defined so far.
+    pub(super) datatypes: FxHashMap<SortCtor, Vec<DataCtor>>,
+    /// The kvars, in the order of their declarations.
+    kvars: IndexVec<KVarId, KVar>,
     /// The nodes: [`ExprId`] `n` is the `n`th.
     nodes: IndexVec<ExprId, Node>,
     /// The sorts of the nodes.
-    sorts: IndexVec<ExprId, Sort>,
+    node_sorts: IndexVec<ExprId, Sort>,
     /// The spans of the nodes.
     spans: IndexVec<ExprId, Span>,
     /// The operands of the nodes.
@@ -168,21 +184,45 @@ pub struct Arena {
     binders: Pool<Binder>,
     /// The sorts of instances of globals.
     inst_sorts: Pool<Sort>,
-    /// The kvars, by name, in the order of their declarations.
-    kvars: IndexMap<Symbol, KVar, FxBuildHasher>,
-    /// The qualifiers, in order.
-    pub qualifiers: Vec<Qualifier>,
-    /// The functions defined by `define-fun`, by name.
-    pub defines: IndexMap<Symbol, DefineFun, FxBuildHasher>,
-    /// The axioms, in order.
-    pub axioms: Vec<Axiom>,
     /// The nodes of the constraint.
     cstrs: IndexVec<CstrId, Cstr>,
-    /// The root of the constraint.
-    constraint: Option<CstrId>,
+}
+
+impl Default for Arena {
+    fn default() -> Arena {
+        Arena::new()
+    }
 }
 
 impl Arena {
+    /// An arena with the sorts `Int`, `Bool` and `Real` only.
+    pub fn new() -> Arena {
+        let mut arena = Arena {
+            sort_kinds: IndexSet::default(),
+            sort_lists: IndexSet::default(),
+            sort_ctors: IndexVec::new(),
+            globals: IndexVec::new(),
+            datatypes: FxHashMap::default(),
+            kvars: IndexVec::new(),
+            nodes: IndexVec::new(),
+            node_sorts: IndexVec::new(),
+            spans: IndexVec::new(),
+            operands: Pool::new(),
+            binders: Pool::new(),
+            inst_sorts: Pool::new(),
+            cstrs: IndexVec::new(),
+        };
+        for (sort, kind) in [
+            (Sort::INT, SortKind::Int),
+            (Sort::BOOL, SortKind::Bool),
+            (Sort::REAL, SortKind::Real),
+        ] {
+            let made = arena.mk(kind);
+            debug_assert_eq!(made, sort);
+        }
+        arena
+    }
+
     /// What `id` is.
     pub fn kind(&self, id: ExprId) -> NodeKind {
         self.nodes[id].kind
@@ -195,7 +235,7 @@ impl Arena {
 
     /// The sort of `id`, resolved.
     pub fn sort(&self, id: ExprId) -> Sort {
-        self.sorts[id]
+        self.node_sorts[id]
     }
 
     /// Where `id` is written.
@@ -223,9 +263,9 @@ impl Arena {
     ) -> ExprId {
         let operands = self.operands.push_slice(operands);
         let id = self.nodes.push(Node { kind, operands });
-        self.sorts.push(sort);
+        self.node_sorts.push(sort);
         self.spans.push(span);
-        debug_assert_eq!(self.sorts.len(), self.nodes.len());
+        debug_assert_eq!(self.node_sorts.len(), self.nodes.len());
         debug_assert_eq!(self.spans.len(), self.nodes.len());
         id
     }

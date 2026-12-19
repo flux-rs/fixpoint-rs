@@ -1,14 +1,24 @@
 //! The environment of global names: constants, functions of theories, and the constructors, selectors and testers
-//! of datatypes.
+//! of datatypes. The globals are a table of the arena, indexed by [`GlobalId`]; the context maps their names to
+//! them.
 
-use indexmap::map::Entry;
+use std::collections::hash_map::Entry;
 
-use super::{Context, Scheme, Sort, SortCtor, SortCtorKind, SortKind};
+use fixpoint_data_structures::newtype_index;
+
+use super::{Context, Scheme, Sort, SortCtor, SortCtorKind, SortKind, ir};
 use crate::symbol::Symbol;
 
-/// A global name: its sort and what it is.
+newtype_index! {
+    /// A global of an [`ir::Arena`].
+    pub struct GlobalId;
+}
+
+/// A global name: its name, its sort and what it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Global {
+    /// Its name.
+    pub name: Symbol,
     /// The sort, polymorphic for the constructors, selectors and testers of a datatype with parameters.
     pub sort: Scheme,
     /// What the name is.
@@ -22,14 +32,14 @@ pub enum GlobalKind {
     Constant,
     /// A constant of the task declared `distinct`: distinct from the other `distinct` constants.
     Distinct,
-    /// A function of the task defined by `define-fun`, whose definition is in [`Arena::defines`].
+    /// A function of the task defined by `define-fun`, whose definition is in [`Task::defines`].
     ///
-    /// [`Arena::defines`]: super::ir::Arena::defines
+    /// [`Task::defines`]: super::ir::Task::defines
     Define,
     /// A constant or function of a theory, such as `Set_cup`. Its signature is input, from the theories of the
     /// solver (PLAN S3).
     Theory,
-    /// The constructor `ctor` of `datatype` (an index into [`Context::data_ctors`]).
+    /// The constructor `ctor` of `datatype` (an index into [`ir::Arena::data_ctors`]).
     DataCtor {
         /// The datatype.
         datatype: SortCtor,
@@ -73,21 +83,34 @@ pub struct Field {
     pub sort: Sort,
 }
 
+impl ir::Arena {
+    /// The global `id`.
+    pub fn global(&self, id: GlobalId) -> &Global {
+        &self.globals[id]
+    }
+
+    /// The constructors of `datatype`, as defined by [`Context::define_datatype`]; none if it isn't defined.
+    pub fn data_ctors(&self, datatype: SortCtor) -> &[DataCtor] {
+        self.datatypes.get(&datatype).map_or(&[], Vec::as_slice)
+    }
+}
+
 impl Context {
-    /// Adds the global `name`; `Err(name)` if it is already bound, leaving it as it was.
-    pub fn add_global(&mut self, name: Symbol, global: Global) -> Result<(), Symbol> {
-        match self.globals.entry(name) {
-            Entry::Occupied(_) => Err(name),
+    /// Adds `global`; `Err` with its name if the name is already bound, leaving it as it was.
+    pub fn add_global(&mut self, global: Global) -> Result<GlobalId, Symbol> {
+        match self.global_names.entry(global.name) {
+            Entry::Occupied(_) => Err(global.name),
             Entry::Vacant(entry) => {
-                entry.insert(global);
-                Ok(())
+                let id = self.arena.globals.push(global);
+                entry.insert(id);
+                Ok(id)
             }
         }
     }
 
-    /// The global `name`, if bound.
-    pub fn global(&self, name: Symbol) -> Option<Global> {
-        self.globals.get(&name).copied()
+    /// The global named `name`, if bound.
+    pub fn global_id(&self, name: Symbol) -> Option<GlobalId> {
+        self.global_names.get(&name).copied()
     }
 
     /// Defines the constructors of `datatype`, declared with [`SortCtorKind::Datatype`], and adds their globals, as
@@ -105,8 +128,8 @@ impl Context {
         datatype: SortCtor,
         ctors: Vec<DataCtor>,
     ) -> Result<(), Symbol> {
-        let SortCtorKind::Datatype { arity } = self.sort_ctor_kind(datatype) else {
-            return Err(self.sort_ctor_name(datatype));
+        let SortCtorKind::Datatype { arity } = self.sort_ctor(datatype).kind else {
+            return Err(self.sort_ctor(datatype).name);
         };
         let params: Vec<Sort> = (0..arity).map(|i| self.mk(SortKind::Param(i))).collect();
         let me = Scheme {
@@ -116,7 +139,7 @@ impl Context {
         for (ctor, data_ctor) in (0..).zip(&ctors) {
             self.add_data_ctor(datatype, me, ctor, data_ctor)?;
         }
-        self.datatypes.insert(datatype, ctors);
+        self.arena.datatypes.insert(datatype, ctors);
         Ok(())
     }
 
@@ -158,11 +181,7 @@ impl Context {
         kind: GlobalKind,
     ) -> Result<(), Symbol> {
         let sort = Scheme { params, sort };
-        self.add_global(name, Global { sort, kind })
-    }
-
-    /// The constructors of `datatype`, as defined by [`Context::define_datatype`]; none if it isn't defined.
-    pub fn data_ctors(&self, datatype: SortCtor) -> &[DataCtor] {
-        self.datatypes.get(&datatype).map_or(&[], Vec::as_slice)
+        self.add_global(Global { name, sort, kind })?;
+        Ok(())
     }
 }

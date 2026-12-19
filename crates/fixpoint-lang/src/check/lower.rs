@@ -76,7 +76,7 @@ impl Context {
 
     /// The sort constructor `name`, declared opaque if it isn't declared.
     pub(crate) fn sort_ctor_or_opaque(&mut self, name: Symbol) -> SortCtor {
-        match self.sort_ctor(name) {
+        match self.sort_ctor_id(name) {
             Some(ctor) => ctor,
             None => self
                 .declare_sort_ctor(name, SortCtorKind::Opaque)

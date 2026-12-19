@@ -94,13 +94,13 @@ impl Context {
             self.facts.vars.insert(id, Var::Local(local.index));
             return Ok(local.sort);
         }
-        let Some(global) = self.global(x) else {
+        let Some(global) = self.global_id(x) else {
             return Err(Error::new(span, format!("unbound variable `{x}`")));
         };
-        let inst = self.fresh_vars(global.sort.params);
-        let sort = self.instantiate(global.sort, &inst);
-        let kind = global.kind;
-        self.facts.vars.insert(id, Var::Global { kind, inst });
+        let scheme = self.global(global).sort;
+        let inst = self.fresh_vars(scheme.params);
+        let sort = self.instantiate(scheme, &inst);
+        self.facts.vars.insert(id, Var::Global { global, inst });
         Ok(sort)
     }
 
@@ -147,7 +147,7 @@ impl Context {
     fn call_params(&self, f: NodeId, mut sort: Sort, args: usize) -> Vec<Sort> {
         let mut params = Vec::new();
         if let Some(Var::Global { .. }) = self.facts.vars.get(f) {
-            while let SortKind::Func { arg, ret } = self.kind(sort) {
+            while let SortKind::Func { arg, ret } = self.sort_kind(sort) {
                 params.push(arg);
                 sort = ret;
             }

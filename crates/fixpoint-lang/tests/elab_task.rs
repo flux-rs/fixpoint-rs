@@ -5,49 +5,46 @@
 mod common;
 
 use fixpoint_lang::check::Context;
-use fixpoint_lang::check::ir::{Cstr, CstrId, Pred};
+use fixpoint_lang::check::ir::{Cstr, CstrId, Pred, Task};
 use fixpoint_lang::syntax::parse;
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
-fn elaborate(src: &str) -> Result<Context, String> {
+fn elaborate(src: &str) -> Result<Task, String> {
     let task = parse(src).map_err(|err| err.display(src).to_string())?;
-    let mut cx = Context::new();
-    cx.elaborate(&task)
-        .map_err(|err| err.display(src).to_string())?;
-    Ok(cx)
+    Context::new()
+        .elaborate(&task)
+        .map_err(|err| err.display(src).to_string())
 }
 
 /// The predicates of the constraint of `src`, printed in the order of the file; a kvar application is printed
 /// `($k args)`.
 fn preds(src: &str) -> Vec<String> {
-    let cx = elaborate(src).unwrap_or_else(|err| panic!("{src}: {err}"));
+    let task = elaborate(src).unwrap_or_else(|err| panic!("{src}: {err}"));
     let mut out = Vec::new();
-    push_preds(&cx, cx.arena().constraint().unwrap(), &mut out);
+    push_preds(&task, task.constraint, &mut out);
     out
 }
 
 /// Pushes the predicates of the constraint `id` to `out`, printed in the order of the file.
-fn push_preds(cx: &Context, id: CstrId, out: &mut Vec<String>) {
-    match cx.arena().cstr(id) {
-        Cstr::Head { preds, .. } => out.extend(preds.iter().map(|p| pred(cx, p))),
-        Cstr::And(cs) => cs.iter().for_each(|&c| push_preds(cx, c, out)),
+fn push_preds(task: &Task, id: CstrId, out: &mut Vec<String>) {
+    match task.arena.cstr(id) {
+        Cstr::Head { preds, .. } => out.extend(preds.iter().map(|p| pred(task, p))),
+        Cstr::And(cs) => cs.iter().for_each(|&c| push_preds(task, c, out)),
         Cstr::Forall { guards, body, .. } => {
-            out.extend(guards.iter().map(|p| pred(cx, p)));
-            push_preds(cx, *body, out);
+            out.extend(guards.iter().map(|p| pred(task, p)));
+            push_preds(task, *body, out);
         }
     }
 }
 
 /// The predicate `p`, printed.
-fn pred(cx: &Context, p: &Pred) -> String {
-    let arena = cx.arena();
+fn pred(task: &Task, p: &Pred) -> String {
+    let arena = &task.arena;
     match p {
-        Pred::Expr(e) => arena.display(cx, *e).to_string(),
+        Pred::Expr(e) => arena.display(*e).to_string(),
         Pred::KVar { kvar, args } => {
-            let args = args
-                .iter()
-                .map(|&arg| format!(" {}", arena.display(cx, arg)));
-            format!("(${}{})", arena.kvar_name(*kvar), args.collect::<String>())
+            let args = args.iter().map(|&arg| format!(" {}", arena.display(arg)));
+            format!("(${}{})", arena.kvar(*kvar).name, args.collect::<String>())
         }
     }
 }
@@ -147,10 +144,10 @@ fn kvars() {
 #[test]
 fn qualifiers() {
     let src = "(qualif Q ((v @(0)) (z @(1)) (w Int)) (and (= v v) (>= w 0)))";
-    let cx = elaborate(src).unwrap();
-    let q = &cx.arena().qualifiers[0];
+    let task = elaborate(src).unwrap();
+    let q = &task.qualifiers[0];
     assert_eq!(q.sort_params, 2);
-    let body = cx.arena().display(&cx, q.body).to_string();
+    let body = task.arena.display(q.body).to_string();
     assert_eq!(body, "(and (= ^2 ^2) (>= ^0 0))");
     let src = "(qualif Q ((v @(0))) (>= v 0))";
     assert_eq!(error(src), "1:26: expected a number, found `@(0)`");
@@ -166,9 +163,10 @@ fn qualifiers() {
 #[test]
 fn defines() {
     let src = "(define-fun f ((x Real) (y Real)) Real (+ x y))\n(constraint ((> (f 1 2) 0)))";
-    let cx = elaborate(src).unwrap();
-    let f = &cx.arena().defines[0];
-    assert_eq!(cx.arena().display(&cx, f.body).to_string(), "(+ ^1 ^0)");
+    let task = elaborate(src).unwrap();
+    let (&global, f) = task.defines.first().unwrap();
+    assert_eq!(task.arena.global(global).name.as_str(), "f");
+    assert_eq!(task.arena.display(f.body).to_string(), "(+ ^1 ^0)");
     assert_eq!(preds(src), ["(> (f 1 2) 0)"]);
     let src = "(define-fun f ((x Int)) Bool (+ x 1))";
     assert_eq!(error(src), "1:30: cannot unify `Int` with `Bool`");
@@ -181,14 +179,11 @@ fn defines() {
 fn axioms() {
     let src = "(declare-const f (func 0 (int) int))
         (axiom (forall ((x Int)) (! (> (f x) x) :pattern ((f x)))))";
-    let cx = elaborate(src).unwrap();
-    let axiom = &cx.arena().axioms[0];
+    let task = elaborate(src).unwrap();
+    let axiom = &task.axioms[0];
+    assert_eq!(task.arena.display(axiom.body).to_string(), "(> (f ^0) ^0)");
     assert_eq!(
-        cx.arena().display(&cx, axiom.body).to_string(),
-        "(> (f ^0) ^0)"
-    );
-    assert_eq!(
-        cx.arena().display(&cx, axiom.patterns[0][0]).to_string(),
+        task.arena.display(axiom.patterns[0][0]).to_string(),
         "(f ^0)"
     );
 }
@@ -203,7 +198,8 @@ fn item_order() {
     assert_eq!(preds(src), [printed]);
 }
 
-/// A name is defined once, among constants, definitions, constructors, selectors and sorts.
+/// A name is defined once among the globals (constants, definitions, constructors, selectors and testers), and
+/// once among the sorts; a sort and a global may share a name.
 #[test]
 fn defined_twice() {
     let cases = [
@@ -231,6 +227,15 @@ fn defined_twice() {
     for (src, expected) in cases {
         assert_eq!(error(src), expected, "{src}");
     }
+    elaborate("(declare-datatype Pair ((Pair (fst Int))))\n(declare-const D Int)\n(declare-datatype D ((d)))")
+        .unwrap();
+}
+
+/// The constraint of a task without `constraint` items is the empty conjunction.
+#[test]
+fn no_constraint() {
+    let task = elaborate("(var $k (Int))").unwrap();
+    assert!(matches!(task.arena.cstr(task.constraint), Cstr::And(cs) if cs.is_empty()));
 }
 
 /// Regular datatypes: within a group of mutually recursive datatypes, they are applied to their parameters only, in
@@ -314,11 +319,12 @@ fn distinct_binders() {
 /// A cut kvar is declared, before or after the cut.
 #[test]
 fn cuts() {
-    let cx = elaborate("(cut $k)\n(var $k (Int))\n(var $j (Int))").unwrap();
+    let task = elaborate("(cut $k)\n(var $k (Int))\n(var $j (Int))").unwrap();
     let cut = |name: &str| {
-        cx.arena()
+        let arena = &task.arena;
+        arena
             .kvars()
-            .any(|k| cx.arena().kvar_name(k).as_str() == name && cx.arena().kvar(k).cut)
+            .any(|k| arena.kvar(k).name.as_str() == name && arena.kvar(k).cut)
     };
     assert!(cut("k") && !cut("j"));
     assert_eq!(error("(cut $k)"), "1:6: unbound kvar `$k`");

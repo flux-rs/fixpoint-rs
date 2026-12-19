@@ -27,9 +27,9 @@ fn context() -> Context {
     for (name, src) in GLOBALS {
         let sort = parse_one(src, |p, e| p.sort(e)).unwrap();
         let sort = cx.lower_scheme(&sort).unwrap();
+        let name = Symbol::intern(name);
         let kind = GlobalKind::Constant;
-        cx.add_global(Symbol::intern(name), Global { sort, kind })
-            .unwrap();
+        cx.add_global(Global { name, sort, kind }).unwrap();
     }
     cx
 }
@@ -41,9 +41,8 @@ fn elab(src: &str, expected: Option<Sort>) -> Result<[String; 2], String> {
     let id = cx
         .elab_expr(&e, expected)
         .map_err(|err| err.display(src).to_string())?;
-    let arena = cx.take_arena();
-    let sort = cx.display(arena.sort(id)).to_string();
-    Ok([arena.display(&cx, id).to_string(), sort])
+    let sort = cx.display_sort(cx.sort(id)).to_string();
+    Ok([cx.display(id).to_string(), sort])
 }
 
 /// Checks that each `(src, printed)` elaborates to `printed`, and each `(src, error)` of `errors` fails so.

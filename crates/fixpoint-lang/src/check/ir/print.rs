@@ -9,23 +9,20 @@ use std::fmt;
 use fixpoint_data_structures::Slice;
 
 use super::{Arena, Arith, Binder, Cmp, ExprId, Lit, NodeKind};
-use crate::check::{Context, Sort};
-use crate::symbol::Symbol;
+use crate::check::{GlobalId, Sort};
 use crate::syntax::lexer::escape;
 
 impl Arena {
-    /// `id` written in the syntax of the source, with what elaboration resolved (see the module docs). The sorts
-    /// are those of `cx`.
-    pub fn display<'a>(&'a self, cx: &'a Context, id: ExprId) -> impl fmt::Display + 'a {
-        Printer { arena: self, cx }.expr(id)
+    /// `id` written in the syntax of the source, with what elaboration resolved (see the module docs).
+    pub fn display(&self, id: ExprId) -> impl fmt::Display + '_ {
+        Printer { arena: self }.expr(id)
     }
 }
 
-/// What [`Arena::display`] prints with: the arena, and the context of its sorts.
+/// What [`Arena::display`] prints with.
 #[derive(Clone, Copy)]
 struct Printer<'a> {
     arena: &'a Arena,
-    cx: &'a Context,
 }
 
 impl<'a> Printer<'a> {
@@ -46,7 +43,7 @@ impl<'a> Printer<'a> {
 
     /// The variable of `b` and its sort, `(x sort)`.
     fn binder(self, b: Binder) -> impl fmt::Display + 'a {
-        let sort = self.cx.display(b.sort);
+        let sort = self.arena.display_sort(b.sort);
         fmt::from_fn(move |f| write!(f, "({} {sort})", b.name))
     }
 
@@ -56,15 +53,15 @@ impl<'a> Printer<'a> {
         if let Some(head) = head(kind) {
             return list(f, head, self.operands(id));
         }
-        let sort = self.cx.display(self.arena.sort(id));
+        let sort = self.arena.display_sort(self.arena.sort(id));
         match kind {
             NodeKind::Bound(n) => write!(f, "^{n}"),
-            NodeKind::Global { name, inst, .. } => self.fmt_global(f, name, inst),
+            NodeKind::Global { global, inst } => self.fmt_global(f, global, inst),
             NodeKind::Lit(lit) => self.fmt_lit(f, id, lit),
             NodeKind::Call => list(f, "", self.operands(id)),
             NodeKind::Coerce => {
                 let from = self.arena.sort(self.arena.operands(id)[0]);
-                let from = self.cx.display(from);
+                let from = self.arena.display_sort(from);
                 write!(f, "(coerce {from} {sort} {})", self.operand(id, 0))
             }
             _ => self.fmt_binder(f, id),
@@ -89,13 +86,14 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// Writes the global `name`, with the sorts of its instance `inst` if it has parameters.
+    /// Writes the name of `global`, with the sorts of its instance `inst` if it has parameters.
     fn fmt_global(
         self,
         f: &mut fmt::Formatter<'_>,
-        name: Symbol,
+        global: GlobalId,
         inst: Slice<Sort>,
     ) -> fmt::Result {
+        let name = self.arena.global(global).name;
         let sorts = self.arena.sorts(inst);
         if sorts.is_empty() {
             return write!(f, "{name}");
@@ -103,7 +101,7 @@ impl<'a> Printer<'a> {
         write!(f, "{name}[")?;
         for (i, &sort) in sorts.iter().enumerate() {
             let sep = if i > 0 { " " } else { "" };
-            write!(f, "{sep}{}", self.cx.display(sort))?;
+            write!(f, "{sep}{}", self.arena.display_sort(sort))?;
         }
         f.write_str("]")
     }
@@ -115,7 +113,7 @@ impl<'a> Printer<'a> {
             Lit::Int(text) | Lit::Real(text) => f.write_str(text.as_str()),
             Lit::Str(text) => f.write_str(&escape(text.as_str())),
             Lit::Raw(text) => {
-                let sort = self.cx.display(self.arena.sort(id));
+                let sort = self.arena.display_sort(self.arena.sort(id));
                 write!(f, "(lit {} {sort})", escape(text.as_str()))
             }
         }

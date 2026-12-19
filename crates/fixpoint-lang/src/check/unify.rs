@@ -11,7 +11,7 @@
 
 use ena::unify::{UnifyKey, UnifyValue};
 
-use super::Context;
+use super::{Context, ItemCx};
 use crate::ir::{Scheme, Sort, SortKind, SortVar};
 use crate::syntax::{Error, Result, Span};
 
@@ -78,6 +78,28 @@ impl UnifyValue for VarValue {
 }
 
 impl Context {
+    /// The body of `scheme` with `@(i)` replaced by `args[i]`: with [`ItemCx::fresh_vars`], an instance to infer.
+    /// Parameters past the end of `args` stay.
+    pub fn instantiate(&mut self, scheme: Scheme, args: &[Sort]) -> Sort {
+        self.substitute(scheme.sort, args)
+    }
+
+    /// `sort` with `@(i)` replaced by `args[i]`.
+    fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
+        if let SortKind::Param(i) = self.sort_kind(sort)
+            && let Some(&arg) = args.get(i as usize)
+        {
+            return arg;
+        }
+        let children = self.children(sort);
+        let children: Vec<Sort> = (children.into_iter())
+            .map(|child| self.substitute(child, args))
+            .collect();
+        self.with_children(sort, &children)
+    }
+}
+
+impl ItemCx<'_> {
     /// A fresh unbound inference variable.
     pub fn fresh_var(&mut self) -> Sort {
         self.new_var(false)
@@ -99,27 +121,16 @@ impl Context {
         (0..n).map(|_| self.fresh_var()).collect()
     }
 
-    /// The body of `scheme` with `@(i)` replaced by `args[i]`: with [`Context::fresh_vars`], an instance to infer.
-    /// Parameters past the end of `args` stay.
-    pub fn instantiate(&mut self, scheme: Scheme, args: &[Sort]) -> Sort {
-        self.substitute(scheme.sort, args)
-    }
-
-    /// `sort` with `@(i)` replaced by `args[i]`.
-    fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
-        if let SortKind::Param(i) = self.sort_kind(sort)
-            && let Some(&arg) = args.get(i as usize)
-        {
-            return arg;
-        }
-        self.map_children(sort, |cx, child| cx.substitute(child, args))
-    }
-
     /// `sort` with every bound inference variable inside replaced by what it is bound to, recursively: the sort it
     /// stands for, given what unification has found so far. Unbound variables stay.
     pub fn resolve(&mut self, sort: Sort) -> Sort {
         let sort = self.probe(sort);
-        self.map_children(sort, Context::resolve)
+        let children = self.children(sort);
+        let children: Vec<Sort> = children
+            .into_iter()
+            .map(|child| self.resolve(child))
+            .collect();
+        self.with_children(sort, &children)
     }
 
     /// The representative of `sort`: what its class is bound to, or the root of the class if unbound, if it is a

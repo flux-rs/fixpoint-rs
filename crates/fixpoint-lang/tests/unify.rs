@@ -2,18 +2,18 @@
 
 #![allow(clippy::unwrap_used)]
 
-use fixpoint_lang::check::Context;
+use fixpoint_lang::check::{Context, ItemCx};
 use fixpoint_lang::ir::{Scheme, Sort, SortCtor, SortCtorKind, SortKind};
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::Span;
 
 /// Unifies `a` and `b`, with the error message on failure.
-fn unify(cx: &mut Context, a: Sort, b: Sort) -> Result<(), String> {
+fn unify(cx: &mut ItemCx, a: Sort, b: Sort) -> Result<(), String> {
     cx.unify(a, b, Span::default()).map_err(|e| e.msg)
 }
 
 /// `sort`, resolved and printed.
-fn show(cx: &mut Context, sort: Sort) -> String {
+fn show(cx: &mut ItemCx, sort: Sort) -> String {
     let sort = cx.resolve(sort);
     cx.display_sort(sort).to_string()
 }
@@ -80,6 +80,7 @@ fn sort_ctors_are_declared_once() {
 #[test]
 fn variables_are_bound() {
     let Fruits { mut cx, vec, .. } = fruits();
+    let mut cx = cx.item_cx();
     let x = cx.fresh_var();
     let y = cx.fresh_var();
     let vx = cx.app(vec, &[x]).unwrap();
@@ -99,6 +100,7 @@ fn variables_are_bound() {
 #[test]
 fn bound_variables_unify_their_sorts() {
     let mut cx = Context::new();
+    let mut cx = cx.item_cx();
     let x = cx.fresh_var();
     unify(&mut cx, x, Sort::BOOL).unwrap();
     unify(&mut cx, x, Sort::BOOL).unwrap();
@@ -112,6 +114,7 @@ fn bound_variables_unify_their_sorts() {
 #[test]
 fn occurs_check() {
     let Fruits { mut cx, vec, .. } = fruits();
+    let mut cx = cx.item_cx();
     let x = cx.fresh_var();
     let vx = cx.app(vec, &[x]).unwrap();
     assert_eq!(
@@ -131,6 +134,7 @@ fn occurs_check() {
 #[test]
 fn structure() {
     let Fruits { mut cx, apple, vec } = fruits();
+    let mut cx = cx.item_cx();
     let x = cx.fresh_var();
     let y = cx.fresh_var();
     let f = cx.func(&[x, Sort::BOOL], x);
@@ -162,6 +166,7 @@ fn structure() {
 #[test]
 fn int_and_real_dont_mix() {
     let mut cx = Context::new();
+    let mut cx = cx.item_cx();
     assert_eq!(
         unify(&mut cx, Sort::INT, Sort::REAL).unwrap_err(),
         "cannot unify `Int` with `Real`"
@@ -179,6 +184,7 @@ fn int_and_real_dont_mix() {
 #[test]
 fn arity() {
     let Fruits { mut cx, apple, vec } = fruits();
+    let mut cx = cx.item_cx();
     assert_eq!(
         cx.app(vec, &[]).unwrap_err(),
         "`Vec` takes 1 sort argument, found 0"
@@ -196,6 +202,7 @@ fn arity() {
 #[test]
 fn parameters_are_rigid() {
     let mut cx = Context::new();
+    let mut cx = cx.item_cx();
     let p0 = cx.mk(SortKind::Param(0));
     let p1 = cx.mk(SortKind::Param(1));
     unify(&mut cx, p0, p0).unwrap();
@@ -214,6 +221,7 @@ fn parameters_are_rigid() {
 #[test]
 fn qual_poly_constant() {
     let mut cx = Context::new();
+    let mut cx = cx.item_cx();
     let p = cx.mk(SortKind::Param(0));
     let gt = cx.func(&[p, p], Sort::BOOL);
     let f = cx.func(&[p], Sort::INT);
@@ -239,6 +247,7 @@ fn qual_poly_constant() {
 #[test]
 fn instances_are_independent() {
     let Fruits { mut cx, vec, .. } = fruits();
+    let mut cx = cx.item_cx();
     let p = cx.mk(SortKind::Param(0));
     let vp = cx.app(vec, &[p]).unwrap();
     let scheme = Scheme {
@@ -285,6 +294,7 @@ fn instantiation_is_simultaneous() {
 #[test]
 fn reversed_variable_chains() {
     let mut cx = Context::new();
+    let mut cx = cx.item_cx();
     let vars = cx.fresh_vars(4);
     for pair in vars.windows(2).rev() {
         unify(&mut cx, pair[0], pair[1]).unwrap();
@@ -299,6 +309,7 @@ fn reversed_variable_chains() {
 #[test]
 fn numeric_variables() {
     let Fruits { mut cx, apple, vec } = fruits();
+    let mut cx = cx.item_cx();
     for sort in [Sort::INT, Sort::REAL] {
         let n = cx.fresh_numeric_var();
         unify(&mut cx, n, sort).unwrap();

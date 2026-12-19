@@ -6,15 +6,14 @@
 //! 3. the bodies of definitions, qualifiers and axioms;
 //! 4. the constraints.
 //!
-//! Each definition, qualifier, axiom and constraint is one item of [`super::elab`]: it is checked whole, resolved,
-//! and built whole. The facts are allocated once for all the nodes of the task.
+//! Each definition, qualifier, axiom and constraint is one item of [`super::elab`], elaborated by an [`ItemCx`] of
+//! its own: it is checked whole, resolved, and built whole.
 
 use std::collections::hash_map::Entry;
 
 use indexmap::IndexMap;
 
-use super::elab::Facts;
-use super::{Context, sanitize};
+use super::{Context, ItemCx, sanitize};
 use crate::ir::{
     self, Axiom, Cstr, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, KVar, QualParam,
     Qualifier, Scheme, Sort, SortCtorKind,
@@ -26,7 +25,6 @@ impl Context {
     /// Elaborates `task`, stopping at the first error, and returns it with the context's arena. Its constraint is
     /// the conjunction of its `constraint` items.
     pub fn elaborate(mut self, task: &Task) -> Result<ir::Task> {
-        self.facts = Facts::new(task.nodes);
         self.declare_sorts(task)?;
         for item in &task.items {
             self.declare_item(&item.kind)?;
@@ -35,13 +33,18 @@ impl Context {
         let mut defines = IndexMap::default();
         let mut axioms = Vec::new();
         for item in &task.items {
+            let nodes = item.nodes.clone();
             match &item.kind {
                 ItemKind::DefineFun(d) => {
-                    let (global, define) = self.elab_define(d)?;
+                    let (global, define) = ItemCx::new(&mut self, nodes, 0).elab_define(d)?;
                     defines.insert(global, define);
                 }
-                ItemKind::Qualifier(q) => qualifiers.push(self.elab_qualifier(q)?),
-                ItemKind::Axiom(a) => axioms.push(self.elab_axiom(a)?),
+                ItemKind::Qualifier(q) => {
+                    let sort_params = qualifier_sort_params(q);
+                    let mut cx = ItemCx::new(&mut self, nodes, sort_params);
+                    qualifiers.push(cx.elab_qualifier(q)?);
+                }
+                ItemKind::Axiom(a) => axioms.push(ItemCx::new(&mut self, nodes, 0).elab_axiom(a)?),
                 ItemKind::Cut(k) => self.cut(*k)?,
                 _ => {}
             }
@@ -49,7 +52,8 @@ impl Context {
         let mut roots = Vec::new();
         for item in &task.items {
             if let ItemKind::Constraint(c) = &item.kind {
-                roots.push(self.elab_constraint(c)?);
+                let mut cx = ItemCx::new(&mut self, item.nodes.clone(), 0);
+                roots.push(cx.elab_constraint(c)?);
             }
         }
         let constraint = self.push_cstr(Cstr::And(roots));
@@ -168,14 +172,16 @@ impl Context {
         self.kvar_mut(kvar).cut = true;
         Ok(())
     }
+}
 
+impl ItemCx<'_> {
     /// Elaborates the body of the definition `d`, at its result sort, and returns it with the global it defines.
     fn elab_define(&mut self, d: &syntax::DefineFun) -> Result<(GlobalId, DefineFun)> {
         let params = self.bind_locals(&d.params)?;
         let ret = self.lower_sort(&d.sort, 0)?;
         self.check_expect(&d.body, ret)?;
         self.scope.pop(params.len());
-        self.resolve_facts()?;
+        self.resolve_nodes()?;
         let body = self.build(&d.body);
         let global = self
             .global_id(d.name.name)
@@ -183,11 +189,9 @@ impl Context {
         Ok((global, DefineFun { params, body }))
     }
 
-    /// Elaborates the qualifier `q`, whose sort parameters are those its parameters' sorts mention.
+    /// Elaborates the qualifier `q`, whose sort parameters ([`qualifier_sort_params`]) are the item's.
     fn elab_qualifier(&mut self, q: &syntax::Qualifier) -> Result<Qualifier> {
         sanitize::check_distinct(q.params.iter().map(|p| p.binder.name))?;
-        let sorts = q.params.iter().map(|p| &p.binder.sort);
-        self.scope.params = sorts.map(sort_params).max().unwrap_or(0);
         let params = q.params.iter().map(|p| {
             let binder = self.bind_local(&p.binder)?;
             let wildcard = p.wildcard;
@@ -196,13 +200,12 @@ impl Context {
         let params = params.collect::<Result<Vec<_>>>()?;
         self.check_expect(&q.body, Sort::BOOL)?;
         self.scope.pop(params.len());
-        self.resolve_facts()?;
+        self.resolve_nodes()?;
         let body = self.build(&q.body);
-        let sort_params = std::mem::take(&mut self.scope.params);
         let name = q.name.name;
         Ok(Qualifier {
             name,
-            sort_params,
+            sort_params: self.sort_params,
             params,
             body,
         })
@@ -216,7 +219,7 @@ impl Context {
             self.check(e)?;
         }
         self.scope.pop(binders.len());
-        self.resolve_facts()?;
+        self.resolve_nodes()?;
         let body = self.build(&a.body);
         let patterns = a.patterns.iter().map(|pattern| {
             let exprs = pattern.iter().map(|e| self.build(e));
@@ -254,6 +257,12 @@ fn span_in(d: &syntax::DataDecl, name: Symbol) -> Span {
         }
     }
     span
+}
+
+/// The number of sort parameters of the qualifier `q`: those its parameters' sorts mention.
+fn qualifier_sort_params(q: &syntax::Qualifier) -> u32 {
+    let sorts = q.params.iter().map(|p| &p.binder.sort);
+    sorts.map(sort_params).max().unwrap_or(0)
 }
 
 /// The number of sort parameters `@(0)..@(n - 1)` that `sort` mentions: one more than the largest.

@@ -1,13 +1,13 @@
 //! Step 3 of elaboration, *build* (see [`super::elab`]): translates a checked expression into the arena, reading
-//! only the resolved facts. Operands are pushed before the nodes that use them.
+//! only the resolved tables of the item. Operands are pushed before the nodes that use them.
 
-use super::Context;
+use super::ItemCx;
 use super::elab::Var;
 use crate::ir::{Arith, Cmp, ExprId, Lit, NodeKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, BinOp, Expr, ExprKind, NodeId};
 
-impl Context {
+impl ItemCx<'_> {
     /// Pushes the nodes of `e`, and returns its root.
     pub(super) fn build(&mut self, e: &Expr) -> ExprId {
         if let ExprKind::App(f, args) = &e.kind {
@@ -32,9 +32,9 @@ impl Context {
             ExprKind::Ite(_) => NodeKind::Ite,
             ExprKind::App(..) => NodeKind::Apply,
             ExprKind::Quant(q, ..) => {
-                NodeKind::Quant(*q, self.arena.push_binders(&self.facts.binders[e.id]))
+                NodeKind::Quant(*q, self.cx.arena.push_binders(&self.node_binders[e.id]))
             }
-            ExprKind::Lam(..) => NodeKind::Lam(self.facts.binders[e.id][0]),
+            ExprKind::Lam(..) => NodeKind::Lam(self.node_binders[e.id][0]),
             ExprKind::Let(x, _) => NodeKind::Let(x.name),
             ExprKind::Coerce(..) => NodeKind::Coerce,
         }
@@ -42,11 +42,11 @@ impl Context {
 
     /// The variable of the node `id`.
     fn var_kind(&mut self, id: NodeId) -> NodeKind {
-        match &self.facts.vars[id] {
+        match &self.node_vars[id] {
             Var::Local(index) => NodeKind::Bound(*index),
             Var::Global { global, inst } => NodeKind::Global {
                 global: *global,
-                inst: self.arena.push_sorts(inst),
+                inst: self.cx.arena.push_sorts(inst),
             },
         }
     }
@@ -54,7 +54,7 @@ impl Context {
     /// `(f args..)`, the expression `e`: a call of `f` with as many arguments as the check step decided, if any,
     /// and then applications to each other argument, at the sorts of `f`'s results.
     fn build_app(&mut self, e: &Expr, f: &Expr, args: &[Expr]) -> ExprId {
-        let call = self.facts.calls[e.id];
+        let call = self.node_calls[e.id];
         let mut sort = self.fact_sort(f.id);
         let mut id = self.build(f);
         if call > 0 {

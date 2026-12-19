@@ -1,6 +1,6 @@
 //! Step 1 of elaboration, *check* (see [`super::elab`]): one walk over a parsed expression that infers the sort of
-//! each node by unification, and records it in the [`Facts`](super::elab::Facts) with what each variable refers
-//! to, which applications are calls, and the binders. Only this step scopes binders.
+//! each node by unification, and records it in the tables of the [`ItemCx`] with what each variable refers to,
+//! which applications are calls, and the binders. Only this step scopes binders.
 //!
 //! Wherever the context expects a sort, the node's sort is unified with it at the node's span. Numbers follow
 //! flux's rule ([`super::unify`]): an integer literal is of a fresh numeric sort, the operands of arithmetic and
@@ -9,18 +9,17 @@
 use std::slice;
 
 use super::elab::{NodeSort, Var};
-use super::{Context, sanitize};
+use super::{ItemCx, sanitize};
 use crate::ir::{Binder, Sort, SortKind};
 use crate::symbol::{Symbol, sym};
 use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
 
-impl Context {
+impl ItemCx<'_> {
     /// Checks `e` and the expressions in it, records their sorts, and returns the sort of `e`.
     pub(super) fn check(&mut self, e: &Expr) -> Result<Sort> {
         let sort = self.check_kind(e)?;
         let span = e.span;
-        self.facts.sorts.insert(e.id, NodeSort { sort, span });
-        self.facts.checked.push(e.id);
+        self.node_sorts.insert(e.id, NodeSort { sort, span });
         Ok(sort)
     }
 
@@ -91,7 +90,7 @@ impl Context {
     /// The variable `x`, the node `id`: bound if in scope, else global, instantiated with fresh variables.
     fn check_var(&mut self, id: NodeId, x: Symbol, span: Span) -> Result<Sort> {
         if let Some(local) = self.scope.lookup(x) {
-            self.facts.vars.insert(id, Var::Local(local.index));
+            self.node_vars.insert(id, Var::Local(local.index));
             return Ok(local.sort);
         }
         let Some(global) = self.global_id(x) else {
@@ -100,7 +99,7 @@ impl Context {
         let scheme = self.global(global).sort;
         let inst = self.fresh_vars(scheme.params);
         let sort = self.instantiate(scheme, &inst);
-        self.facts.vars.insert(id, Var::Global { global, inst });
+        self.node_vars.insert(id, Var::Global { global, inst });
         Ok(sort)
     }
 
@@ -110,7 +109,7 @@ impl Context {
         match lit {
             syntax::Lit::Bool(_) => Ok(Sort::BOOL),
             syntax::Lit::Int(_) => {
-                self.facts.lits.push(id);
+                self.int_lits.push(id);
                 Ok(self.fresh_numeric_var())
             }
             syntax::Lit::Real(_) => Ok(Sort::REAL),
@@ -118,7 +117,7 @@ impl Context {
                 let ctor = self.sort_ctor_or_opaque(sym::Str);
                 self.app(ctor, &[]).map_err(|msg| Error::new(span, msg))
             }
-            syntax::Lit::Raw(_, sort) => self.lower_sort(sort, self.scope.params),
+            syntax::Lit::Raw(_, sort) => self.lower_item_sort(sort),
         }
     }
 
@@ -129,7 +128,7 @@ impl Context {
     fn check_app(&mut self, id: NodeId, f: &Expr, args: &[Expr], span: Span) -> Result<Sort> {
         let f_sort = self.check(f)?;
         let params = self.call_params(f.id, f_sort, args.len());
-        self.facts.calls.insert(id, params.len());
+        self.node_calls.insert(id, params.len());
         for (arg, &param) in args.iter().zip(&params) {
             self.check_expect(arg, param)?;
         }
@@ -146,7 +145,7 @@ impl Context {
     /// a global and they are at most `args`, else none.
     fn call_params(&self, f: NodeId, mut sort: Sort, args: usize) -> Vec<Sort> {
         let mut params = Vec::new();
-        if let Some(Var::Global { .. }) = self.facts.vars.get(f) {
+        if let Some(Var::Global { .. }) = self.node_vars.get(f) {
             while let SortKind::Func { arg, ret } = self.sort_kind(sort) {
                 params.push(arg);
                 sort = ret;
@@ -173,7 +172,7 @@ impl Context {
         self.bind_locals(binders)?;
         self.check_expect(body, Sort::BOOL)?;
         let binders = self.scope.pop(binders.len());
-        self.facts.binders.insert(id, binders);
+        self.node_binders.insert(id, binders);
         Ok(Sort::BOOL)
     }
 
@@ -182,7 +181,7 @@ impl Context {
         let binder = self.bind_local(binder)?;
         let ret = self.check(body)?;
         self.scope.pop(1);
-        self.facts.binders.insert(id, vec![binder]);
+        self.node_binders.insert(id, vec![binder]);
         Ok(self.func(&[binder.sort], ret))
     }
 
@@ -197,8 +196,7 @@ impl Context {
 
     /// `(coerce from to e)`: `e` must be of `from`.
     fn check_coerce(&mut self, sorts: &[syntax::Sort; 2], e: &Expr) -> Result<Sort> {
-        let [from, to] =
-            [&sorts[0], &sorts[1]].map(|sort| self.lower_sort(sort, self.scope.params));
+        let [from, to] = [&sorts[0], &sorts[1]].map(|sort| self.lower_item_sort(sort));
         self.check_expect(e, from?)?;
         to
     }
@@ -211,7 +209,7 @@ impl Context {
 
     /// Binds the variable of `binder` innermost, and returns it.
     pub(crate) fn bind_local(&mut self, binder: &syntax::Binder) -> Result<Binder> {
-        let sort = self.lower_sort(&binder.sort, self.scope.params)?;
+        let sort = self.lower_item_sort(&binder.sort)?;
         let binder = Binder {
             name: binder.name.name,
             sort,

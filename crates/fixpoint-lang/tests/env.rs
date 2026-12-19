@@ -5,7 +5,7 @@
 mod common;
 
 use common::parse_one;
-use fixpoint_lang::check::Context;
+use fixpoint_lang::check::{Context, ItemCx};
 use fixpoint_lang::ir::{
     DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtor, SortCtorKind,
 };
@@ -38,7 +38,7 @@ fn global(cx: &Context, name: &str) -> Global {
 }
 
 /// The global `name`, its sort instantiated with fresh variables.
-fn instance(cx: &mut Context, name: &str) -> Sort {
+fn instance(cx: &mut ItemCx, name: &str) -> Sort {
     let global = global(cx, name);
     let args = cx.fresh_vars(global.sort.params);
     cx.instantiate(global.sort, &args)
@@ -191,6 +191,7 @@ fn theory_functions() {
     let name = Symbol::intern("Set_cup");
     let kind = GlobalKind::Theory;
     cx.add_global(Global { name, sort, kind }).unwrap();
+    let mut cx = cx.item_cx();
     let cup = instance(&mut cx, "Set_cup");
     let ints = cx.lower_sort(&parse("(Set_Set Int)"), 0).unwrap();
     let ret = cx.fresh_var();
@@ -298,6 +299,7 @@ fn qual_datatype_poly() {
         fields: vec![bval],
     }];
     cx.define_datatype(b, ctors).unwrap();
+    let mut cx = cx.item_cx();
     let bval = instance(&mut cx, "bval");
     let v = cx.lower_sort(&parse("(B int)"), 0).unwrap();
     let ret = cx.fresh_var();
@@ -328,6 +330,7 @@ fn mutual_datatypes() {
         }];
         cx.define_datatype(datatype, ctors).unwrap();
     }
+    let mut cx = cx.item_cx();
     let node = instance(&mut cx, "node");
     assert_eq!(cx.display_sort(node).to_string(), "(func 0 (Forest) Tree)");
 }

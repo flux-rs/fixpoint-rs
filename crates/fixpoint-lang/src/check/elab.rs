@@ -1,84 +1,82 @@
 //! Elaborating the expressions of an item (a definition, qualifier, axiom or constraint) into the IR of
-//! [`crate::ir`], in three steps:
+//! [`crate::ir`], in three steps, by the [`ItemCx`] of the item:
 //!
 //! 1. *check* ([`super::infer`]) walks each expression of the item once, unifying, and records what it finds about
-//!    each node in [`Facts`], tables indexed by the parser's [`NodeId`]s;
+//!    each node in tables indexed by the parser's [`NodeId`]s;
 //! 2. *resolve*, once for the item, resolves each recorded sort, binding the sort of an integer literal still open
 //!    to `Int`, and rejects any sort still open;
-//! 3. *build* ([`super::build`]) translates each expression into the arena, reading only the final facts.
+//! 3. *build* ([`super::build`]) translates each expression into the arena, reading only the final tables.
 //!
 //! No expression is checked twice, and the IR has no inference variables. The tables have an entry for each node
-//! of the task, and are allocated once: an item writes only the entries of its own nodes, so they are never
-//! cleared.
+//! of the item: the parser numbers the nodes of an item contiguously.
 
 use std::mem;
-use std::ops::Index;
+use std::ops::{Index, Range};
 
-use fixpoint_data_structures::{Idx, IndexVec};
+use fixpoint_data_structures::Idx;
 
-use super::Context;
-use crate::ir::{Binder, ExprId, GlobalId, Sort, SortKind};
+use super::{Context, ItemCx};
+use crate::ir::{ExprId, GlobalId, Sort, SortKind};
 use crate::syntax::{Error, Expr, NodeId, Result, Span};
 
-/// What the check step finds about the nodes of a task.
-#[derive(Debug, Default)]
-pub(crate) struct Facts {
-    /// The sort of each node.
-    pub(crate) sorts: NodeMap<NodeSort>,
-    /// The nodes checked since the last resolve step, in post-order.
-    pub(crate) checked: Vec<NodeId>,
-    /// What each variable refers to.
-    pub(crate) vars: NodeMap<Var>,
-    /// For each application, how many of its arguments a call takes; the others are applied one at a time.
-    pub(crate) calls: NodeMap<usize>,
-    /// The binders of each quantifier and `lam`.
-    pub(crate) binders: NodeMap<Vec<Binder>>,
-    /// The integer literals checked since the last resolve step.
-    pub(crate) lits: Vec<NodeId>,
-}
-
-impl Facts {
-    /// Empty tables for the nodes `0..nodes`.
-    pub(crate) fn new(nodes: usize) -> Facts {
-        Facts {
-            sorts: NodeMap::new(nodes),
-            vars: NodeMap::new(nodes),
-            calls: NodeMap::new(nodes),
-            binders: NodeMap::new(nodes),
-            ..Facts::default()
-        }
-    }
-}
-
-/// A table with an entry for some of the nodes of a task, indexed by [`NodeId`].
+/// A table with an entry for some of the nodes of an item, indexed by [`NodeId`].
 #[derive(Debug)]
-pub(crate) struct NodeMap<T>(IndexVec<NodeId, Option<T>>);
+pub(crate) struct NodeMap<T> {
+    /// The first node of the item.
+    start: NodeId,
+    /// The entry of each node, from `start`.
+    entries: Vec<Option<T>>,
+}
 
 impl<T> NodeMap<T> {
-    /// A table for the nodes `0..nodes`, with no entry.
-    fn new(nodes: usize) -> NodeMap<T> {
-        NodeMap((0..nodes).map(|_| None).collect())
+    /// A table for the nodes `nodes`, with no entry.
+    pub(crate) fn new(nodes: Range<NodeId>) -> NodeMap<T> {
+        let len = nodes.end.index() - nodes.start.index();
+        NodeMap {
+            start: nodes.start,
+            entries: (0..len).map(|_| None).collect(),
+        }
+    }
+
+    /// The position of the entry of the node `id`, which must be one of the table's.
+    fn position(&self, id: NodeId) -> usize {
+        id.index()
+            .checked_sub(self.start.index())
+            .filter(|&i| i < self.entries.len())
+            .expect("the node is one of the item's")
     }
 
     /// Sets the entry of the node `id` to `value`.
     pub(crate) fn insert(&mut self, id: NodeId, value: T) {
-        self.0[id] = Some(value);
+        let i = self.position(id);
+        self.entries[i] = Some(value);
     }
 
     /// The entry of the node `id`, if any.
     pub(crate) fn get(&self, id: NodeId) -> Option<&T> {
-        self.0[id].as_ref()
+        self.entries[self.position(id)].as_ref()
     }
 
     /// The entry of the node `id`, if any, to change.
     fn get_mut(&mut self, id: NodeId) -> Option<&mut T> {
-        self.0[id].as_mut()
+        let i = self.position(id);
+        self.entries[i].as_mut()
+    }
+
+    /// The entries, with their nodes, to change.
+    fn iter_mut(&mut self) -> impl Iterator<Item = (NodeId, &mut T)> {
+        let start = self.start.index();
+        let entries = self.entries.iter_mut().enumerate();
+        entries.filter_map(move |(i, entry)| Some((NodeId::new(start + i), entry.as_mut()?)))
     }
 }
 
 impl<T> Default for NodeMap<T> {
     fn default() -> Self {
-        NodeMap(IndexVec::new())
+        NodeMap {
+            start: NodeId::new(0),
+            entries: Vec::new(),
+        }
     }
 }
 
@@ -115,23 +113,26 @@ pub(crate) enum Var {
 }
 
 impl Context {
-    /// Elaborates `e` in the current scope as an item of its own, expecting a value of `expected` if given: checks,
-    /// resolves and builds it (see the module docs), and returns its root in the arena. The parser numbers the
-    /// nodes of `e` up to `e`'s own.
+    /// Elaborates `e` as an item of its own, with no variables in scope, expecting a value of `expected` if given:
+    /// checks, resolves and builds it (see the module docs), and returns its root in the arena. The parser numbers
+    /// the nodes of `e` from 0 up to `e`'s own.
     pub fn elab_expr(&mut self, e: &Expr, expected: Option<Sort>) -> Result<ExprId> {
-        self.facts = Facts::new(e.id.index() + 1);
-        let sort = self.check(e)?;
+        let nodes = NodeId::new(0)..NodeId::new(e.id.index() + 1);
+        let mut cx = ItemCx::new(self, nodes, 0);
+        let sort = cx.check(e)?;
         if let Some(expected) = expected {
-            self.unify(sort, expected, e.span)?;
+            cx.unify(sort, expected, e.span)?;
         }
-        self.resolve_facts()?;
-        Ok(self.build(e))
+        cx.resolve_nodes()?;
+        Ok(cx.build(e))
     }
+}
 
+impl ItemCx<'_> {
     /// Binds the sort of each integer literal that is still open to `Int`.
     fn default_lits(&mut self) -> Result<()> {
-        for id in mem::take(&mut self.facts.lits) {
-            let NodeSort { sort, span } = self.facts.sorts[id];
+        for id in mem::take(&mut self.int_lits) {
+            let NodeSort { sort, span } = self.node_sorts[id];
             let resolved = self.resolve(sort);
             if let SortKind::Var(_) = self.sort_kind(resolved) {
                 self.unify(sort, Sort::INT, span)?;
@@ -140,22 +141,22 @@ impl Context {
         Ok(())
     }
 
-    /// The resolve step, for the nodes checked since the last: defaults the integer literals, and resolves the
-    /// sorts of the nodes and of the instances of globals, which must be closed.
-    pub(crate) fn resolve_facts(&mut self) -> Result<()> {
+    /// The resolve step: defaults the integer literals, and resolves the sorts of the nodes and of the instances of
+    /// globals, which must be closed. Run it once the item is checked.
+    pub(crate) fn resolve_nodes(&mut self) -> Result<()> {
         self.default_lits()?;
-        let mut vars = mem::take(&mut self.facts.vars);
-        for id in mem::take(&mut self.facts.checked) {
-            let NodeSort { sort, span } = self.facts.sorts[id];
-            let sort = self.resolve_closed(sort, span)?;
-            self.facts.sorts.insert(id, NodeSort { sort, span });
+        let mut sorts = mem::take(&mut self.node_sorts);
+        let mut vars = mem::take(&mut self.node_vars);
+        for (id, NodeSort { sort, span }) in sorts.iter_mut() {
+            *sort = self.resolve_closed(*sort, *span)?;
             if let Some(Var::Global { inst, .. }) = vars.get_mut(id) {
                 for sort in inst {
-                    *sort = self.resolve_closed(*sort, span)?;
+                    *sort = self.resolve_closed(*sort, *span)?;
                 }
             }
         }
-        self.facts.vars = vars;
+        self.node_sorts = sorts;
+        self.node_vars = vars;
         Ok(())
     }
 
@@ -178,7 +179,7 @@ impl Context {
 
     /// The sort of the node `id`, as recorded.
     pub(crate) fn fact_sort(&self, id: NodeId) -> Sort {
-        self.facts.sorts[id].sort
+        self.node_sorts[id].sort
     }
 
     /// The sort of the result of applying a function of `sort` to `n` arguments: `sort` without its first `n`

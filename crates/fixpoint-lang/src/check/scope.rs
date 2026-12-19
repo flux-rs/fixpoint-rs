@@ -5,11 +5,9 @@ use rustc_hash::FxHashMap;
 use crate::ir::{Binder, Sort};
 use crate::symbol::Symbol;
 
-/// The variables bound around what is being elaborated, and the number of sort parameters `@(n)` it may mention.
+/// The variables bound around what is being elaborated.
 #[derive(Debug, Default)]
 pub(crate) struct Scope {
-    /// The number of sort parameters, those of the qualifier being elaborated.
-    pub(crate) params: u32,
     /// The binders, innermost last.
     binders: Vec<Binder>,
     /// The positions in `binders` of each name, innermost last.

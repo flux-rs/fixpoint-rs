@@ -1,7 +1,7 @@
 //! Lowering parsed sorts to sorts of a [`Context`]: resolving names of sort constructors and checking arities and
 //! parameters, with errors at the parsed spans.
 
-use super::Context;
+use super::{Context, ItemCx};
 use crate::ir::{Scheme, Sort, SortCtor, SortCtorKind, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, Result};
@@ -83,5 +83,13 @@ impl Context {
                 .declare_sort_ctor(name, SortCtorKind::Opaque)
                 .unwrap_or_else(|ctor| ctor),
         }
+    }
+}
+
+impl ItemCx<'_> {
+    /// The sort written `sort` in the item, which may mention the item's sort parameters.
+    pub(crate) fn lower_item_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
+        let params = self.sort_params;
+        self.lower_sort(sort, params)
     }
 }

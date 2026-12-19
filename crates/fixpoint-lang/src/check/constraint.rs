@@ -2,20 +2,20 @@
 //! built whole, by two walks that mirror each other. A `forall` binds its variable while its guards and body are
 //! checked, so the binders of constraints scope down the tree like those of expressions.
 
-use super::Context;
+use super::{Context, ItemCx};
 use crate::ir::{Binder, Cstr, CstrId, KVarId, Pred, Sort};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Constraint, ConstraintKind, Error, Ident, KVarApp, Result};
 
-impl Context {
+impl ItemCx<'_> {
     /// Elaborates the constraint item `c`.
     pub(crate) fn elab_constraint(&mut self, c: &Constraint) -> Result<CstrId> {
         self.check_constraint(c)?;
-        self.resolve_facts()?;
+        self.resolve_nodes()?;
         self.build_constraint(c)
     }
 
-    /// The check step for the constraint `c`, in the current scope.
+    /// The check step for the constraint `c`, with the variables in scope.
     fn check_constraint(&mut self, c: &Constraint) -> Result<()> {
         match &c.kind {
             ConstraintKind::Head { preds, .. } => self.check_preds(preds),
@@ -51,7 +51,7 @@ impl Context {
                 guards,
                 body,
             } => {
-                let sort = self.lower_sort(&binder.sort, self.scope.params)?;
+                let sort = self.lower_item_sort(&binder.sort)?;
                 let name = binder.name.name;
                 let binder = Binder { name, sort };
                 let guards = self.build_preds(guards)?;
@@ -83,18 +83,6 @@ impl Context {
         preds.collect()
     }
 
-    /// The kvar named `name`, if declared.
-    pub fn kvar_id(&self, name: Symbol) -> Option<KVarId> {
-        self.kvar_names.get(&name).copied()
-    }
-
-    /// The kvar `k`, which must be declared.
-    pub(crate) fn resolve_kvar(&self, k: Ident) -> Result<KVarId> {
-        let msg = || format!("unbound kvar `${k}`");
-        self.kvar_id(k.name)
-            .ok_or_else(|| Error::new(k.span, msg()))
-    }
-
     /// The check step for a kvar application, whose arguments are at the sorts of the kvar's declaration.
     fn check_kvar_app(&mut self, app: &KVarApp) -> Result<()> {
         let kvar = self.resolve_kvar(app.kvar)?;
@@ -117,5 +105,19 @@ impl Context {
         let kvar = self.resolve_kvar(app.kvar)?;
         let args = app.args.iter().map(|e| self.build(e)).collect();
         Ok(Pred::KVar { kvar, args })
+    }
+}
+
+impl Context {
+    /// The kvar named `name`, if declared.
+    pub fn kvar_id(&self, name: Symbol) -> Option<KVarId> {
+        self.kvar_names.get(&name).copied()
+    }
+
+    /// The kvar `k`, which must be declared.
+    pub(crate) fn resolve_kvar(&self, k: Ident) -> Result<KVarId> {
+        let msg = || format!("unbound kvar `${k}`");
+        self.kvar_id(k.name)
+            .ok_or_else(|| Error::new(k.span, msg()))
     }
 }

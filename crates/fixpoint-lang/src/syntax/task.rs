@@ -2,9 +2,12 @@
 //! docs of [`super`].
 
 use std::fmt;
+use std::ops::Range;
+
+use fixpoint_data_structures::Idx;
 
 use super::constraint::Constraint;
-use super::expr::{Binder, Expr, List};
+use super::expr::{Binder, Expr, List, NodeId};
 use super::parser::{Ident, Parser};
 use super::sexp::{SExpr, read};
 use super::sort::{Sort, SortKind, builtin};
@@ -16,8 +19,6 @@ use crate::symbol::{Symbol, sym};
 pub struct Task {
     /// The items.
     pub items: Vec<Item>,
-    /// The number of its expressions, whose [`NodeId`](super::NodeId)s are `0..nodes`.
-    pub nodes: usize,
 }
 
 /// A top-level item.
@@ -27,6 +28,8 @@ pub struct Item {
     pub kind: ItemKind,
     /// Where it is written.
     pub span: Span,
+    /// The [`NodeId`]s of its expressions. The parser numbers nodes in order, so they are contiguous.
+    pub nodes: Range<NodeId>,
 }
 
 /// The kinds of items.
@@ -259,8 +262,7 @@ impl<'a> Parser<'a> {
             }
             items.push(item);
         }
-        let nodes = self.nodes();
-        Ok(Task { items, nodes })
+        Ok(Task { items })
     }
 
     /// Parses an item.
@@ -271,8 +273,14 @@ impl<'a> Parser<'a> {
         let word = self
             .symbol(head)
             .ok_or_else(|| self.expected("an item", head))?;
+        let start = NodeId::new(self.nodes());
         if let Some(kind) = self.item_kind(word, args)? {
-            return Ok(Item { kind, span: e.span });
+            let nodes = start..NodeId::new(self.nodes());
+            return Ok(Item {
+                kind,
+                span: e.span,
+                nodes,
+            });
         }
         match USAGE.iter().find(|&&(w, _)| w == word) {
             Some((_, usage)) => Err(Error::new(e.span, format!("expected `{usage}`"))),

@@ -4,17 +4,18 @@
 //! What elaboration produces is an [`ir::Task`]: an [`ir::Arena`], which has every table that something refers to
 //! by a handle (sorts, sort constructors, globals, kvars, expressions and the nodes of the constraint), and the
 //! items that refer into it (qualifiers, definitions, axioms and the root of the constraint). A [`Context`] builds
-//! it: it owns the arena being built, the maps from names to the handles of the arena, and the state of inference,
-//! which are dropped once the task is elaborated. The context dereferences to its arena.
+//! it: it owns the arena being built and the maps from names to the handles of the arena, which are dropped once the
+//! task is elaborated. The context dereferences to its arena. Each item is elaborated by an [`ItemCx`] of its own,
+//! which has the state of inference and dereferences to the context.
 //!
 //! Elaborated sorts are separate from the parsed sorts of [`crate::syntax::sort`]: they have no spans and their names
 //! are resolved. A [`Sort`] is a `Copy` handle to a sort hash-consed in an arena, so equal sorts are equal handles.
 //! Its structure ([`SortKind`]) and its printing ([`ir::Arena::display_sort`]) go through the arena.
 //!
 //! Function sorts are curried, as in liquid-fixpoint (LF, `Types/Sorts.hs`): a function sort has one argument and a
-//! result. A sort constructor, unlike in LF, is applied to all its arguments at once, a [`SortList`](ir::SortList), and
-//! [`ir::Arena::app`] checks their number. A polymorphic sort is a [`Scheme`](ir::Scheme), whose parameters `@(i)` are
-//! [`SortKind::Param`] in its body; using it means instantiating it with fresh inference variables
+//! result. A sort constructor, unlike in LF, is applied to all its arguments at once, a [`SortList`](ir::SortList),
+//! and [`ir::Arena::app`] checks their number. A polymorphic sort is a [`Scheme`](ir::Scheme), whose parameters
+//! `@(i)` are [`SortKind::Param`] in its body; using it means instantiating it with fresh inference variables
 //! ([`SortKind::Var`]), which unification binds. The variables stay in the arena's sorts, but no sort of the IR
 //! mentions them.
 //!
@@ -39,16 +40,21 @@ mod task;
 mod unify;
 
 use std::collections::hash_map::Entry;
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, Range};
 
 use ena::unify::InPlaceUnificationTable;
+use fixpoint_data_structures::Idx;
 use rustc_hash::FxHashMap;
 
-use crate::ir::{self, GlobalId, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortVar};
+use crate::ir::{
+    self, Binder, GlobalId, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortVar,
+};
 use crate::symbol::Symbol;
+use crate::syntax::NodeId;
+use elab::{NodeMap, NodeSort, Var};
 
-/// The state of elaborating one task: the arena being built, the maps from names to its handles, and the state of
-/// inference. It dereferences to its arena.
+/// The state of elaborating one task that outlives its items: the arena being built and the maps from names to its
+/// handles. It dereferences to its arena.
 pub struct Context {
     /// The arena being built.
     arena: ir::Arena,
@@ -58,12 +64,33 @@ pub struct Context {
     global_names: FxHashMap<Symbol, GlobalId>,
     /// The kvars, by name.
     kvar_names: FxHashMap<Symbol, ir::KVarId>,
+}
+
+/// The state of elaborating one item (a definition, qualifier, axiom or constraint): inference, the scope, and what
+/// the check step finds about the item's nodes. It dereferences to the [`Context`] of the task, and is dropped once
+/// the item is built, so no inference variable outlives its item.
+///
+/// Each item numbers its inference variables from `?0`, so a sort with variables, which the arena keeps, means
+/// something only with the item that made it.
+pub struct ItemCx<'a> {
+    /// The context of the task.
+    cx: &'a mut Context,
     /// The classes of inference variables, and what each is bound to (see [`unify`]).
     vars: InPlaceUnificationTable<SortVar>,
     /// The variables in scope where elaboration is.
     scope: scope::Scope,
-    /// What the check step found about the nodes of the item being elaborated.
-    facts: elab::Facts,
+    /// The number of sort parameters `@(n)` the item may mention: those of a qualifier, none for other items.
+    sort_params: u32,
+    /// The sort of each node.
+    node_sorts: NodeMap<NodeSort>,
+    /// What each variable refers to.
+    node_vars: NodeMap<Var>,
+    /// For each application, how many of its arguments a call takes; the others are applied one at a time.
+    node_calls: NodeMap<usize>,
+    /// The binders of each quantifier and `lam`.
+    node_binders: NodeMap<Vec<Binder>>,
+    /// The integer literals, whose sorts default to `Int`.
+    int_lits: Vec<NodeId>,
 }
 
 impl Default for Context {
@@ -94,10 +121,13 @@ impl Context {
             sort_ctor_names: FxHashMap::default(),
             global_names: FxHashMap::default(),
             kvar_names: FxHashMap::default(),
-            vars: InPlaceUnificationTable::new(),
-            scope: scope::Scope::default(),
-            facts: elab::Facts::default(),
         }
+    }
+
+    /// A context for an item with no expressions and no sort parameters: for inference on sorts alone.
+    pub fn item_cx(&mut self) -> ItemCx<'_> {
+        let none = NodeId::new(0)..NodeId::new(0);
+        ItemCx::new(self, none, 0)
     }
 
     /// The sorts inside `sort`: the arguments of an application, or the argument and result of a function.
@@ -109,18 +139,18 @@ impl Context {
         }
     }
 
-    /// `sort` with each sort inside replaced by its image by `f`.
-    fn map_children(&mut self, sort: Sort, mut f: impl FnMut(&mut Context, Sort) -> Sort) -> Sort {
+    /// `sort` with the sorts inside, as [`Context::children`] lists them, replaced by `children`.
+    fn with_children(&mut self, sort: Sort, children: &[Sort]) -> Sort {
         match self.sort_kind(sort) {
-            SortKind::App { ctor, args } => {
-                let args = self.args(args).to_vec();
-                let args: Vec<Sort> = args.into_iter().map(|arg| f(self, arg)).collect();
-                self.mk_app(ctor, &args)
-            }
-            SortKind::Func { arg, ret } => {
-                let arg = f(self, arg);
-                let ret = f(self, ret);
-                self.mk(SortKind::Func { arg, ret })
+            SortKind::App { ctor, .. } => self.mk_app(ctor, children),
+            SortKind::Func { .. } => {
+                let [arg, ret] = children else {
+                    unreachable!("a function sort has two children")
+                };
+                self.mk(SortKind::Func {
+                    arg: *arg,
+                    ret: *ret,
+                })
             }
             _ => sort,
         }
@@ -146,5 +176,36 @@ impl Context {
     /// The sort constructor named `name`, if declared.
     pub fn sort_ctor_id(&self, name: Symbol) -> Option<SortCtor> {
         self.sort_ctor_names.get(&name).copied()
+    }
+}
+
+impl<'a> ItemCx<'a> {
+    /// A context for an item of `cx` whose nodes are `nodes` and whose sort parameters are `@(0)..@(sort_params - 1)`.
+    fn new(cx: &'a mut Context, nodes: Range<NodeId>, sort_params: u32) -> ItemCx<'a> {
+        ItemCx {
+            cx,
+            vars: InPlaceUnificationTable::new(),
+            scope: scope::Scope::default(),
+            sort_params,
+            node_sorts: NodeMap::new(nodes.clone()),
+            node_vars: NodeMap::new(nodes.clone()),
+            node_calls: NodeMap::new(nodes.clone()),
+            node_binders: NodeMap::new(nodes),
+            int_lits: Vec::new(),
+        }
+    }
+}
+
+impl Deref for ItemCx<'_> {
+    type Target = Context;
+
+    fn deref(&self) -> &Context {
+        self.cx
+    }
+}
+
+impl DerefMut for ItemCx<'_> {
+    fn deref_mut(&mut self) -> &mut Context {
+        self.cx
     }
 }

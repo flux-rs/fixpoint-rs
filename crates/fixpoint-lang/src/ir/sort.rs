@@ -58,7 +58,7 @@ pub enum SortKind {
     },
 }
 
-/// An inference variable of elaboration ([`Context`](crate::check::Context)), the key of its union-find.
+/// An inference variable of the elaboration of an item ([`ItemCx`](crate::check::ItemCx)), the key of its union-find.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SortVar(u32);
 
@@ -122,7 +122,7 @@ impl Arena {
     }
 
     /// What `sort` is. An inference variable stays one even if it is bound: see
-    /// [`Context::resolve`](crate::check::Context::resolve).
+    /// [`ItemCx::resolve`](crate::check::ItemCx::resolve).
     pub fn sort_kind(&self, sort: Sort) -> SortKind {
         self.sort_kinds[sort.index()]
     }
@@ -173,7 +173,7 @@ impl Arena {
     }
 
     /// `sort` written as in the source, with inference variables written `?n`, bound or not:
-    /// [resolve](crate::check::Context::resolve) it first to see what they stand for. Parts shared within the sort
+    /// [resolve](crate::check::ItemCx::resolve) it first to see what they stand for. Parts shared within the sort
     /// are written each time they occur.
     pub fn display_sort(&self, sort: Sort) -> impl fmt::Display + '_ {
         fmt::from_fn(move |f| self.fmt_sort(f, sort))

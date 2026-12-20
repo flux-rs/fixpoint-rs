@@ -23,9 +23,9 @@ use crate::{BinderId, Constraint, CstrId, Dep, KVarApp, KVarId, Lang, NodeKind, 
 pub enum Padding {
     /// Share only the binders that every occurrence passes as its last arguments. This is the standard meaning of
     /// Horn constraints.
-    #[default]
     Explicit,
     /// Share every binder above the LCA of the occurrences, as LF does.
+    #[default]
     Scope,
 }
 

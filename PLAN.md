@@ -51,7 +51,7 @@ crates/
 | One solver round trip per candidate qualifier | Optionally one query for all candidates of a head, with models to discard many at once (F3), kept if B1 shows it pays off |
 | Expressions are printed as trees; only binder predicates are named once (`bind$i`) | Repeated closed subterms are named once per solver session with `:named` (1.7) |
 | Every constraint resends its full left-hand side | Solver scopes follow the tree, so sibling heads share their prefix (F4) |
-| Kvars are always padded with the scope during fusion | `Padding::Explicit` by default, `Padding::Scope` on request (1.5) |
+| Kvars are always padded with the scope during fusion | `Padding::Scope` by default, `Padding::Explicit` on request (1.5) |
 | One expression type with casts, kvars, substitutions and elaboration artefacts | Parsed AST and elaborated IR are different types; kvars are part of constraints, not expressions |
 | `Int` mixes with `Real` and with `numeric` sorts, and elaboration inserts conversions, to accommodate Liquid Haskell's overloaded literals | flux's rule: integer literals and arithmetic get numeric sort variables, which only `Int` or `Real` solves, and `Int` never mixes with `Real` (L3) |
 | Failures are thrown from anywhere and share an exit code with "unsafe" | `Result` everywhere; *safe*, *unsafe* and *error* are distinct outcomes |
@@ -178,7 +178,7 @@ occurrence is at its implication node). Given `ρ(κ)`, the cube of a head is th
 
 Cubes refer to tree nodes by id; nothing is copied. Padding only decides `ρ(κ)`:
 
-- **`Padding::Explicit` (default).** A binder is *passed* if every occurrence of `κ` has it as an argument at the
+- **`Padding::Explicit`.** A binder is *passed* if every occurrence of `κ` has it as an argument at the
   same position. Any position will do, so no argument order is assumed. Walk down from the root towards the LCA,
   one `forall` at a time, and stop at the first binder that isn't passed. `ρ(κ)` is where the walk stops.
   Arguments are recognised with `Lang::as_var`, and compared as variables, which identify binders since they are
@@ -187,9 +187,15 @@ Cubes refer to tree nodes by id; nothing is copied. Padding only decides `ρ(κ)
   Sharing a passed binder is the same as equating it through its argument, so this is the standard CHC meaning:
   `κ` carries information only through its declared arguments. A binder that isn't passed ends up below `ρ(κ)` and
   is existential. The result is correct for any input; input that isn't well-scoped only costs more.
-- **`Padding::Scope`.** `ρ(κ)` is the LCA. The binders above it are shared whether they are passed or not. This is
-  equivalent to adding them all as arguments, and is what LF does (`kvScopes` in `Solver/Eliminate.hs`, `cubePred`
-  in `Solver/Solution.hs`).
+- **`Padding::Scope` (default).** `ρ(κ)` is the LCA. The binders above it are shared whether they are passed or
+  not. This is equivalent to adding them all as arguments, and is what LF does (`kvScopes` in `Solver/Eliminate.hs`,
+  `cubePred` in `Solver/Solution.hs`).
+
+  It is the default because it is much cheaper on flux's constraints, which aren't always well-scoped. With
+  `Explicit`, a chain of eliminated kvars whose `ρ(κ)` stops above the LCA copies binders into every cube, and the
+  solution grows exponentially with the chain. On the corpus (`tests/corpus`), `Explicit` takes 48.9 s in all
+  against 9.8 s for `Scope`, and `rv32i.pmp-…-configure_region_pair` takes 22 s against 0.84 s. `Scope` also proves
+  `kernel.debug-panic_blink_forever`, which `Explicit` doesn't.
 
 **Well-scoped input** is input on which every occurrence of `κ` passes all the binders above the LCA. The paper
 puts them last, innermost first; flux puts them last, outermost first (`KVarGen::fresh`); either works. There the
@@ -210,8 +216,8 @@ LCA but not passed:
 
 **Effect on the regression suite.** I rewrote every test so that no two heads share binders (which removes padding) and
 ran LF on the result (`experiments/02-padding`). Exactly two verdicts changed: `pos/constant.smt2` and
-`pos/icfp17-ex2.smt2`. Those two need `Padding::Scope`, which they set with `(set-option :padding scope)` (L2); every
-other test should pass with the default.
+`pos/icfp17-ex2.smt2`. Those two need `Padding::Scope`, and set it with `(set-option :padding scope)` (L2) so that
+they pass under either default.
 
 Padding applies only to eliminated kvars. Cut kvars always range over their declared arguments, in both paddings
 and in LF, so on input that isn't well-scoped LF's verdict can depend on whether a kvar is cut.
@@ -802,7 +808,7 @@ and a datatype with SMT-LIB's syntax, `par` included. Kvar applications occur on
 Options use SMT-LIB's command syntax, with our own options and typed values, one way to write each:
 
 - `(set-option :eliminate-non-cut true|false)`, by default `true`: the kvars that aren't cut are eliminated.
-- `(set-option :padding explicit|scope)`, by default `explicit` (1.5).
+- `(set-option :padding explicit|scope)`, by default `scope` (1.5).
 - `(set-option :scrape none|head|both)`, by default `none` (F5).
 - `(set-option :higher-order-qualifiers true|false)`, by default `false` (F1).
 
@@ -956,8 +962,8 @@ and intended differences are listed in the repository with reasons.
 
 Work can start with these defaults. Each is cheap to change before the task in brackets.
 
-1. **Explicit padding fails two LF tests** (`pos/constant`, `pos/icfp17-ex2`), which therefore run with
-   `Padding::Scope`. [P1]
+1. **`Padding::Scope` is the default**, as in LF, since `Explicit` blows up on flux's constraints (1.5). `Explicit`
+   also fails two LF tests (`pos/constant`, `pos/icfp17-ex2`). [P1]
 2. **`define` and `match` are rejected**, since they only exist for PLE. `neg/irregular_adt_00` has its `define`
    removed. [P1]
 3. **Kvars with self arguments start from all candidates, not from `false`**, as in LF. Starting from `false` would be

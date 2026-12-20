@@ -64,11 +64,10 @@ fixpoint-rs 0.44 s) and `tock/rv32i/rv32i.pmp-permissions_to_pmpcfg` (0.41 s, 0.
 (`target/release/fixpoint`, or `FIXPOINT_RS`) on every query and prints each whose outcome differs from its directive.
 Options after `--` go to fixpoint-rs: `./check.sh tock -- --solver cvc5`.
 
-On 2026-12-20, 1434 of 1459 queries agree. The 25 others have known causes:
+On 2026-12-20, 1435 of 1459 queries agree. The 24 others have known causes:
 
 | Queries | Cause |
 |---|---|
 | 18 in `flux/` | Function sorts, which the lang rejects until L6. |
 | 5 in `flux/` (`scrape00`, `scrape01`, `ptr_to_ref_join`) | They set `:scrape both`, and scraping (F5) isn't implemented. |
 | `flux/pos/user_qualifiers/wildcard00` | A wildcard qualifier (F6). |
-| `tock/kernel/kernel.debug-panic_blink_forever` | Padding: it is proved with `--padding scope` (PLAN 1.5). |

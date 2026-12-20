@@ -155,7 +155,7 @@ pub enum TaskOption {
     /// `:eliminate-non-cut true|false`: whether the kvars that aren't cut are solved exactly, by elimination, rather
     /// than by predicate abstraction. By default, `true`.
     EliminateNonCut(bool),
-    /// `:padding explicit|scope` (PLAN 1.5). By default, `explicit`.
+    /// `:padding explicit|scope` (PLAN 1.5). By default, `scope`.
     Padding(Padding),
     /// `:scrape none|head|both`: where qualifiers are scraped from (F5). By default, `none`.
     Scrape(Scrape),

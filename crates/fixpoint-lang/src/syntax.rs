@@ -121,7 +121,7 @@
 //!
 //! - `:eliminate-non-cut`: whether the kvars that aren't cut are solved exactly, by elimination (`true`, the
 //!   default), or, like the cut ones, by predicate abstraction (`false`).
-//! - `:padding`: the [`Padding`] of eliminated kvars, `explicit` (the default) or `scope` (PLAN 1.5).
+//! - `:padding`: the [`Padding`] of eliminated kvars, `scope` (the default) or `explicit` (PLAN 1.5).
 //! - `:scrape`: where qualifiers are scraped from: `none` (the default), `head`s, or `both` heads and guards (F5).
 //! - `:higher-order-qualifiers`: whether qualifier parameters range over function-sorted arguments too (F1); by
 //!   default, `false`. It replaces LF's `--allowhoqs`; LF's `--allowho` has no equivalent, since higher-order

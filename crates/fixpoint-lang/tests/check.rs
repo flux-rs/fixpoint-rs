@@ -106,10 +106,12 @@ fn recursive_define() {
 
 /// A kvar used in the cube of another refers to the cube's binders for the binders it shares. Here `$k` shares `b`,
 /// which is existential in the cube of `$k2`, so `$k2 x` holds with `x = 0` whatever `b` is, and the last head
-/// doesn't hold. Reading `$k`'s `b` as the outer `b` would make `$k2 x` false and prove the head.
+/// doesn't hold. Reading `$k`'s `b` as the outer `b` would make `$k2 x` false and prove the head. It needs explicit
+/// padding: with scope padding, `$k2` shares `b` too, and the head holds.
 #[test]
 fn eliminated_in_cube() {
-    let src = "(var $k (Int))
+    let src = "(set-option :padding explicit)
+(var $k (Int))
 (var $k2 (Int))
 (constraint (forall ((b Int)) (and
   (=> ((= b 0)) ($k b))

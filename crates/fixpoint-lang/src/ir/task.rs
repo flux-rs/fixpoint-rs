@@ -35,7 +35,7 @@ pub struct Options {
     /// Whether the kvars that aren't cut are eliminated, rather than solved by predicate abstraction. By default,
     /// `true`.
     pub eliminate_non_cut: bool,
-    /// The padding of eliminated kvars (PLAN 1.5). By default, [`Padding::Explicit`].
+    /// The padding of eliminated kvars (PLAN 1.5). By default, [`Padding::Scope`].
     pub padding: Padding,
     /// Where qualifiers are scraped from (F5). By default, [`Scrape::None`].
     pub scrape: Scrape,
@@ -69,7 +69,7 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             eliminate_non_cut: true,
-            padding: Padding::Explicit,
+            padding: Padding::Scope,
             scrape: Scrape::None,
             higher_order_qualifiers: false,
         }

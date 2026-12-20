@@ -24,7 +24,7 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             eliminate_non_cut: true,
-            padding: Padding::Explicit,
+            padding: Padding::Scope,
             higher_order_qualifiers: false,
         }
     }

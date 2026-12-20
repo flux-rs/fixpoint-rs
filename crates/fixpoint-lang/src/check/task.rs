@@ -285,6 +285,10 @@ fn sort_params(sort: &syntax::Sort) -> u32 {
             sorts.map(sort_params).fold(0, u32::max)
         }
         SortKind::App(_, args) => args.iter().map(sort_params).fold(0, u32::max),
-        SortKind::Int | SortKind::Bool | SortKind::Real | SortKind::BitVec(_) => 0,
+        SortKind::Int
+        | SortKind::Bool
+        | SortKind::Real
+        | SortKind::String
+        | SortKind::BitVec(_) => 0,
     }
 }

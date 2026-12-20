@@ -519,7 +519,11 @@ impl<'a> Parser<'a> {
 /// the `i`th by `@(i)`. A field names the parameters; it can't write a sort variable.
 fn bind_params(sort: &mut Sort, params: &[Ident]) -> Result<()> {
     match &mut sort.kind {
-        SortKind::Int | SortKind::Bool | SortKind::Real | SortKind::BitVec(_) => Ok(()),
+        SortKind::Int
+        | SortKind::Bool
+        | SortKind::Real
+        | SortKind::String
+        | SortKind::BitVec(_) => Ok(()),
         SortKind::Var(_) => Err(Error::new(
             sort.span,
             "the fields of a datatype name its sort parameters, declared with `par`",

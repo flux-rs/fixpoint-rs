@@ -6,7 +6,8 @@
 //! its value, and a qualifier or definition body starts with the terms of its arguments. The variables of the
 //! constraint's `forall`s get their terms from the core's [`Env`].
 //!
-//! The sorts and functions of the theories are the solver's own ([`TheorySort`], [`TheoryFun`]). An opaque sort,
+//! The sorts and functions of the theories are the solver's own (`Array`, `Set`, `String`, bitvectors, and
+//! [`TheoryFun`]). An opaque sort,
 //! one the task uses but never declares, is encoded as follows:
 //!
 //! - With no arguments, it is an uninterpreted sort.
@@ -26,7 +27,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::{
     Arena, Arith, Axiom, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Indexed, Lit, NodeKind,
-    Qualifier, Sort, SortCtor, SortCtorKind, SortKind, Task, TheoryFun, TheorySort, VarId,
+    Qualifier, Sort, SortCtor, SortCtorKind, SortKind, Task, TheoryFun, VarId,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{Quantifier, Span};
@@ -303,6 +304,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 NonZeroU32::new(n).expect("elaboration makes bitvectors of at least one bit"),
             ),
             SortKind::Real => FieldSort::Real,
+            SortKind::String => FieldSort::String,
             SortKind::Param(n) => match params {
                 Params::Datatype => FieldSort::Param(n),
                 Params::Inst(inst) => match inst.get(n as usize) {
@@ -330,7 +332,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                         FieldSort::App(self.opaque_sort(ctor, cx)?, vec![])
                     }
                     SortCtorKind::Opaque => FieldSort::Int,
-                    SortCtorKind::Theory(TheorySort::Array) => {
+                    SortCtorKind::Array => {
                         let [k, v] = args else {
                             unreachable!("elaboration checks the arity of theory sorts")
                         };
@@ -338,13 +340,12 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                         let v = self.field_sort(*v, group, params, cx)?;
                         FieldSort::array(k, v)
                     }
-                    SortCtorKind::Theory(TheorySort::Set) => {
+                    SortCtorKind::Set => {
                         let [a] = args else {
                             unreachable!("elaboration checks the arity of theory sorts")
                         };
                         FieldSort::Set(Box::new(self.field_sort(*a, group, params, cx)?))
                     }
-                    SortCtorKind::Theory(TheorySort::String) => FieldSort::String,
                 }
             }
         })
@@ -861,6 +862,7 @@ impl Arena {
             SortKind::Int
             | SortKind::Bool
             | SortKind::Real
+            | SortKind::String
             | SortKind::BitVec(_)
             | SortKind::Param(_)
             | SortKind::Var(_) => {}

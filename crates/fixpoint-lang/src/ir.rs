@@ -43,7 +43,7 @@ pub use sort::{
     Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst, SortVar,
 };
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
-pub use theory::{Indexed, TheoryFun, TheorySort};
+pub use theory::{Indexed, TheoryFun};
 
 use std::fmt;
 
@@ -297,6 +297,7 @@ impl Arena {
             (Sort::INT, SortKind::Int),
             (Sort::BOOL, SortKind::Bool),
             (Sort::REAL, SortKind::Real),
+            (Sort::STRING, SortKind::String),
         ] {
             let made = arena.mk(kind);
             debug_assert_eq!(made, sort);

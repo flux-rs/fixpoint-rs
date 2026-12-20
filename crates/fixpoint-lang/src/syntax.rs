@@ -38,8 +38,8 @@
 //! name ::= symbol                                   except the keywords (below)
 //! ```
 //!
-//! `Int`, `Bool` and `Real` (also `int`, `bool`, `real`) are built in, and so are bitvectors. Every other name, such
-//! as `String`, `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing.
+//! `Int`, `Bool`, `Real` (also `int`, `bool`, `real`) and `String` are built in, and so are bitvectors. Every other
+//! name, such as `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing.
 //!
 //! # Expressions
 //!

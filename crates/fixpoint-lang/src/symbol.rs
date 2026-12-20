@@ -194,6 +194,8 @@ symbols! {
         Real: "Real",
         String: "String",
         BitVec: "BitVec",
+        Array: "Array",
+        Set: "Set",
         int: "int",
         bool: "bool",
         real: "real",

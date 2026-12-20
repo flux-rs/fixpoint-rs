@@ -8,7 +8,6 @@ use common::parse_one;
 use fixpoint_lang::check::{Context, ItemCx};
 use fixpoint_lang::ir::{
     DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtor, SortCtorKind, TheoryFun,
-    TheorySort,
 };
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::{self, Span};
@@ -178,10 +177,7 @@ fn constants() {
 fn theory_functions() {
     let mut cx = context();
     let array = cx.sort_ctor_id(Symbol::intern("Array")).unwrap();
-    assert_eq!(
-        cx.sort_ctor(array).kind,
-        SortCtorKind::Theory(TheorySort::Array)
-    );
+    assert_eq!(cx.sort_ctor(array).kind, SortCtorKind::Array);
     let select = global(&cx, "select");
     assert_eq!(select.kind, GlobalKind::Theory(TheoryFun::Select));
     let mut cx = cx.item_cx();

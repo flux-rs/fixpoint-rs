@@ -529,8 +529,9 @@ The `bv*` operations keep their names. `ubv_to_int` takes its width from its arg
 (`(_ BitVec 32)`) and functions (`((_ extract 7 0) x)`). Bitvector literals are `#x..`, `#b..` and `(_ bvN w)`;
 `lit` goes, and `_` is a keyword.
 
-**Elaboration.** The theory sorts and functions are predeclared, from a table in the lang that also says how each
-is encoded. Bitvectors:
+**Elaboration.** A theory sort that takes sorts is a sort constructor, `SortCtorKind::Array` or `Set`, which every
+context declares first; one that takes none or takes numbers is a sort kind, `SortKind::String` or `BitVec(n)`. The
+theory functions are predeclared from a table in the lang (`TheoryFun`). Bitvectors:
 
 - `(_ BitVec n)` is a sort of its own, `SortKind::BitVec(n)`: no width appears as a sort argument.
 - An unbound inference variable has a class: any sort, numeric (`Int` or `Real`, as now) or bitvector (any

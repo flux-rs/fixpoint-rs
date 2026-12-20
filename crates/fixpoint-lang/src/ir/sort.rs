@@ -5,7 +5,7 @@ use std::fmt;
 
 use fixpoint_data_structures::{Idx, newtype_index};
 
-use super::{Arena, TheorySort};
+use super::Arena;
 use crate::symbol::Symbol;
 
 newtype_index! {
@@ -21,6 +21,8 @@ impl Sort {
     pub const BOOL: Sort = Sort(1);
     /// `Real`.
     pub const REAL: Sort = Sort(2);
+    /// `String`.
+    pub const STRING: Sort = Sort(3);
 }
 
 newtype_index! {
@@ -37,6 +39,8 @@ pub enum SortKind {
     Bool,
     /// `Real`.
     Real,
+    /// `String`.
+    String,
     /// `(_ BitVec n)`: bitvectors of `n` bits, at least one.
     BitVec(u32),
     /// The parameter `@(n)` of the enclosing [`Scheme`], qualifier or datatype. It is rigid: it unifies only with
@@ -44,7 +48,7 @@ pub enum SortKind {
     Param(u32),
     /// An inference variable, which unification may bind.
     Var(SortVar),
-    /// A sort constructor applied to its arguments, none for a sort such as `String`.
+    /// A sort constructor applied to its arguments, none for a sort such as an opaque `Obj`.
     App {
         /// The sort constructor.
         ctor: SortCtor,
@@ -77,7 +81,7 @@ impl SortVar {
 }
 
 newtype_index! {
-    /// A sort constructor of an [`Arena`]: a datatype, a sort of a theory, or an opaque sort.
+    /// A sort constructor of an [`Arena`]: a datatype, `Array` or `Set` of the theories, or an opaque sort.
     pub struct SortCtor;
 }
 
@@ -95,13 +99,27 @@ pub struct SortCtorDecl {
 pub enum SortCtorKind {
     /// An uninterpreted sort, taking any number of arguments, as LF treats any name it doesn't know.
     Opaque,
-    /// A sort constructor of a theory, such as `Array`.
-    Theory(TheorySort),
+    /// `(Array k v)`, of the theory `ArraysEx`.
+    Array,
+    /// `(Set a)`: sets as cvc5 has them, which are finite.
+    Set,
     /// A datatype with `arity` parameters.
     Datatype {
         /// The number of parameters.
         arity: u32,
     },
+}
+
+impl SortCtorKind {
+    /// Returns the number of arguments the constructor takes. `None` for an opaque sort, which takes any number.
+    pub fn arity(self) -> Option<u32> {
+        match self {
+            SortCtorKind::Opaque => None,
+            SortCtorKind::Array => Some(2),
+            SortCtorKind::Set => Some(1),
+            SortCtorKind::Datatype { arity } => Some(arity),
+        }
+    }
 }
 
 /// A polymorphic sort `(func params ..)`: `sort` may mention the parameters `@(0)..@(params - 1)`. A monomorphic
@@ -151,7 +169,8 @@ impl Arena {
             (SortKind::Param(n), _) => su.bind(n, sort),
             (SortKind::Int, SortKind::Int)
             | (SortKind::Bool, SortKind::Bool)
-            | (SortKind::Real, SortKind::Real) => true,
+            | (SortKind::Real, SortKind::Real)
+            | (SortKind::String, SortKind::String) => true,
             (SortKind::BitVec(n), SortKind::BitVec(m)) => n == m,
             (SortKind::App { ctor: c, args: ps }, SortKind::App { ctor: d, args: ss }) => {
                 // The same constructor takes the same number of arguments.
@@ -196,12 +215,7 @@ impl Arena {
     /// `ctor` applied to `args`; `Err` with a message if a theory sort or datatype takes another number of
     /// arguments.
     pub fn app(&mut self, ctor: SortCtor, args: &[Sort]) -> Result<Sort, String> {
-        let arity = match self.sort_ctor(ctor).kind {
-            SortCtorKind::Theory(theory) => Some(theory.arity()),
-            SortCtorKind::Datatype { arity } => Some(arity),
-            SortCtorKind::Opaque => None,
-        };
-        if let Some(arity) = arity
+        if let Some(arity) = self.sort_ctor(ctor).kind.arity()
             && arity as usize != args.len()
         {
             let name = self.sort_ctor(ctor).name;
@@ -248,6 +262,7 @@ impl Arena {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
             SortKind::Real => f.write_str("Real"),
+            SortKind::String => f.write_str("String"),
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
             SortKind::Param(n) => write!(f, "@({n})"),
             SortKind::Var(SortVar(n)) => write!(f, "?{n}"),

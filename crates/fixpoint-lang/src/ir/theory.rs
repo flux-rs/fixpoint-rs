@@ -1,39 +1,6 @@
-//! The sorts and functions of the SMT-LIB theories that a task may use, by their SMT-LIB names (PLAN S3). A
-//! [`Context`](crate::check::Context) declares all of them before any item of a task.
-
-/// A sort constructor of a theory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TheorySort {
-    /// `(Array k v)`, of `ArraysEx`.
-    Array,
-    /// `(Set a)`: sets as cvc5 has them, which are finite.
-    Set,
-    /// `String`, of `Strings`.
-    String,
-}
-
-impl TheorySort {
-    /// Every sort constructor of the theories.
-    pub const ALL: [TheorySort; 3] = [TheorySort::Array, TheorySort::Set, TheorySort::String];
-
-    /// Returns its SMT-LIB name.
-    pub fn name(self) -> &'static str {
-        match self {
-            TheorySort::Array => "Array",
-            TheorySort::Set => "Set",
-            TheorySort::String => "String",
-        }
-    }
-
-    /// Returns the number of sorts it takes.
-    pub fn arity(self) -> u32 {
-        match self {
-            TheorySort::Array => 2,
-            TheorySort::Set => 1,
-            TheorySort::String => 0,
-        }
-    }
-}
+//! The functions of the SMT-LIB theories that a task may use, by their SMT-LIB names (PLAN S3). A
+//! [`Context`](crate::check::Context) declares all of them before any item of a task, after the sort constructors
+//! `Array` and `Set`. The theories' other sorts, `String` and `(_ BitVec n)`, are built in.
 
 /// A function of a theory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

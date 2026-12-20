@@ -12,7 +12,7 @@ use super::elab::{NodeSort, Var};
 use super::scope::Lookup;
 use super::{ItemCx, sanitize};
 use crate::ir::{Binder, GlobalKind, Indexed, Sort, SortKind};
-use crate::symbol::{Symbol, sym};
+use crate::symbol::Symbol;
 use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
 
 impl ItemCx<'_> {
@@ -28,7 +28,7 @@ impl ItemCx<'_> {
     fn check_kind(&mut self, e: &Expr) -> Result<Sort> {
         match &e.kind {
             ExprKind::Var(x) => self.check_var(e.id, *x, e.span),
-            ExprKind::Lit(lit) => self.check_lit(e.id, lit, e.span),
+            ExprKind::Lit(lit) => self.check_lit(e.id, lit),
             ExprKind::Neg(a) => self.numbers(slice::from_ref(a)),
             ExprKind::Not(a) => self.all_of(slice::from_ref(a), Sort::BOOL),
             ExprKind::And(es) | ExprKind::Or(es) => self.all_of(es, Sort::BOOL),
@@ -123,7 +123,7 @@ impl ItemCx<'_> {
 
     /// The literal `lit`, the node `id`. An integer is of a fresh numeric sort, `Int` unless the context says
     /// otherwise.
-    fn check_lit(&mut self, id: NodeId, lit: &syntax::Lit, span: Span) -> Result<Sort> {
+    fn check_lit(&mut self, id: NodeId, lit: &syntax::Lit) -> Result<Sort> {
         match lit {
             syntax::Lit::Bool(_) => Ok(Sort::BOOL),
             syntax::Lit::Int(_) => {
@@ -131,11 +131,7 @@ impl ItemCx<'_> {
                 Ok(self.fresh_numeric_var())
             }
             syntax::Lit::Real(_) => Ok(Sort::REAL),
-            syntax::Lit::Str(_) => {
-                let ctor =
-                    (self.sort_ctor_id(sym::String)).expect("every context has the theory sorts");
-                self.app(ctor, &[]).map_err(|msg| Error::new(span, msg))
-            }
+            syntax::Lit::Str(_) => Ok(Sort::STRING),
             syntax::Lit::BitVec(_, width) => Ok(self.mk(SortKind::BitVec(*width))),
         }
     }

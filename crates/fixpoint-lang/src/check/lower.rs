@@ -62,6 +62,7 @@ impl Context {
             syntax::SortKind::Int => Ok(Sort::INT),
             syntax::SortKind::Bool => Ok(Sort::BOOL),
             syntax::SortKind::Real => Ok(Sort::REAL),
+            syntax::SortKind::String => Ok(Sort::STRING),
             syntax::SortKind::BitVec(n) => Ok(self.mk(SortKind::BitVec(n))),
             syntax::SortKind::Var(n) if n < params => Ok(self.mk(SortKind::Param(n))),
             syntax::SortKind::Var(n) => {

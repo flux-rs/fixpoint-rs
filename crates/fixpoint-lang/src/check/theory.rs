@@ -1,16 +1,18 @@
-//! Declaring the sorts and functions of the theories ([`TheorySort`], [`TheoryFun`]) in a [`Context`].
+//! Declaring the sort constructors and functions of the theories ([`TheoryFun`]) in a [`Context`].
 
 use super::Context;
-use crate::ir::{Global, GlobalKind, SortCtorKind, TheoryFun, TheorySort};
-use crate::symbol::Symbol;
+use crate::ir::{Global, GlobalKind, SortCtorKind, TheoryFun};
+use crate::symbol::{Symbol, sym};
 use crate::syntax::{Parser, read};
 
 impl Context {
-    /// Declares every sort constructor and function of the theories, by its SMT-LIB name.
+    /// Declares the sort constructors `Array` and `Set`, and every function of the theories, by its SMT-LIB name.
     pub(super) fn declare_theories(&mut self) {
-        for theory in TheorySort::ALL {
-            let name = Symbol::intern(theory.name());
-            self.declare_sort_ctor(name, SortCtorKind::Theory(theory))
+        for (name, kind) in [
+            (sym::Array, SortCtorKind::Array),
+            (sym::Set, SortCtorKind::Set),
+        ] {
+            self.declare_sort_ctor(name, kind)
                 .expect("theory sorts are declared first, once each");
         }
         for f in TheoryFun::ALL {

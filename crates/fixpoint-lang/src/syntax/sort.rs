@@ -27,6 +27,8 @@ pub enum SortKind {
     Bool,
     /// `Real` or `real`.
     Real,
+    /// `String`.
+    String,
     /// A sort variable `@(n)`: the `n`th parameter of the enclosing polymorphic sort, qualifier or datatype.
     Var(u32),
     /// `(func params (args..) ret)`: a function from `args` to `ret`, polymorphic in the sort variables
@@ -42,7 +44,7 @@ pub enum SortKind {
     /// `(_ BitVec n)`: bitvectors of `n` bits.
     BitVec(u32),
     /// A named sort constructor applied to sorts, possibly none: a datatype, a declared sort or a theory sort such
-    /// as `String`, `(Array Int Bool)` or `(Set Int)`. Its meaning is resolved later, not by the parser.
+    /// as `(Array Int Bool)` or `(Set Int)`. Its meaning is resolved later, not by the parser.
     App(Ident, Vec<Sort>),
 }
 
@@ -52,6 +54,7 @@ pub(super) fn builtin(name: Symbol) -> Option<SortKind> {
         sym::Int | sym::int => Some(SortKind::Int),
         sym::Bool | sym::bool => Some(SortKind::Bool),
         sym::Real | sym::real => Some(SortKind::Real),
+        sym::String => Some(SortKind::String),
         _ => None,
     }
 }
@@ -143,6 +146,7 @@ impl Sort {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
             SortKind::Real => f.write_str("Real"),
+            SortKind::String => f.write_str("String"),
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
             SortKind::Var(n) => match params.get(*n as usize) {
                 Some(param) => write!(f, "{param}"),

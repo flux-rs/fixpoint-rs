@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Rewrites a liquid-fixpoint Horn query, as flux and LF write it, in fixpoint-rs's syntax.
+
+Usage: lf2smt.py IN OUT [DIRECTIVE]
+
+The rewrites are the ones tests/horn/README.md lists. A form this script doesn't know is an error (exit 2), so no
+query is silently half-converted. DIRECTIVE, e.g. `safe`, becomes the file's first line, `;@ safe`.
+"""
+import re
+import sys
+
+sys.setrecursionlimit(1_000_000)
+
+
+class Unsupported(Exception):
+    pass
+
+
+# --- Reading -------------------------------------------------------------------------------------------------------
+
+TOKEN = re.compile(r'\s+|;[^\n]*|"(?:[^"\\]|\\.)*"|@\(\d+\)|\(|\)|[^\s()";]+')
+
+
+def read(text):
+    stack, top = [], []
+    cur = top
+    pos = 0
+    while pos < len(text):
+        m = TOKEN.match(text, pos)
+        if not m:
+            raise Unsupported(f"can't read at offset {pos}: {text[pos:pos + 20]!r}")
+        tok, pos = m.group(), m.end()
+        if tok[0].isspace() or tok[0] == ';':
+            continue
+        if tok == '(':
+            stack.append(cur)
+            cur.append([])
+            cur = cur[-1]
+        elif tok == ')':
+            if not stack:
+                raise Unsupported("unbalanced `)`")
+            cur = stack.pop()
+        else:
+            cur.append(tok)
+    if stack:
+        raise Unsupported("unbalanced `(`")
+    return top
+
+
+# --- Rewriting -----------------------------------------------------------------------------------------------------
+
+SET_FUNS = {
+    'Set_sng': 'set.singleton', 'Set_cup': 'set.union', 'Set_cap': 'set.inter', 'Set_dif': 'set.minus',
+    'Set_mem': 'set.member', 'Set_sub': 'set.subset',
+}
+MAP_FUNS = {'Map_select': 'select', 'Map_store': 'store'}
+STR_FUNS = {
+    'strLen': 'str.len', 'strConcat': 'str.++', 'strPrefixOf': 'str.prefixof', 'strSuffixOf': 'str.suffixof',
+    'strContains': 'str.contains', 'strSubstr': 'str.substr', 'strIndexOf': 'str.indexof',
+}
+RENAMED = {**SET_FUNS, **MAP_FUNS, **STR_FUNS}
+# Names that LF has and that would mean something else here, or nothing.
+LF_ONLY = re.compile(r'^(Set_|Map_|Str$|BitVec$|Size\d+$|lit$|app$|coerce$|lambda$|bv\d+_to_int$|int_to_bv\d+$)')
+IS_BV = re.compile(r'^bv[a-z]+$')
+
+
+def atom(a):
+    if a == '_':
+        return '_$'
+    return a
+
+
+def sort(s, params=None):
+    if isinstance(s, str):
+        if params is not None and (m := re.fullmatch(r'@\((\d+)\)', s)):
+            return params[int(m.group(1))]
+        if s == 'Str':
+            return 'String'
+        if LF_ONLY.match(s):
+            raise Unsupported(f"sort `{s}`")
+        return s
+    if not s:
+        raise Unsupported("empty sort")
+    head = s[0]
+    if head == 'Map_t' and len(s) == 3:
+        return ['Array', sort(s[1], params), sort(s[2], params)]
+    if head == 'Set_Set' and len(s) == 2:
+        return ['Set', sort(s[1], params)]
+    if head == 'BitVec' and len(s) == 2 and isinstance(s[1], str) and (m := re.fullmatch(r'Size(\d+)', s[1])):
+        return ['_', 'BitVec', m.group(1)]
+    if head == 'func' and len(s) == 4:
+        return ['func', s[1], [sort(x, params) for x in s[2]], sort(s[3], params)]
+    if isinstance(head, str) and LF_ONLY.match(head):
+        raise Unsupported(f"sort `{head}`")
+    return [sort(x, params) for x in s]
+
+
+def binders(bs):
+    return [[atom(b[0]), sort(b[1])] for b in bs]
+
+
+def spine(e):
+    """Flattens a curried application `((f a) b)` into `[f, a, b]`."""
+    args = []
+    while isinstance(e, list) and len(e) >= 2:
+        args = e[1:] + args
+        e = e[0]
+    return [e] + args
+
+
+def expr(e):
+    if isinstance(e, str):
+        if LF_ONLY.match(e):
+            raise Unsupported(f"`{e}`")
+        return atom(e)
+    if not e:
+        raise Unsupported("empty list")
+    head = e[0]
+    if head in ('forall', 'exists') and len(e) == 3:
+        return [head, binders(e[1]), expr(e[2])]
+    if head == '!':
+        return ['!', expr(e[1])] + [x if isinstance(x, str) else [expr(p) for p in x] for x in e[2:]]
+    if head == 'Set_empty' and len(e) == 2:
+        return 'set.empty'
+    if head == 'lit' and len(e) == 3 and isinstance(e[1], str) and re.fullmatch(r'"#[xb][0-9a-fA-F]+"', e[1]):
+        return e[1][1:-1]
+    if head == 'app' and len(e) == 3 and isinstance(e[1], list) and e[1][:1] == ['_']:
+        return [e[1], expr(e[2])]
+    if isinstance(head, str):
+        if m := re.fullmatch(r'int_to_bv(\d+)', head):
+            return [['_', 'int_to_bv', m.group(1)]] + [expr(x) for x in e[1:]]
+        if re.fullmatch(r'bv\d+_to_int', head):
+            return ['ubv_to_int'] + [expr(x) for x in e[1:]]
+        if head in RENAMED:
+            return [RENAMED[head]] + [expr(x) for x in e[1:]]
+    # A curried call of a theory function: uncurry it.
+    sp = spine(e)
+    if isinstance(head, list) and isinstance(sp[0], str) and (IS_BV.match(sp[0]) or sp[0] in RENAMED):
+        return expr(sp)
+    return [expr(x) for x in e]
+
+
+def is_true(p):
+    while isinstance(p, list) and len(p) == 1:
+        p = p[0]
+    return p == 'true'
+
+
+def constraint(c):
+    if isinstance(c, list) and c:
+        head = c[0]
+        if head == 'and':
+            return ['and'] + [constraint(x) for x in c[1:]]
+        if head == 'forall' and len(c) == 3:
+            b = c[1]
+            if len(b) != 2:
+                raise Unsupported(f"constraint binder of {len(b)} items")
+            body = constraint(c[2])
+            fa = ['forall', [[atom(b[0][0]), sort(b[0][1])]]]
+            return fa + [body] if is_true(b[1]) else fa + [['=>', expr(b[1]), body]]
+        if head == 'tag' and len(c) == 3:
+            return ['tag', expr(c[1]), c[2]]
+    return expr(c)
+
+
+OPTIONS = {
+    '--scrape=both': ['set-option', ':scrape', 'both'],
+    '--scrape=head': ['set-option', ':scrape', 'head'],
+    '--allowhoqs': ['set-option', ':higher-order-qualifiers', 'true'],
+}
+DROPPED_OPTIONS = {'--allowho', '--eliminate=horn'}
+
+
+def item(it):
+    head = it[0]
+    if head == 'qualif':
+        return [['qualif', it[1], [[atom(p[0]), sort(p[1])] for p in it[2]], expr(it[3])]]
+    if head == 'var':
+        return [['var', it[1], [sort(s) for s in it[2]]] + it[3:]]
+    if head == 'constraint':
+        return [['constraint', constraint(it[1])]]
+    if head == 'constant':
+        return [['declare-const', it[1], sort(it[2])]]
+    if head == 'distinct':
+        return [['distinct', it[1], sort(it[2])]]
+    if head == 'define_fun':
+        return [['define-fun', it[1], binders(it[2]), sort(it[3]), expr(it[4])]]
+    if head == 'datatype':
+        name, arity = it[1]
+        params = [f'T{i}' for i in range(int(arity))]
+        ctors = [[c[0]] + [[atom(f[0]), sort(f[1], params)] for f in c[1]] for c in it[2]]
+        return [['declare-datatype', name, ['par', params, ctors] if params else ctors]]
+    if head == 'axiom':
+        return [['axiom', expr(it[1])]]
+    if head == 'fixpoint':
+        opt = it[1].strip('"')
+        if opt in DROPPED_OPTIONS:
+            return []
+        if opt in OPTIONS:
+            return [OPTIONS[opt]]
+        raise Unsupported(f"option {opt}")
+    raise Unsupported(f"item `{head}`")
+
+
+# --- Printing ------------------------------------------------------------------------------------------------------
+
+def show(e):
+    return e if isinstance(e, str) else '(' + ' '.join(show(x) for x in e) + ')'
+
+
+def show_constraint(c, depth):
+    """Prints a constraint with one binder, hypothesis or conjunct per line."""
+    pad = '  ' * depth
+    if isinstance(c, list) and c and c[0] in ('and', 'forall', '=>') and not (c[0] == '=>' and len(c) != 3):
+        if c[0] == 'and':
+            kids = c[1:]
+            if not kids:
+                return pad + '(and)'
+            return pad + '(and\n' + '\n'.join(show_constraint(k, depth + 1) for k in kids) + ')'
+        if c[0] == 'forall':
+            return pad + f'(forall {show(c[1])}\n' + show_constraint(c[2], depth + 1) + ')'
+        return pad + f'(=> {show(c[1])}\n' + show_constraint(c[2], depth + 1) + ')'
+    return pad + show(c)
+
+
+def convert(text):
+    out = []
+    for it in read(text):
+        for new in item(it):
+            if new[0] == 'constraint':
+                out.append('(constraint\n' + show_constraint(new[1], 1) + ')')
+            else:
+                out.append(show(new))
+    return '\n'.join(out) + '\n'
+
+
+def main():
+    src, dst = sys.argv[1], sys.argv[2]
+    directive = sys.argv[3] if len(sys.argv) > 3 else None
+    try:
+        text = convert(open(src).read())
+    except (Unsupported, IndexError, ValueError, TypeError) as e:
+        print(f"{src}: unsupported: {e}", file=sys.stderr)
+        sys.exit(2)
+    with open(dst, 'w') as f:
+        if directive:
+            f.write(f';@ {directive}\n')
+        f.write(text)
+
+
+if __name__ == '__main__':
+    main()

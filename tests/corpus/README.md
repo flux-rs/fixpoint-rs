@@ -1,51 +1,88 @@
 # Generated corpus
 
-Queries that flux generates, each in two syntaxes, so liquid-fixpoint and fixpoint-rs can be compared on them:
-`lf/<corpus>/<path>` is the query as flux wrote it, in liquid-fixpoint's syntax, and `<corpus>/<path>` is the same
-query in ours, with liquid-fixpoint's verdict as its directive. Each file is one function's query, named after flux's
-dump: `<crate>.<item path>.smt2`.
+Queries that flux and liquid-haskell generate, each in two syntaxes, so liquid-fixpoint and fixpoint-rs can be
+compared on them. A directory per source holds each query's forms side by side; the extension says which is which:
+
+| File | Syntax | For |
+|---|---|---|
+| `<path>.smt2` | ours | fixpoint-rs |
+| `<path>.lf.smt2` | liquid-fixpoint's Horn syntax: as flux wrote it, or, for LH, fq2horn's conversion | liquid-fixpoint |
+| `<path>.fq` | LH only: the query as LH wrote it, in liquid-fixpoint's other syntax, LH's flags in its first line | liquid-fixpoint |
+
+LH's queries are big, up to 80 MB, so in `lh/` every file is gzipped, `.gz`, which makes them some 30 times smaller.
+Every system has gzip, and both tools read a query from stdin:
+
+    gzip -dc lh/pos/Map0.smt2.gz | fixpoint                   # fixpoint-rs
+    gzip -dc lh/pos/Map0.lf.smt2.gz | fixpoint --stdin        # liquid-fixpoint
+
+liquid-fixpoint reads only its Horn syntax from stdin, so a `.fq` goes through a file:
+`gzip -dc lh/pos/Map0.fq.gz > Map0.fq && fixpoint <flags> Map0.fq`, with the flags of its first line. Three of the
+gzipped files are bigger than 1 MiB, the largest new file jj takes by default:
+`jj config set --repo snapshot.max-new-file-size 4MiB` lets it take them.
 
 | Directory | Source | Queries |
 |---|---|---|
-| `flux/` | flux's regression tests, `tests/tests/{pos,neg}`, at flux commit `bc25ad7`; one directory per test | 1228 |
+| `flux/` | flux's regression tests, `tests/tests/{pos,neg}`, at flux commit `94a2273`; one directory per test | 1241 |
 | `tock/` | the crates of verified tock that enable flux (`kernel`, `cortexm`, `rv32i`, `flux_support`), at tock commit `a866423` | 231 |
+| `lh/` | liquid-haskell's tests, `tests/`, at liquid-haskell commit `6ceb3e4`, except those that need PLE; one directory per test directory | 1171 |
 
-Unlike `tests/horn`, nothing here was edited by hand: `gen.sh` regenerates it all. The sources are flux (MIT) and
-tock (Apache-2.0 or MIT); see their licenses.
+A flux query is one function's, named after flux's dump: `<crate>.<item path>.smt2`. An LH query is one module's,
+named after it: `<test directory>/<module>.smt2.gz`. An LH query's `.fq` is kept to run liquid-fixpoint on as LH wrote it,
+with the flags in its first line, and so check fq2horn's conversion; but liquid-fixpoint writes some queries in `.fq`
+in forms its own parser rejects (24 here, e.g. `classes/pos/RealProps0`), which it solves from the binary `.bfq` that
+LH writes beside the `.fq`, kept in `gen.py`'s work directory.
+
+Nothing here was edited by hand: `gen.py` regenerates it all. The sources are flux (MIT), tock
+(Apache-2.0 or MIT) and liquid-haskell (BSD-3-Clause); see their licenses.
 
 ## How it is made
 
-`./gen.sh flux` and `./gen.sh tock` each do three steps:
+`./gen.py flux tock lh` (or any of the three) clones each source at the latest commit of its default branch,
+`flux-rs/flux`, `PLSysSec/tock` and `ucsd-progsys/liquidhaskell`, and builds what it needs from the clone: flux, with
+`cargo xtask dist`, which bundles the solvers flux runs, for `flux` and `tock`; liquid-haskell's libraries, and
+`fq2horn.hs` against its liquid-fixpoint, for `lh`. All of it goes to a temporary directory, or to `KEEP_WORK`, which
+is kept and reused: there the clones are in `src/`, flux's build in `flux-dist/sysroot/`, and each corpus's queries in
+`<corpus>/dump/`. Then, for each corpus, two steps:
 
-1. **Dump.** The installed flux checks the source with `-Fdump-constraint`, which writes one query per function, in
-   liquid-fixpoint's syntax. flux's tests run one at a time through `flux-driver`, as flux's compiletest runs them;
-   the 15 that need an auxiliary crate (`//@aux-build`) and the ignored ones are left out. tock's crates go through
-   `cargo flux`; each crate dumps its dependencies' queries too, and only its own are kept.
-2. **Label.** The query is kept in `lf/`, with the source paths in its comments made relative: `flux/` for the
-   flux checkout, `~/` for the home directory. liquid-fixpoint's `fixpoint` solves it. Its verdict, read from its
-   output, is the directive: `;@ safe` or `;@ unsafe`, or `;@ error: ...` if it fails or takes over 60 s (none does).
-3. **Convert.** `lf2smt.py` rewrites the query in our syntax, with the rewrites `tests/horn/README.md` lists. A form
-   it doesn't know is an error, so no file is half-converted; today every query converts.
+1. **Dump.** flux checks the source with `-Fdump-constraint`, which writes one query per function, in
+   liquid-fixpoint's Horn syntax. flux's tests run one at a time through `flux-driver`, as flux's compiletest runs
+   them; the 15 that need an auxiliary crate (`//@aux-build`) and the ignored ones are left out. tock's crates go
+   through `cargo flux`; each crate dumps its dependencies' queries too, and only its own are kept. LH's tests are
+   compiled with its plugin and `--save`, which writes each module's query, one test group of `tests/tests.cabal` at a
+   time, as LH's test driver does. ghc is stopped as soon as the query is written: what LH does next, solving it and
+   writing a prettified copy, takes most of the time and on some modules hangs. A module that others of its group
+   import is then checked again without `--save`, as LH's tests check it, to write the interface they need.
+2. **Convert.** The flux and tock query is kept as `.lf.smt2`, with the source paths in its comments made relative:
+   `flux/` and `tock/` for the clones, `~/` for the home directory. The LH query is kept as `.fq`, as LH wrote it, and
+   fq2horn converts it to the Horn syntax, as `.lf.smt2` (see `fq2horn.hs` for how; a query that needs PLE is left
+   out). `lf2smt.py` rewrites the Horn query in our syntax, as `.smt2`, with the rewrites `tests/horn/README.md`
+   lists. A form it doesn't know is an error, so no file is half-converted. The LH files are gzipped, without a time
+   stamp, so the same query gives the same bytes.
 
-`gen.sh` needs flux installed (`~/.flux/sysroot`, or `FLUX_SYSROOT`), its toolchain, liquid-fixpoint's `fixpoint`
-and `z3` on `PATH`, and checkouts of flux and tock beside this repository (or `FLUX_DIR` and `TOCK_DIR`). tock's
-dependencies must be in cargo's cache, as it runs offline.
+At the end it prints each clone's commit and the queries that fq2horn or `lf2smt.py` can't convert. Its docstring
+lists the environment variables, for timeouts, memory and parallelism.
 
-**Recorded environment.** 2026-12-20; flux `3c94519` (2026-11-26) installed; liquid-fixpoint 0.9.6.3.9; z3 5.0.0.
+`gen.py` needs Python 3, git and network access; rustup (for flux's toolchain) and cargo for `flux` and `tock`; ghcup's
+`ghc` of the version liquid-haskell's `cabal.project` names, and cabal, for `lh`.
 
-In the flux corpus, 574 queries are unsafe: all but 3 come from `neg/` tests. The 3 come from the `pos/` tests
-`should_fail`, `macro-expansion` and `polymorphic_qualifier`. Every tock query is safe.
+**Recorded environment.** 2026-12-20; flux `94a2273` (2026-12-17); tock `a866423` (2026-10-27); liquid-haskell
+`6ceb3e4` (2026-12-20).
+
+Of the 1501 queries LH wrote, 251 need PLE and are left out, 4 have a form fq2horn can't convert, and 75 one that
+`lf2smt.py` can't (mostly `Set_card`, `lit` and `coerce`). Every flux and tock query converts. `./gen.py lh` takes
+about 3.5 minutes on 32 cores, with the cabal store filled: ghc checks all of LH's tests in about 75 seconds; with the
+dumps kept, converting all three corpora again takes 25 seconds.
 
 ## Comparing
 
-`./compare.py` runs liquid-fixpoint on each query of `lf/` and fixpoint-rs twice on the same query in ours: with the
-solver as a separate process, and through its API (`--api`). It times all three. It writes a line per query to
-`target/corpus-compare.tsv` (or `TABLE`), and prints a summary: how the verdicts pair up, the queries whose verdicts
-differ, the total times, and the queries where fixpoint-rs takes at least twice as long as liquid-fixpoint, or half
-as long. Queries that take both tools under 0.1 s, mostly process start-up, are left out of the ratios. Options after
-`--` go to fixpoint-rs, in both runs. fixpoint-rs must be built with the solver's API (the features `z3-api` and
-`cvc5-api`); the script checks before it starts. It runs one query at a time; `JOBS=n` runs n at once, faster but
-with noisier times.
+`./compare.py` runs liquid-fixpoint on each query's `.lf.smt2` and fixpoint-rs twice on its `.smt2`: with the solver as
+a separate process, and through its API (`--api`). It takes the corpora named, or all three. It times all three. It
+writes a line per query to `target/corpus-compare.tsv` (or `TABLE`), and prints a summary: how the verdicts pair up, the
+queries whose verdicts differ, the total times, and the queries where fixpoint-rs takes at least twice as long as
+liquid-fixpoint, or half as long. Queries that take both tools under 0.1 s, mostly process start-up, are left out of the
+ratios. Options after `--` go to fixpoint-rs, in both runs. fixpoint-rs must be built with the solver's API (the
+features `z3-api` and `cvc5-api`); the script checks before it starts. It runs one query at a time; `JOBS=n` runs n at
+once, faster but with noisier times.
 
 It also draws the times in `target/corpus-compare.html` (or `PLOT`), a page that needs nothing but a browser: each
 tool's total time; a cumulative plot of the three, each tool's queries sorted from its fastest against the time spent so
@@ -56,8 +93,8 @@ table below lists the slow queries' times and speedups. `./compare.py --replot` 
 running anything. `--serve`, after either, then serves the page at `http://127.0.0.1:8000/` (or `PORT`) until
 interrupted; it reads the page on each request, so a later run shows on reload.
 
-On 2026-12-20, one at a time, with z3 for both: liquid-fixpoint takes 17.1 s for the whole corpus and fixpoint-rs
-48.9 s. Most of the difference is in a few tock queries, the ones that are slowest for liquid-fixpoint too:
+On 2026-12-20, before the LH corpus, one at a time, with z3 for both: liquid-fixpoint takes 17.1 s for flux and tock and
+fixpoint-rs 48.9 s. Most of the difference is in a few tock queries, the ones that are slowest for liquid-fixpoint too:
 
 | Query | liquid-fixpoint | fixpoint-rs |
 |---|---|---|
@@ -68,17 +105,3 @@ On 2026-12-20, one at a time, with z3 for both: liquid-fixpoint takes 17.1 s for
 
 fixpoint-rs is faster on two: `tock/kernel/kernel.process_standard-{impl#1}-create` (liquid-fixpoint 1.9 s,
 fixpoint-rs 0.44 s) and `tock/rv32i/rv32i.pmp-permissions_to_pmpcfg` (0.41 s, 0.03 s).
-
-## Checking
-
-`./check.sh` checks fixpoint-rs alone against the directives, in parallel: it runs fixpoint-rs
-(`target/release/fixpoint`, or `FIXPOINT_RS`) on every query and prints each whose outcome differs from its directive.
-Options after `--` go to fixpoint-rs: `./check.sh tock -- --solver cvc5`.
-
-On 2026-12-20, 1435 of 1459 queries agree. The 24 others have known causes:
-
-| Queries | Cause |
-|---|---|
-| 18 in `flux/` | Function sorts, which the lang rejects until L6. |
-| 5 in `flux/` (`scrape00`, `scrape01`, `ptr_to_ref_join`) | They set `:scrape both`, and scraping (F5) isn't implemented. |
-| `flux/pos/user_qualifiers/wildcard00` | A wildcard qualifier (F6). |

@@ -31,6 +31,38 @@ fn unsafe_task() {
     assert!(out.starts_with("unsafe\n"), "{out}");
 }
 
+/// Without a file, the task is read from stdin, and errors in it are reported as `<stdin>`'s.
+#[test]
+fn stdin() {
+    let horn = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/horn");
+    let task = std::fs::read(format!("{horn}/pos/icfp17-ex1.smt2")).unwrap();
+    assert_eq!(fixpoint_stdin(&[], &task), (0, "safe\n".into()));
+    assert_eq!(
+        fixpoint_stdin(&["--solver", "cvc5"], &task),
+        (0, "safe\n".into())
+    );
+    let (code, out) = fixpoint_stdin(&[], b"(constraint");
+    assert_eq!(code, 2);
+    assert!(out.starts_with("fixpoint: <stdin>:"), "{out}");
+}
+
+/// Runs `fixpoint` with `args`, with `input` as its stdin. Returns its exit code and its output.
+fn fixpoint_stdin(args: &[&str], input: &[u8]) -> (i32, String) {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fixpoint"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
+    (out.status.code().unwrap(), text)
+}
+
 /// The file has no qualifiers, so it is proved only by elimination, which the command line turns off.
 #[test]
 fn override_option() {

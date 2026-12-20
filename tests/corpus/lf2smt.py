@@ -73,6 +73,8 @@ def atom(a):
 def sort(s, params=None):
     if isinstance(s, str):
         if params is not None and (m := re.fullmatch(r'@\((\d+)\)', s)):
+            if int(m.group(1)) >= len(params):
+                raise Unsupported(f"a constructor's own sort variable, `{s}`")
             return params[int(m.group(1))]
         if s == 'Str':
             return 'String'
@@ -122,6 +124,8 @@ def expr(e):
         return ['!', expr(e[1])] + [x if isinstance(x, str) else [expr(p) for p in x] for x in e[2:]]
     if head == 'Set_empty' and len(e) == 2:
         return 'set.empty'
+    if head == 'Set_emp' and len(e) == 2:
+        return ['=', expr(e[1]), 'set.empty']
     if head == 'lit' and len(e) == 3 and isinstance(e[1], str) and re.fullmatch(r'"#[xb][0-9a-fA-F]+"', e[1]):
         return e[1][1:-1]
     if head == 'app' and len(e) == 3 and isinstance(e[1], list) and e[1][:1] == ['_']:
@@ -167,8 +171,17 @@ OPTIONS = {
     '--scrape=both': ['set-option', ':scrape', 'both'],
     '--scrape=head': ['set-option', ':scrape', 'head'],
     '--allowhoqs': ['set-option', ':higher-order-qualifiers', 'true'],
+    '--eliminate=none': ['set-option', ':eliminate-non-cut', 'false'],
 }
-DROPPED_OPTIONS = {'--allowho', '--eliminate=horn'}
+# Options that don't change what the query means here. Higher-order values are always allowed. LF's `horn` and `some`
+# elimination are what we do by default. The others choose how LF solves: which kvars it cuts, which binders it keeps,
+# which solver it runs and for how long. And with `--no-string-theory`, LF's strings are uninterpreted, where ours are
+# SMT-LIB's: a query that holds with uninterpreted strings holds with SMT-LIB's.
+DROPPED_OPTIONS = {
+    '--allowho', '--eliminate=horn', '--eliminate=some', '--non-lin-cuts', '--auto-kuts', '--no-env-reduction',
+    '--noslice', '--explicit-kvars', '--no-string-theory',
+}
+DROPPED_OPTION_PREFIXES = ('--solver=', '--smtTimeout=', '--elimBound=')
 
 
 def item(it):
@@ -177,6 +190,8 @@ def item(it):
         return [['qualif', it[1], [[atom(p[0]), sort(p[1])] for p in it[2]], expr(it[3])]]
     if head == 'var':
         return [['var', it[1], [sort(s) for s in it[2]]] + it[3:]]
+    if head == 'cut':
+        return [it]
     if head == 'constraint':
         return [['constraint', constraint(it[1])]]
     if head == 'constant':
@@ -194,7 +209,7 @@ def item(it):
         return [['axiom', expr(it[1])]]
     if head == 'fixpoint':
         opt = it[1].strip('"')
-        if opt in DROPPED_OPTIONS:
+        if opt in DROPPED_OPTIONS or opt.startswith(DROPPED_OPTION_PREFIXES):
             return []
         if opt in OPTIONS:
             return [OPTIONS[opt]]
@@ -224,8 +239,14 @@ def show_constraint(c, depth):
 
 
 def convert(text):
+    items = read(text)
+    # LF declares a distinct constant with `constant` too, and `distinct` only makes it distinct; here `distinct`
+    # declares it.
+    distinct = {it[1] for it in items if it[:1] == ['distinct']}
     out = []
-    for it in read(text):
+    for it in items:
+        if it[:1] == ['constant'] and it[1] in distinct:
+            continue
         for new in item(it):
             if new[0] == 'constraint':
                 out.append('(constraint\n' + show_constraint(new[1], 1) + ')')

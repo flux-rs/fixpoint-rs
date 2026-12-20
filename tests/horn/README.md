@@ -7,18 +7,22 @@
 - The PLE tests (`ple*`) are removed, since PLE is out of scope (PLAN.md), and so is the `define` in
   `neg/irregular_adt_00`, which only PLE uses.
 - LF's command-line options in `(fixpoint "--flag")` lines are rewritten as our options, `(set-option :name value)`,
-  or removed: `--scrape=X` is `:scrape X`, `--allowhoqs` is `:higher-order-qualifiers true`, `--eliminate=horn` is
-  the default, and `--allowho` is not needed (higher-order values are always allowed). `pos/constant` and
-  `pos/icfp17-ex2` set `:padding scope` (PLAN.md 1.5).
+  or removed: `--scrape=X` is `:scrape X`, `--allowhoqs` is `:higher-order-qualifiers true`, `--eliminate=none` is
+  `:eliminate-non-cut false`, `--eliminate=horn` and `--eliminate=some` are the default, and `--allowho` is not
+  needed (higher-order values are always allowed). `pos/constant` and `pos/icfp17-ex2` set `:padding scope` (PLAN.md
+  1.5). The generated corpus (`tests/corpus`) also drops the options that only choose how LF solves:
+  `--non-lin-cuts`, `--auto-kuts`, `--no-env-reduction`, `--noslice`, `--explicit-kvars`, `--solver`, `--smtTimeout`
+  and `--elimBound`; and `--no-string-theory`, as a query that holds with uninterpreted strings holds with SMT-LIB's.
 - LF's `constant`, `define_fun` and `datatype` items are written with SMT-LIB's names, `declare-const`, `define-fun`
   and `declare-datatype`, and a datatype with SMT-LIB's syntax: `(declare-datatype List (par (T) ((nil) (cons (head T)
-  (tail (List T))))))` for LF's `(datatype (List 1) ((nil ()) (cons ((head @(0)) (tail (List @(0)))))))`.
+  (tail (List T))))))` for LF's `(datatype (List 1) ((nil ()) (cons ((head @(0)) (tail (List @(0)))))))`. A
+  `constant` that a `distinct` item declares too is left out, as `distinct` declares it here.
 - LF's map theory is written with SMT-LIB's array names, uncurried: `(Array k v)` for `(Map_t k v)`, `(select m i)`
   for `((Map_select m) i)`, `(store m i v)` for `(Map_store m i v)`, and `((as const (Array k v)) x)` for
   `(Map_default x)`.
 - LF's sets are written with cvc5's names: `(Set a)` for `(Set_Set a)`, `set.empty` for `(Set_empty 0)`, and
   `set.singleton`, `set.union`, `set.inter`, `set.minus`, `set.member` and `set.subset` for `Set_sng`, `Set_cup`,
-  `Set_cap`, `Set_dif`, `Set_mem` and `Set_sub`.
+  `Set_cap`, `Set_dif`, `Set_mem` and `Set_sub`; `(Set_emp s)` is `(= s set.empty)`.
 - LF's strings are written with SMT-LIB's names: `String` for `Str`, and `str.len`, `str.++`, `str.prefixof`,
   `str.suffixof` and `str.contains` for `strLen`, `strConcat`, `strPrefixOf`, `strSuffixOf` and `strContains`.
 - LF's bitvectors are written with SMT-LIB's names: `(_ BitVec 32)` for `(BitVec Size32)`, `((_ int_to_bv 32) x)`

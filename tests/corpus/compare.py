@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compares liquid-fixpoint with fixpoint-rs on the corpora named (default: all).
 
-LF solves each query in its own syntax (lf/<corpus>/), and fixpoint-rs the same query in ours (<corpus>/), twice: with
-the solver as a process, and with its API (`--api`). Writes one line per query to $TABLE, prints where the verdicts
-differ, the total times, and the queries where fixpoint-rs is much slower or faster than LF, and draws the times in
-$PLOT, an HTML page.
+LF solves each query in its own syntax (<corpus>/<path>.lf.smt2, gzipped in lh/), and fixpoint-rs the same query in ours
+(<corpus>/<path>.smt2), twice: with the solver as a process, and with its API (`--api`). Writes one line per query to
+$TABLE, prints where the verdicts differ, the total times, and the queries where fixpoint-rs is much slower or faster
+than LF, and draws the times in $PLOT, an HTML page.
 
     ./compare.py [corpus...] [-- fixpoint-rs options]    e.g. ./compare.py tock -- --solver cvc5
     ./compare.py --replot                                 redraws $PLOT from $TABLE, without running anything
@@ -14,6 +14,7 @@ $PLOT, an HTML page.
 n at once, faster but noisier. FIXPOINT and FIXPOINT_RS name the two binaries, and TIMEOUT is in seconds (default 60).
 """
 
+import gzip
 import http.server
 import json
 import math
@@ -61,11 +62,26 @@ def run(cmd, cwd=None):
     return code, out, time.perf_counter() - start
 
 
+def lf_twin(rel):
+    """The query `rel`, in our syntax, in LF's: the file beside it, `.lf.smt2` for `.smt2` (gzipped if `rel` is)."""
+    return re.sub(r"\.smt2(\.gz)?$", r".lf.smt2\1", rel)
+
+
+def unpacked(rel, tmp):
+    """A copy of the query `rel` in the directory `tmp`, as `q.smt2`, unzipped if it is gzipped."""
+    q = Path(tmp) / "q.smt2"
+    if rel.endswith(".gz"):
+        q.write_bytes(gzip.decompress((HERE / rel).read_bytes()))
+    else:
+        shutil.copy(HERE / rel, q)
+    return q
+
+
 def lf(rel):
     """LF's verdict and seconds on the query `rel`. LF writes its cache, `.liquid/`, beside the file, so it gets a copy
     in a directory of its own."""
     with tempfile.TemporaryDirectory() as tmp:
-        shutil.copy(HERE / "lf" / rel, Path(tmp) / "q.smt2")
+        unpacked(lf_twin(rel), tmp)
         code, out, secs = run([FIXPOINT, "q.smt2"], cwd=tmp)
     out = re.sub(r"\x1b\[[0-9;]*m", "", out)
     if code is None:
@@ -79,7 +95,9 @@ def lf(rel):
 
 def rs(rel, opts):
     """fixpoint-rs's verdict and seconds on the query `rel`, with the options `opts`."""
-    code, out, secs = run([FIXPOINT_RS, *opts, rel], cwd=HERE)
+    with tempfile.TemporaryDirectory() as tmp:
+        unpacked(rel, tmp)
+        code, out, secs = run([FIXPOINT_RS, *opts, "q.smt2"], cwd=tmp)
     if code is None:
         return "timeout", secs
     first = out.splitlines()[0] if out else ""
@@ -189,7 +207,7 @@ def main():
     i = args.index("--") if "--" in args else len(args)
     flags = {"--replot", "--serve"}
     replot, serving = "--replot" in args[:i], "--serve" in args[:i]
-    corpora = [a for a in args[:i] if a not in flags] or ["flux", "tock"]
+    corpora = [a for a in args[:i] if a not in flags] or ["flux", "tock", "lh"]
     opts = args[i + 1:]
 
     if not replot:
@@ -197,7 +215,8 @@ def main():
         code, out, _ = run([FIXPOINT_RS, *opts, "--api", str(ROOT / "tests/horn/pos/icfp17-ex1.smt2")])
         if code != 0:
             sys.exit(f"compare.py: fixpoint-rs can't run with --api: {out.strip()}")
-        queries = sorted(str(p.relative_to(HERE)) for c in corpora for p in (HERE / c).rglob("*.smt2"))
+        queries = sorted(str(p.relative_to(HERE)) for c in corpora for p in (HERE / c).rglob("*")
+                         if re.search(r"(?<!\.lf)\.smt2(\.gz)?$", p.name))
         with ThreadPoolExecutor(JOBS) as pool:
             table = list(pool.map(lambda q: compare(q, opts), queries))
         TABLE.parent.mkdir(parents=True, exist_ok=True)
@@ -420,7 +439,7 @@ const timeLabel = v => v < 1 ? `${+(v * 1000).toPrecision(3)} ms` : `${v} s`;
 const allTimes = rows.flatMap(r => KEYS.map(k => r[k])).filter(x => x > 0);
 const tlo = Math.pow(10, Math.floor(Math.log10(Math.max(1e-3, Math.min(...allTimes)))));
 const thi = Math.pow(10, Math.ceil(Math.log10(Math.max(...allTimes))));
-const shortName = q => q.replace(/^.*\//, '').replace(/\.smt2$/, '');
+const shortName = q => q.replace(/^.*\//, '').replace(/\.smt2(\.gz)?$/, '');
 const legendFor = panel => {
   const legend = html('div', 'legend', null, panel);
   for (const k of KEYS) {

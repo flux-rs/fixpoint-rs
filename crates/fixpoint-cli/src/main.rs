@@ -1,9 +1,11 @@
-//! The `fixpoint` command-line tool: solves the Horn constraints of a task file, and says whether they hold.
+//! The `fixpoint` command-line tool: solves the Horn constraints of a task file, and says whether they hold. Without a
+//! file, it reads the task from stdin.
 //!
 //! Exits with 0 if the task is safe, 1 if it is unsafe, and 2 on an error. Options given on the command line
 //! override those the file sets with `set-option`.
 
-use std::path::PathBuf;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -20,8 +22,8 @@ use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver};
 #[derive(Parser)]
 #[command(name = "fixpoint")]
 struct Args {
-    /// The task file.
-    file: PathBuf,
+    /// The task file. Without it, the task is read from stdin.
+    file: Option<PathBuf>,
     /// The solver.
     #[arg(long, value_enum, default_value_t = SolverName::Z3)]
     solver: SolverName,
@@ -72,13 +74,25 @@ fn main() -> ExitCode {
     }
 }
 
+/// Reads the task in `file`, or in stdin without one. Returns the name errors give it, and its text.
+fn read_task(file: Option<&Path>) -> Result<(String, String)> {
+    let Some(file) = file else {
+        let mut src = String::new();
+        std::io::stdin()
+            .read_to_string(&mut src)
+            .context("can't read stdin")?;
+        return Ok(("<stdin>".into(), src));
+    };
+    let src =
+        std::fs::read_to_string(file).with_context(|| format!("can't read {}", file.display()))?;
+    Ok((file.display().to_string(), src))
+}
+
 /// Solves the task of `args`. Prints whether it is safe, and the heads that don't hold if it isn't. Returns whether
 /// it is safe.
 fn run(args: Args) -> Result<bool> {
-    let file = &args.file;
-    let src =
-        std::fs::read_to_string(file).with_context(|| format!("can't read {}", file.display()))?;
-    let at = |err: syntax::Error| anyhow!("{}:{}", file.display(), err.display(&src));
+    let (name, src) = read_task(args.file.as_deref())?;
+    let at = |err: syntax::Error| anyhow!("{name}:{}", err.display(&src));
     let mut task = Context::new()
         .elaborate(&parse(&src).map_err(at)?)
         .map_err(at)?;

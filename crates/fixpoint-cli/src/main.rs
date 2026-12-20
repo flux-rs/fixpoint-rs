@@ -14,7 +14,7 @@ use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaEncoder, EncodeError, Task};
 use fixpoint_lang::syntax::{self, TaskOption, parse};
-use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, TermArena};
+use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver};
 
 /// Solves the Horn constraints of a task file, and says whether they hold.
 #[derive(Parser)]
@@ -103,7 +103,7 @@ fn run(args: Args) -> Result<bool> {
                 transcript: args.transcript,
                 ..ProcessConfig::new(dialect)
             };
-            ProcessSolver::new(TermArena::new(), &config)
+            ProcessSolver::new(&config)
                 .map_err(EncodeError::from)
                 .and_then(|mut s| verify_task(&task, &mut s))
         }

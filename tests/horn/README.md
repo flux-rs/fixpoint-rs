@@ -16,6 +16,9 @@
 - LF's map theory is written with SMT-LIB's array names, uncurried: `(Array k v)` for `(Map_t k v)`, `(select m i)`
   for `((Map_select m) i)`, `(store m i v)` for `(Map_store m i v)`, and `((as const (Array k v)) x)` for
   `(Map_default x)`.
+- LF's sets are written with cvc5's names: `(Set a)` for `(Set_Set a)`, `set.empty` for `(Set_empty 0)`, and
+  `set.singleton`, `set.union`, `set.inter`, `set.minus`, `set.member` and `set.subset` for `Set_sng`, `Set_cup`,
+  `Set_cap`, `Set_dif`, `Set_mem` and `Set_sub`.
 - A `forall` of a constraint binds its variable only, and its guard is an implication of its own:
   `(forall ((x Int)) (=> p c))` for LF's `(forall ((x Int) p) c)`, and `(forall ((x Int)) c)` where `p` is `(true)`.
 

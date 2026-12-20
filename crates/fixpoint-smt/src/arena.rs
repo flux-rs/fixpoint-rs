@@ -7,7 +7,7 @@ use crate::cx::{
     DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, LitKind, Op, Quantifier, SmtContext,
     SortDesc,
 };
-use crate::{Error, Result, check_arity, sanitize_hint};
+use crate::{Dialect, Error, Result, check_arity, sanitize_hint};
 
 /// A term of a [`TermArena`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -116,9 +116,11 @@ struct Defining<'a, 'b> {
 
 const NOT_DEFINING: &str = "only field sorts mention `Rec` or parameters";
 
-/// Hash-consed terms and sorts, and an append-only list of declarations, for one problem.
-#[derive(Debug, Default)]
+/// Hash-consed terms and sorts, and an append-only list of declarations, for one problem, in the dialect of one
+/// solver: the theories SMT-LIB lacks are built as that solver has them.
+#[derive(Debug)]
 pub struct TermArena {
+    dialect: Dialect,
     terms: IndexSet<TermKind, FxBuildHasher>,
     sorts: IndexSet<SortKind, FxBuildHasher>,
     pub(crate) sort_ctors: Vec<SortCtor>,
@@ -130,9 +132,23 @@ pub struct TermArena {
 }
 
 impl TermArena {
-    /// An empty arena.
-    pub fn new() -> Self {
-        Self::default()
+    /// An empty arena, for the solver of `dialect`.
+    pub fn new(dialect: Dialect) -> Self {
+        TermArena {
+            dialect,
+            terms: IndexSet::default(),
+            sorts: IndexSet::default(),
+            sort_ctors: Vec::new(),
+            funs: Vec::new(),
+            decls: Vec::new(),
+            instances: FxHashMap::default(),
+            next_symbol: 0,
+        }
+    }
+
+    /// Returns the dialect of the solver the arena is for.
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     pub(crate) fn kind(&self, t: TermId) -> &TermKind {
@@ -218,6 +234,17 @@ impl TermArena {
             FieldSort::String => theory("String", &[], [].into()),
             FieldSort::BitVec(n) => theory("BitVec", &[n.get()], [].into()),
             FieldSort::Array(kv) => theory("Array", &[], self.translate_all(&**kv, defining)?),
+            FieldSort::Set(a) => {
+                let a = self.translate(a, defining)?;
+                match self.dialect {
+                    Dialect::Z3 => theory(
+                        "Array",
+                        &[],
+                        [a, self.translate(&FieldSort::Bool, None)?].into(),
+                    ),
+                    Dialect::Cvc5 => theory("Set", &[], [a].into()),
+                }
+            }
             FieldSort::App(c, args) => {
                 let ctor = &self.sort_ctors[c.0 as usize];
                 check_arity(&ctor.symbol, ctor.arity, args.len())?;
@@ -250,6 +277,29 @@ impl TermArena {
         fss.into_iter()
             .map(|fs| self.translate(fs, defining))
             .collect()
+    }
+
+    /// The set operation `op` as z3 has it, on arrays: `None` if `op` is no set operation.
+    fn z3_set_op(&mut self, op: Op<'_, SmtSort, TermId>) -> Result<Option<TermId>> {
+        let named = |name, args: &[TermId]| TermKind::Op(name, args.into());
+        let kind = match op {
+            Op::SetEmpty(s) => {
+                let no = self.lit(Lit::bool(false))?;
+                return self.op(Op::ConstArray(s, no)).map(Some);
+            }
+            Op::SetSingleton(s, x) => {
+                let empty = self.op(Op::SetEmpty(s))?;
+                let yes = self.lit(Lit::bool(true))?;
+                return self.op(Op::Store(empty, x, yes)).map(Some);
+            }
+            Op::SetUnion(a, b) => named("union", &[a, b]),
+            Op::SetInter(a, b) => named("intersection", &[a, b]),
+            Op::SetMinus(a, b) => named("setminus", &[a, b]),
+            Op::SetSubset(a, b) => named("subset", &[a, b]),
+            Op::SetMember(x, s) => return self.op(Op::Select(s, x)).map(Some),
+            _ => return Ok(None),
+        };
+        Ok(Some(self.intern(kind)))
     }
 
     /// A fresh bound variable.
@@ -359,12 +409,18 @@ impl SmtContext for TermArena {
     }
 
     fn op(&mut self, op: Op<'_, SmtSort, TermId>) -> Result<TermId> {
+        if self.dialect == Dialect::Z3
+            && let Some(t) = self.z3_set_op(op)?
+        {
+            return Ok(t);
+        }
         let builtin = |indices: &[u32], as_sort| Head::Builtin(op.name(), indices.into(), as_sort);
         let kind = match op {
             Op::And([]) | Op::Distinct([] | [_]) => TermKind::Lit(LitKind::Bool(true)),
             Op::Or([]) => TermKind::Lit(LitKind::Bool(false)),
             Op::Extract(hi, lo, t) => TermKind::App(builtin(&[hi, lo], None), [t].into()),
             Op::ConstArray(s, v) => TermKind::App(builtin(&[], Some(s)), [v].into()),
+            Op::SetEmpty(s) => TermKind::App(builtin(&[], Some(s)), [].into()),
             _ => TermKind::Op(op.name(), op.args().into()),
         };
         Ok(self.intern(kind))

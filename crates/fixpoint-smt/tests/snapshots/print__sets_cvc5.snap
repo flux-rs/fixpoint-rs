@@ -1,0 +1,6 @@
+---
+source: crates/fixpoint-smt/tests/print.rs
+expression: "script(Dialect::Cvc5)"
+---
+(declare-fun s$0 () (Set Int))
+(assert (and (set.subset (set.union (as set.empty (Set Int)) (! (set.singleton 1) :named $3)) s$0) (set.subset (set.inter s$0 $3) s$0) (set.subset (set.minus s$0 $3) s$0) (set.member 1 s$0)))

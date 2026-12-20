@@ -177,6 +177,10 @@ impl<'id> Cvc5Cx<'id> {
                 let v = self.translate(v, defining)?;
                 ffi!(tm self, mk_array_sort(k, v))
             }
+            FieldSort::Set(a) => {
+                let a = self.translate(a, defining)?;
+                ffi!(tm self, mk_set_sort(a))
+            }
             FieldSort::App(c, args) => apply(&self.sort_ctors[c.0], args),
             FieldSort::Rec(i, args) => {
                 let dts = defining.expect(NOT_DEFINING);
@@ -448,6 +452,15 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
                     PhantomData,
                 ));
             }
+            Op::SetEmpty(s) => {
+                return Ok(Cvc5Term(ffi!(tm self, mk_empty_set(s.0))?, PhantomData));
+            }
+            Op::SetSingleton(..) => Kind::SetSingleton,
+            Op::SetUnion(..) => Kind::SetUnion,
+            Op::SetInter(..) => Kind::SetInter,
+            Op::SetMinus(..) => Kind::SetMinus,
+            Op::SetMember(..) => Kind::SetMember,
+            Op::SetSubset(..) => Kind::SetSubset,
             Op::Not(_) => Kind::Not,
             Op::Neg(_) => Kind::Neg,
             Op::Abs(_) => Kind::Abs,

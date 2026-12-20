@@ -180,6 +180,27 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     goals.push((a.eq(read, one)?, "sat"));
     let read = a.op(Op::Select(k0, c))?;
     goals.push((a.eq(read, one)?, "unsat"));
+    // Sets: each operation once in a valid goal, and once in an invalid one.
+    let set = a.sort(&SortDesc::Set(Box::new(SortDesc::Int)))?;
+    let (s, t) = (a.declare_const("s", set)?, a.declare_const("t", set)?);
+    let empty = a.op(Op::SetEmpty(set))?;
+    let sc = a.op(Op::SetSingleton(set, c))?;
+    let s1 = a.op(Op::SetSingleton(set, one))?;
+    let cup = a.op(Op::SetUnion(sc, s))?;
+    goals.push((a.op(Op::SetMember(c, cup))?, "valid"));
+    goals.push((a.op(Op::SetMember(c, empty))?, "unsat"));
+    // `c` is 0.
+    goals.push((a.eq(sc, s1)?, "unsat"));
+    let cap = a.op(Op::SetInter(s, t))?;
+    goals.push((a.op(Op::SetSubset(cap, s))?, "valid"));
+    goals.push((a.op(Op::SetSubset(s, cap))?, "sat"));
+    let cup = a.op(Op::SetUnion(s, t))?;
+    goals.push((a.eq(cup, s)?, "sat"));
+    let minus = a.op(Op::SetMinus(s, sc))?;
+    goals.push((a.op(Op::SetMember(c, minus))?, "unsat"));
+    let minus = a.op(Op::SetMinus(s, s1))?;
+    goals.push((a.op(Op::SetMember(c, minus))?, "sat"));
+    goals.push((a.op(Op::SetMember(c, sc))?, "valid"));
     // Degenerate operators.
     let p = a.declare_const("p", boolean)?;
     goals.push((a.and(&[])?, "valid"));
@@ -223,7 +244,7 @@ pub(crate) fn process(dialect: Dialect) -> ProcessSolver {
         timeout: Some(Duration::from_secs(2)),
         ..ProcessConfig::new(dialect)
     };
-    ProcessSolver::new(TermArena::new(), &config).unwrap()
+    ProcessSolver::new(&config).unwrap()
 }
 
 /// A solver's answers on `goals`, each checked alone, in its own scope.
@@ -263,7 +284,7 @@ pub(crate) fn check_problem(dialect: Dialect, answers: Vec<String>) {
     let fits = |a: &String, e: &&str| a == e || (*e == "sat" && a == "unknown");
     assert!(
         answers.len() == expected.len() && answers.iter().zip(&expected).all(|(a, e)| fits(a, e)),
-        "{answers:?}"
+        "answers {answers:?}, expected {expected:?}"
     );
     assert_eq!(self::answers(&mut s, &goals), answers);
 }

@@ -12,7 +12,7 @@ use fixpoint_core::verify;
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaEncoder, Task};
 use fixpoint_lang::syntax::parse;
-use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, TermArena};
+use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver};
 
 /// The verdict a file expects, from its directive.
 fn expected(src: &str) -> Option<bool> {
@@ -32,7 +32,7 @@ fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
         transcript: std::env::var_os("TRANSCRIPT").map(Into::into),
         ..ProcessConfig::new(dialect)
     };
-    let mut solver = ProcessSolver::new(TermArena::new(), &config).map_err(|e| e.to_string())?;
+    let mut solver = ProcessSolver::new(&config).map_err(|e| e.to_string())?;
     let (mut encoder, assertions) =
         ArenaEncoder::new(task, solver.cx()).map_err(|e| e.to_string())?;
     for a in assertions {

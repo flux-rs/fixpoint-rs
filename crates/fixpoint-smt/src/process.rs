@@ -120,8 +120,9 @@ pub struct ProcessSolver {
 }
 
 impl ProcessSolver {
-    /// Starts the solver of `config`, to check terms built in `arena`.
-    pub fn new(arena: TermArena, config: &ProcessConfig) -> Result<Self> {
+    /// Starts the solver of `config`, with an empty arena of its dialect.
+    pub fn new(config: &ProcessConfig) -> Result<Self> {
+        let arena = TermArena::new(config.dialect);
         let transcript = config.transcript.as_ref().map(File::create).transpose()?;
         let solver = config.dialect.name();
         let path = config.path.clone().unwrap_or_else(|| solver.into());
@@ -493,7 +494,7 @@ mod tests {
                 timeout: Some(Duration::from_millis(100)),
                 ..ProcessConfig::new(d)
             };
-            let mut s = ProcessSolver::new(TermArena::new(), &config).unwrap();
+            let mut s = ProcessSolver::new(&config).unwrap();
             let t = hard(s.cx()).unwrap();
             assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Unknown, "{d:?}");
         }
@@ -505,7 +506,7 @@ mod tests {
             path: Some("/nonexistent/z3".into()),
             ..ProcessConfig::new(Dialect::Z3)
         };
-        let e = ProcessSolver::new(TermArena::new(), &config).err().unwrap();
+        let e = ProcessSolver::new(&config).err().unwrap();
         assert!(matches!(e, Error::Spawn { .. }), "{e}");
         assert!(
             e.to_string()
@@ -564,7 +565,7 @@ mod tests {
         };
         loop {
             // Until it execs, a process another test forks holds the script open for writing.
-            match ProcessSolver::new(TermArena::new(), &config) {
+            match ProcessSolver::new(&config) {
                 Err(Error::Spawn { source, .. })
                     if source.kind() == ErrorKind::ExecutableFileBusy => {}
                 r => return r.unwrap(),
@@ -605,7 +606,7 @@ mod tests {
             transcript: Some(path.clone()),
             ..ProcessConfig::new(Dialect::Z3)
         };
-        let mut s = ProcessSolver::new(TermArena::new(), &config).unwrap();
+        let mut s = ProcessSolver::new(&config).unwrap();
         let t = s.cx().lit(Lit::bool(true)).unwrap();
         s.assert(t).unwrap();
         assert_eq!(s.check().unwrap(), SatResult::Sat);

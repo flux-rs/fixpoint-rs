@@ -204,6 +204,10 @@ impl<'id> Z3Cx<'id> {
                 let v = self.translate(v, defining)?;
                 ffi!(self, Z3_mk_array_sort(k.0, v.0))
             }
+            FieldSort::Set(a) => {
+                let a = self.translate(a, defining)?;
+                ffi!(self, Z3_mk_set_sort(a.0))
+            }
             FieldSort::App(c, args) => {
                 let d = &self.sort_ctors[c.0];
                 check_arity(&d.name, d.arity, args.len())?;
@@ -265,6 +269,16 @@ impl<'id> Z3Cx<'id> {
         match self.sort_of(t)? == s {
             true => Ok(t),
             false => Err(Error::Z3("constant array of another sort".into())),
+        }
+    }
+
+    /// The empty set of sort `s`.
+    fn empty_set(&self, s: Z3Sort<'id>) -> Result<Z3Term<'id>> {
+        let domain = self.wrap_sort(ffi!(self, Z3_get_array_sort_domain(s.0)))?;
+        let t = self.term(ffi!(self, Z3_mk_empty_set(domain.0)))?;
+        match self.sort_of(t)? == s {
+            true => Ok(t),
+            false => Err(Error::Z3("empty set of a sort that isn't a set".into())),
         }
     }
 
@@ -536,6 +550,16 @@ impl<'id> SmtContext for Z3Cx<'id> {
             Op::Select(a, i) => ffi!(self, Z3_mk_select(a.0, i.0)),
             Op::Store(a, i, v) => ffi!(self, Z3_mk_store(a.0, i.0, v.0)),
             Op::ConstArray(s, v) => return self.const_array(s, v),
+            Op::SetEmpty(s) => return self.empty_set(s),
+            Op::SetSingleton(s, x) => {
+                let empty = self.empty_set(s)?;
+                ffi!(self, Z3_mk_set_add(empty.0, x.0))
+            }
+            Op::SetUnion(a, b) => nary(Z3_mk_set_union, &[a, b]),
+            Op::SetInter(a, b) => nary(Z3_mk_set_intersect, &[a, b]),
+            Op::SetMinus(a, b) => ffi!(self, Z3_mk_set_difference(a.0, b.0)),
+            Op::SetMember(x, s) => ffi!(self, Z3_mk_set_member(x.0, s.0)),
+            Op::SetSubset(a, b) => ffi!(self, Z3_mk_set_subset(a.0, b.0)),
         })
     }
 

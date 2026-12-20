@@ -6,8 +6,8 @@ use std::num::NonZeroU32;
 use std::process::{Command, Stdio};
 
 use fixpoint_smt::{
-    DataCtorDef, DatatypeDef, Error, FieldSort, FunId, Lit, Names, Op, Quantifier, SmtContext,
-    SmtSort, SortDesc, TermArena, TermId,
+    DataCtorDef, DatatypeDef, Dialect, Error, FieldSort, FunId, Lit, Names, Op, Quantifier,
+    SmtContext, SmtSort, SortDesc, TermArena, TermId,
 };
 
 fn assert_str(a: &TermArena, t: TermId, names: &mut Names) -> String {
@@ -89,7 +89,7 @@ fn lists(a: &mut TermArena) -> (SmtSort, FunId, FunId) {
 
 #[test]
 fn declarations() {
-    let mut a = TermArena::new();
+    let mut a = TermArena::new(Dialect::Z3);
     let obj_ctor = a.declare_sort("Obj").unwrap();
     let obj = sort(&mut a, SortDesc::App(obj_ctor, vec![]));
     let int = sort(&mut a, SortDesc::Int);
@@ -155,7 +155,7 @@ fn declarations() {
 
 #[test]
 fn recursive_definition() {
-    let mut a = TermArena::new();
+    let mut a = TermArena::new(Dialect::Z3);
     let int = sort(&mut a, SortDesc::Int);
     let d = a.declare_def("d", &[int], int).unwrap();
     let one = a.lit(Lit::int(1)).unwrap();
@@ -178,7 +178,7 @@ fn recursive_definition() {
 
 #[test]
 fn sharing() {
-    let mut a = TermArena::new();
+    let mut a = TermArena::new(Dialect::Z3);
     let int = sort(&mut a, SortDesc::Int);
     let c = a.declare_const("c", int).unwrap();
     let d = a.declare_const("d", int).unwrap();
@@ -236,7 +236,7 @@ fn sharing() {
 /// A definition applied many times is defined once, when first applied, and called by name everywhere.
 #[test]
 fn definition_applied_many_times() {
-    let mut a = TermArena::new();
+    let mut a = TermArena::new(Dialect::Z3);
     let int = sort(&mut a, SortDesc::Int);
     let d = a.declare_def("d", &[int], int).unwrap();
     let zero = a.lit(Lit::int(0)).unwrap();
@@ -261,7 +261,7 @@ fn definition_applied_many_times() {
 /// Both solvers reject `(and)` and `(or)`, and cvc5 rejects `distinct` of one term.
 #[test]
 fn degenerate_operators() {
-    let mut a = TermArena::default();
+    let mut a = TermArena::new(Dialect::Z3);
     let bool_sort = sort(&mut a, SortDesc::Bool);
     let p = a.declare_const("p", bool_sort).unwrap();
     let cases = [
@@ -278,7 +278,7 @@ fn degenerate_operators() {
 
 #[test]
 fn datatype_field_sorts() {
-    let mut a = TermArena::new();
+    let mut a = TermArena::new(Dialect::Z3);
     // A field over a theory sort applied to its own datatype and a parameter. Only printed: cvc5 accepts such
     // nested recursion only with `--dt-nested-rec`.
     let kids = FieldSort::array(FieldSort::Int, FieldSort::Rec(0, vec![FieldSort::Param(0)]));
@@ -330,7 +330,7 @@ fn datatype_field_sorts() {
 /// A declared sort applied to the wrong number of sorts.
 #[test]
 fn sort_arity() {
-    let mut a = TermArena::new();
+    let mut a = TermArena::new(Dialect::Z3);
     let obj = a.declare_sort("Obj").unwrap();
     let r = a.sort(&SortDesc::App(obj, vec![SortDesc::Int]));
     assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
@@ -354,7 +354,7 @@ fn sort_arity() {
 
 #[test]
 fn solvers_accept_output() {
-    let mut a = TermArena::new();
+    let mut a = TermArena::new(Dialect::Z3);
     let int = sort(&mut a, SortDesc::Int);
     let (list_int, _, cons) = lists(&mut a);
     let f = a.declare_fun("f", &[int], int).unwrap();
@@ -448,4 +448,32 @@ fn solvers_accept_output() {
                 .all(|(a, (_, e))| a == e || (*e == "sat" && *a == "unknown"));
         assert!(ok, "{cmd} answered {answers:?} on\n{script}");
     }
+}
+
+/// Sets have cvc5's names, and z3 gets them on arrays.
+#[test]
+fn sets() {
+    let script = |dialect| {
+        let mut a = TermArena::new(dialect);
+        let set = sort(&mut a, SortDesc::Set(Box::new(SortDesc::Int)));
+        let s = a.declare_const("s", set).unwrap();
+        let x = a.lit(Lit::int(1)).unwrap();
+        let empty = a.op(Op::SetEmpty(set)).unwrap();
+        let sx = a.op(Op::SetSingleton(set, x)).unwrap();
+        let ops = [
+            a.op(Op::SetUnion(empty, sx)).unwrap(),
+            a.op(Op::SetInter(s, sx)).unwrap(),
+            a.op(Op::SetMinus(s, sx)).unwrap(),
+        ];
+        let mut ts = Vec::new();
+        for t in ops {
+            ts.push(a.op(Op::SetSubset(t, s)).unwrap());
+        }
+        ts.push(a.op(Op::SetMember(x, s)).unwrap());
+        let t = a.and(&ts).unwrap();
+        let mut names = Names::default();
+        decls(&a, &mut names) + &assert_str(&a, t, &mut names)
+    };
+    insta::assert_snapshot!("sets_z3", script(Dialect::Z3));
+    insta::assert_snapshot!("sets_cvc5", script(Dialect::Cvc5));
 }

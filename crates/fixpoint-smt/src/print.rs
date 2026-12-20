@@ -441,6 +441,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::Dialect;
     use crate::test_util::random::{self, Gen};
 
     proptest! {
@@ -450,7 +451,7 @@ mod tests {
         /// equivalent to the same term printed in full: z3 and cvc5 prove them equal.
         #[test]
         fn names_preserve_meaning(roots in random::roots()) {
-            let mut a = TermArena::new();
+            let mut a = TermArena::new(Dialect::Z3);
             let roots = Gen::roots(&mut a, &roots).map_err(random::fail)?;
 
             let mut names = Names::default();

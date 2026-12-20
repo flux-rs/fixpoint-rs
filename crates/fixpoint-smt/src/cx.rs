@@ -120,7 +120,8 @@ pub enum Quantifier {
 macro_rules! ops {
     ($($op:ident($($ty:ident),*) $name:literal ($($arg:ident),*),)* ; $($nary:ident $nname:literal,)*) => {
         /// The operators of the SMT-LIB theories, with their arguments: `Core`, `Ints` and `Reals` (`IntDiv` is
-        /// `div` and `Div` is `/`), `ArraysEx` (`select`, `store` and constant arrays), and `extract`.
+        /// `div` and `Div` is `/`), `ArraysEx` (`select`, `store` and constant arrays), and `extract`. Sets, which
+        /// SMT-LIB lacks, have cvc5's names; a backend for z3 builds them on arrays.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         #[allow(missing_docs)]
         pub enum Op<'a, S, T> {
@@ -130,6 +131,10 @@ macro_rules! ops {
             Extract(u32, u32, T),
             /// `((as const s) v)`: the array of sort `s` that maps every index to `v`.
             ConstArray(S, T),
+            /// `(as set.empty s)`: the empty set of sort `s`.
+            SetEmpty(S),
+            /// `(set.singleton x)`, of the set sort `s`.
+            SetSingleton(S, T),
         }
 
         impl<S, T: Copy> Op<'_, S, T> {
@@ -139,6 +144,8 @@ macro_rules! ops {
                     $(Op::$op(..) => $name,)* $(Op::$nary(_) => $nname,)*
                     Op::Extract(..) => "extract",
                     Op::ConstArray(..) => "const",
+                    Op::SetEmpty(_) => "set.empty",
+                    Op::SetSingleton(..) => "set.singleton",
                 }
             }
 
@@ -146,7 +153,8 @@ macro_rules! ops {
             pub(crate) fn args(&self) -> Vec<T> {
                 match *self {
                     $(Op::$op($($arg),*) => vec![$($arg),*],)* $(Op::$nary(ts) => ts.to_vec(),)*
-                    Op::Extract(_, _, t) | Op::ConstArray(_, t) => vec![t],
+                    Op::Extract(_, _, t) | Op::ConstArray(_, t) | Op::SetSingleton(_, t) => vec![t],
+                    Op::SetEmpty(_) => vec![],
                 }
             }
         }
@@ -159,7 +167,9 @@ ops! {
     Implies(T, T) "=>" (a, b), Xor(T, T) "xor" (a, b), Eq(T, T) "=" (a, b), Add(T, T) "+" (a, b),
     Sub(T, T) "-" (a, b), Mul(T, T) "*" (a, b), IntDiv(T, T) "div" (a, b), Mod(T, T) "mod" (a, b),
     Div(T, T) "/" (a, b), Lt(T, T) "<" (a, b), Le(T, T) "<=" (a, b), Gt(T, T) ">" (a, b), Ge(T, T) ">=" (a, b),
-    Select(T, T) "select" (a, i), Store(T, T, T) "store" (a, i, v),;
+    Select(T, T) "select" (a, i), Store(T, T, T) "store" (a, i, v),
+    SetUnion(T, T) "set.union" (a, b), SetInter(T, T) "set.inter" (a, b), SetMinus(T, T) "set.minus" (a, b),
+    SetMember(T, T) "set.member" (x, s), SetSubset(T, T) "set.subset" (a, b),;
     And "and", Or "or", Distinct "distinct",
 }
 
@@ -308,6 +318,8 @@ pub enum SortDesc<C: SmtContext + ?Sized> {
     BitVec(NonZeroU32),
     /// `(Array k v)`: the key and value sorts, in that order.
     Array(Box<[Self; 2]>),
+    /// `(Set a)`: finite sets in cvc5, and `(Array a Bool)` in z3.
+    Set(Box<Self>),
     /// A declared sort (uninterpreted, or a datatype) applied to sorts.
     App(C::SortCtor, Vec<Self>),
 }
@@ -327,6 +339,8 @@ pub enum FieldSort<C: SmtContext + ?Sized> {
     BitVec(NonZeroU32),
     /// `(Array k v)`: the key and value sorts, in that order.
     Array(Box<[Self; 2]>),
+    /// `(Set a)`: finite sets in cvc5, and `(Array a Bool)` in z3.
+    Set(Box<Self>),
     /// A declared sort (uninterpreted, or a datatype) applied to field sorts.
     App(C::SortCtor, Vec<Self>),
     /// The `i`-th datatype of the same `define_datatypes` call (a recursive reference), applied to field sorts.
@@ -359,6 +373,7 @@ impl<C: SmtContext + ?Sized> From<SortDesc<C>> for FieldSort<C> {
             SortDesc::String => FieldSort::String,
             SortDesc::BitVec(n) => FieldSort::BitVec(n),
             SortDesc::Array(kv) => FieldSort::Array(Box::new(kv.map(Into::into))),
+            SortDesc::Set(a) => FieldSort::Set(Box::new((*a).into())),
             SortDesc::App(c, args) => FieldSort::App(c, all(args)),
         }
     }
@@ -375,6 +390,7 @@ impl<C: SmtContext + ?Sized> Clone for SortDesc<C> {
             SortDesc::String => SortDesc::String,
             SortDesc::BitVec(n) => SortDesc::BitVec(*n),
             SortDesc::Array(kv) => SortDesc::Array(kv.clone()),
+            SortDesc::Set(a) => SortDesc::Set(a.clone()),
             SortDesc::App(c, args) => SortDesc::App(*c, args.clone()),
         }
     }
@@ -387,6 +403,7 @@ impl<C: SmtContext + ?Sized> PartialEq for SortDesc<C> {
             (Bool, Bool) | (Int, Int) | (Real, Real) | (String, String) => true,
             (BitVec(n), BitVec(m)) => n == m,
             (Array(kv), Array(kv2)) => kv == kv2,
+            (Set(a), Set(b)) => a == b,
             (App(c, args), App(c2, args2)) => c == c2 && args == args2,
             _ => false,
         }
@@ -402,6 +419,7 @@ impl<C: SmtContext + ?Sized> Hash for SortDesc<C> {
             SortDesc::Bool | SortDesc::Int | SortDesc::Real | SortDesc::String => {}
             SortDesc::BitVec(n) => n.hash(h),
             SortDesc::Array(kv) => kv.hash(h),
+            SortDesc::Set(a) => a.hash(h),
             SortDesc::App(c, args) => (c, args).hash(h),
         }
     }
@@ -416,6 +434,7 @@ impl<C: SmtContext + ?Sized> Debug for SortDesc<C> {
             SortDesc::String => f.write_str("String"),
             SortDesc::BitVec(n) => f.debug_tuple("BitVec").field(n).finish(),
             SortDesc::Array(kv) => f.debug_tuple("Array").field(kv).finish(),
+            SortDesc::Set(a) => f.debug_tuple("Set").field(a).finish(),
             SortDesc::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
         }
     }
@@ -430,6 +449,7 @@ impl<C: SmtContext + ?Sized> Clone for FieldSort<C> {
             FieldSort::String => FieldSort::String,
             FieldSort::BitVec(n) => FieldSort::BitVec(*n),
             FieldSort::Array(kv) => FieldSort::Array(kv.clone()),
+            FieldSort::Set(a) => FieldSort::Set(a.clone()),
             FieldSort::App(c, args) => FieldSort::App(*c, args.clone()),
             FieldSort::Rec(i, args) => FieldSort::Rec(*i, args.clone()),
             FieldSort::Param(i) => FieldSort::Param(*i),
@@ -444,6 +464,7 @@ impl<C: SmtContext + ?Sized> PartialEq for FieldSort<C> {
             (Bool, Bool) | (Int, Int) | (Real, Real) | (String, String) => true,
             (BitVec(n), BitVec(m)) => n == m,
             (Array(kv), Array(kv2)) => kv == kv2,
+            (Set(a), Set(b)) => a == b,
             (App(c, args), App(c2, args2)) => c == c2 && args == args2,
             (Rec(i, args), Rec(i2, args2)) => i == i2 && args == args2,
             (Param(i), Param(i2)) => i == i2,
@@ -461,6 +482,7 @@ impl<C: SmtContext + ?Sized> Hash for FieldSort<C> {
             FieldSort::Bool | FieldSort::Int | FieldSort::Real | FieldSort::String => {}
             FieldSort::BitVec(n) => n.hash(h),
             FieldSort::Array(kv) => kv.hash(h),
+            FieldSort::Set(a) => a.hash(h),
             FieldSort::App(c, args) => (c, args).hash(h),
             FieldSort::Rec(i, args) => (i, args).hash(h),
             FieldSort::Param(i) => i.hash(h),
@@ -477,6 +499,7 @@ impl<C: SmtContext + ?Sized> Debug for FieldSort<C> {
             FieldSort::String => f.write_str("String"),
             FieldSort::BitVec(n) => f.debug_tuple("BitVec").field(n).finish(),
             FieldSort::Array(kv) => f.debug_tuple("Array").field(kv).finish(),
+            FieldSort::Set(a) => f.debug_tuple("Set").field(a).finish(),
             FieldSort::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
             FieldSort::Rec(i, args) => f.debug_tuple("Rec").field(i).field(args).finish(),
             FieldSort::Param(i) => f.debug_tuple("Param").field(i).finish(),

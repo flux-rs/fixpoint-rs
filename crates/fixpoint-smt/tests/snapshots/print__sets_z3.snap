@@ -1,0 +1,6 @@
+---
+source: crates/fixpoint-smt/tests/print.rs
+expression: "script(Dialect::Z3)"
+---
+(declare-fun s$0 () (Array Int Bool))
+(assert (and (subset (union (! ((as const (Array Int Bool)) false) :named $3) (! (store $3 1 true) :named $5)) s$0) (subset (intersection s$0 $5) s$0) (subset (setminus s$0 $5) s$0) (select s$0 1)))

@@ -262,6 +262,14 @@ fn theories() {
         ),
         ("((as const (Array Int Bool)) b)", "(const[Int Bool] b)"),
         ("(as i Int)", "i"),
+        (
+            "(set.member i (set.union set.empty (set.singleton i)))",
+            "(set.member[Int] i (set.union[Int] set.empty[Int] (set.singleton[Int] i)))",
+        ),
+        (
+            "(set.subset (as set.empty (Set Int)) set.empty)",
+            "(set.subset[Int] set.empty[Int] set.empty[Int])",
+        ),
     ];
     let errors = [
         (
@@ -275,6 +283,11 @@ fn theories() {
         ("(as i Bool)", "1:1: cannot unify `Int` with `Bool`"),
         ("(as select Int)", "1:1: cannot infer sort"),
         ("(const b)", "1:2: cannot infer sort"),
+        ("(= set.empty set.empty)", "1:4: cannot infer sort"),
+        (
+            "(set.member b (set.singleton i))",
+            "1:15: cannot unify `(Set Int)` with `(Set Bool)`: `Int` and `Bool` differ",
+        ),
     ];
     check(&cases, &errors);
 }

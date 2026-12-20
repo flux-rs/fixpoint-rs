@@ -337,6 +337,12 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                         let v = self.field_sort(*v, group, params, cx)?;
                         FieldSort::array(k, v)
                     }
+                    SortCtorKind::Theory(TheorySort::Set) => {
+                        let [a] = args else {
+                            unreachable!("elaboration checks the arity of theory sorts")
+                        };
+                        FieldSort::Set(Box::new(self.field_sort(*a, group, params, cx)?))
+                    }
                 }
             }
         })
@@ -602,10 +608,25 @@ impl<C: SmtContext> ArenaEncoder<'_, C> {
                 let sort = cx.sort(&SortDesc::array(k, e))?;
                 Op::ConstArray(sort, v)
             }
+            (TheoryFun::SetEmpty, &[]) => Op::SetEmpty(set_sort(sorts, cx)?),
+            (TheoryFun::SetSingleton, &[x]) => Op::SetSingleton(set_sort(sorts, cx)?, x),
+            (TheoryFun::SetUnion, &[a, b]) => Op::SetUnion(a, b),
+            (TheoryFun::SetInter, &[a, b]) => Op::SetInter(a, b),
+            (TheoryFun::SetMinus, &[a, b]) => Op::SetMinus(a, b),
+            (TheoryFun::SetMember, &[x, s]) => Op::SetMember(x, s),
+            (TheoryFun::SetSubset, &[a, b]) => Op::SetSubset(a, b),
             _ => unreachable!("elaboration gives `{}` all its arguments", f.name()),
         };
         Ok(cx.op(op)?)
     }
+}
+
+/// The sort of sets of the one sort of `sorts`.
+fn set_sort<C: SmtContext>(sorts: Vec<SortDesc<C>>, cx: &mut C) -> Result<C::Sort, EncodeError> {
+    let Ok([a]) = <[SortDesc<C>; 1]>::try_from(sorts) else {
+        unreachable!("the set functions have one sort parameter")
+    };
+    Ok(cx.sort(&SortDesc::Set(Box::new(a)))?)
 }
 
 impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {
@@ -660,6 +681,7 @@ fn to_desc<C: SmtContext>(f: FieldSort<C>) -> SortDesc<C> {
         FieldSort::String => SortDesc::String,
         FieldSort::BitVec(n) => SortDesc::BitVec(n),
         FieldSort::Array(kv) => SortDesc::Array(Box::new(kv.map(to_desc))),
+        FieldSort::Set(a) => SortDesc::Set(Box::new(to_desc(*a))),
         FieldSort::App(c, args) => SortDesc::App(c, args.into_iter().map(to_desc).collect()),
         FieldSort::Rec(..) | FieldSort::Param(_) => {
             unreachable!("only the fields of datatypes have these")

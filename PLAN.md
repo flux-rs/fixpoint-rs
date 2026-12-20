@@ -499,19 +499,22 @@ encoder (L5):*
 
 1. Arrays, with the lang's theory table and `(as f sort)`. **Done**: `define_fun03` and `maps00` are proved;
    `wild_lits01` waits for F6.
-2. Sets, with the dialect table: native in cvc5, arrays in z3.
+2. Sets, with the dialect table: native in cvc5, arrays in z3. **Done**: `define_fun02`, `flux-no-anf-append`,
+   `flux-no-anf-dup` and `issue-701` are proved.
 3. Strings.
 4. Bitvectors, with indexed identifiers, bitvector literals and bounded sort parameters.
 
 **Names are SMT-LIB's**, one way to write each; LF's names are not accepted, and the suite is rewritten
 (`tests/horn/README.md`). SMT-LIB has no sets, so they use cvc5's `set.*` names. Bags are left out until a test
-needs them, and so are finite fields.
+needs them, and so are finite fields. So is `set.complement`: cvc5's sets are finite, and its complement is
+relative to an abstract universe (`x ∉ (set.complement set.empty)` is satisfiable there), so it means something else
+in z3; neither the suite nor flux uses it.
 
 | Theory | LF | Ours |
 |---|---|---|
 | Sorts | `Str`, `(Map_t k v)`, `(Set_Set a)`, `(BitVec Size32)` | `String`, `(Array k v)`, `(Set a)`, `(_ BitVec 32)` |
 | Arrays | `Map_select`, `Map_store`, `(Map_default v)` | `select`, `store`, `((as const (Array k v)) v)` |
-| Sets | `Set_empty`, `Set_sng`, `Set_cup`, `Set_cap`, `Set_dif`, `Set_mem`, `Set_sub`, `Set_com` | `set.empty`, `set.singleton`, `set.union`, `set.inter`, `set.minus`, `set.member`, `set.subset`, `set.complement` |
+| Sets | `Set_empty`, `Set_sng`, `Set_cup`, `Set_cap`, `Set_dif`, `Set_mem`, `Set_sub`, `Set_com` | `set.empty`, `set.singleton`, `set.union`, `set.inter`, `set.minus`, `set.member`, `set.subset` |
 | Strings | `strLen`, `strConcat`, `strPrefixOf`, `strSuffixOf`, `strContains`, `subString` | `str.len`, `str.++`, `str.prefixof`, `str.suffixof`, `str.contains`, `str.substr`, … |
 | Bitvectors | `int_to_bv32`, `bv32_to_int`, `(lit "#x01" (BitVec Size8))` | `((_ int_to_bv 32) x)`, `(ubv_to_int x)`, `#x01` |
 
@@ -539,10 +542,11 @@ is encoded. Bitvectors:
 
 **The dialect table** maps each operation to its term per backend (process printer, z3 and cvc5 bindings), where
 the solvers differ: sets in z3 are `(Array T Bool)`, with `union`, `intersection`, `setminus`, `subset`,
-`complement`, `select` for membership and `store` into a constant `false` array for singletons; z3's
+`select` for membership and `store` into a constant `false` array for singletons; z3's
 `int2bv`/`bv2nat` against `int_to_bv`/`ubv_to_int`. It lives here so external languages can use it too:
 `SmtContext` builds theory operations in its backend's dialect. Each theory adds its `Op` and `SortDesc` (and
-`FieldSort`) variants.
+`FieldSort`) variants. A `TermArena` is made for one dialect, and builds each operation as that solver has it, so
+printing needs no dialect; `ProcessSolver::new` makes the arena of its own.
 
 *Refs:* LF `Smt/Theories.hs`, `Types/Theories.hs`.
 *Accept:* for each operation and solver, one valid and one invalid query. The suite's files that wait for a theory

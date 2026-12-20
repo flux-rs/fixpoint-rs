@@ -91,6 +91,8 @@ pub struct Z3Cx<'id> {
     sort_ctors: Vec<DeclaredSort>,
     /// The index of each datatype constructor in its datatype.
     ctors: FxHashMap<Z3Fun<'id>, u32>,
+    /// The index of each datatype selector's constructor in its datatype, and of its field in the constructor.
+    selectors: FxHashMap<Z3Fun<'id>, (u32, u32)>,
 }
 
 /// The length of a slice for z3, which counts in `u32`; a longer slice is cut, never overrun.
@@ -146,6 +148,7 @@ impl Z3Cx<'_> {
             next_symbol: 0,
             sort_ctors: Vec::new(),
             ctors: FxHashMap::default(),
+            selectors: FxHashMap::default(),
         })
     }
 }
@@ -291,6 +294,19 @@ impl<'id> Z3Cx<'id> {
         }
     }
 
+    /// The selector of field `j` of the `i`-th constructor of the datatype `s`, which must be `sel` at an instance
+    /// of its datatype.
+    fn accessor(&self, sel: Z3Fun<'id>, i: u32, j: u32, s: Z3Sort<'id>) -> Result<Z3_func_decl> {
+        let decl = self.check(ffi!(
+            self,
+            Z3_get_datatype_sort_constructor_accessor(s.0, i, j)
+        ))?;
+        match ffi!(self, Z3_get_decl_name(decl)) == ffi!(self, Z3_get_decl_name(sel.0)) {
+            true => Ok(decl),
+            false => Err(Error::Z3("selector of another datatype".into())),
+        }
+    }
+
     /// A z3 constructor for `c`, in a datatype of `defining`, for a [`CtorGuard`] to free.
     fn constructor(
         &mut self,
@@ -415,10 +431,13 @@ impl<'id> Z3Cx<'id> {
                 )
             );
             let ctor = self.fun(ctor)?;
-            let selectors = sels
+            let selectors: Vec<_> = sels
                 .into_iter()
                 .map(|s| self.fun(s))
                 .collect::<Result<_>>()?;
+            for (j, &sel) in selectors.iter().enumerate() {
+                self.selectors.insert(sel, (len(&ctors), j as u32));
+            }
             self.ctors.insert(ctor, len(&ctors));
             ctors.push(DataCtor { ctor, selectors });
         }
@@ -608,8 +627,19 @@ impl<'id> SmtContext for Z3Cx<'id> {
         })
     }
 
+    /// Applies a selector as the selector of its argument's sort. z3 5.4.1 instantiates a selector of a parametric
+    /// datatype when it is applied to an instance, and the instantiation empties the parameters of the selector it
+    /// starts from: every later application gets a selector z3 doesn't recognise, so equal terms differ, and checks
+    /// can crash.
     fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term> {
-        self.term(ffi!(self, Z3_mk_app(f.0, len(args), args.as_ptr().cast())))
+        let decl = match (self.selectors.get(&f), args) {
+            (Some(&(i, j)), &[t]) => {
+                let s = self.sort_of(t)?;
+                self.accessor(f, i, j, s)?
+            }
+            _ => f.0,
+        };
+        self.term(ffi!(self, Z3_mk_app(decl, len(args), args.as_ptr().cast())))
     }
 
     fn instantiate(&mut self, ctor: Self::Fun, sort: Self::Sort) -> Result<Self::Fun> {
@@ -623,8 +653,8 @@ impl<'id> SmtContext for Z3Cx<'id> {
         Ok(f)
     }
 
-    /// `((_ is ctor) t)`. Applying the tester z3 makes with the datatype to an instance crashes z3 5.4.1, so this
-    /// takes the tester of `t`'s sort.
+    /// `((_ is ctor) t)`. Takes the tester of `t`'s sort, for the reason given in [`Self::app`]: applying the tester z3
+    /// makes with the datatype to an instance crashes z3 5.4.1.
     fn tester(&mut self, ctor: Self::Fun, t: Self::Term) -> Result<Self::Term> {
         let Some(&i) = self.ctors.get(&ctor) else {
             return Err(Error::Z3(
@@ -721,6 +751,36 @@ mod tests {
     #[test]
     fn solver() {
         with_solver(|s| check_solver(s));
+    }
+
+    /// A selector of a parametric datatype gives the same term each time it is applied to an instance, and the
+    /// solver proves `snd a => snd a`. Applying the selector z3 makes with the datatype gave a different term the
+    /// second time (see [`Z3Cx::app`]).
+    #[test]
+    fn parametric_selector() {
+        with_solver(|s| {
+            let cx = s.cx();
+            let def = DatatypeDef {
+                hint: "Pair",
+                arity: 2,
+                ctors: vec![DataCtorDef {
+                    hint: "mk",
+                    fields: vec![("fst", FieldSort::Param(0)), ("snd", FieldSort::Param(1))],
+                }],
+            };
+            let (pair, ctors) = cx.define_datatypes(&[def]).unwrap().remove(0);
+            let snd = ctors[0].selectors[1];
+            let inst = cx
+                .sort(&SortDesc::App(pair, vec![SortDesc::Int, SortDesc::Bool]))
+                .unwrap();
+            let a = cx.declare_const("a", inst).unwrap();
+            let t1 = cx.app(snd, &[a]).unwrap();
+            let t2 = cx.app(snd, &[a]).unwrap();
+            assert_eq!(t1, t2);
+            let valid = cx.implies(t1, t2).unwrap();
+            let goal = cx.not(valid).unwrap();
+            assert_eq!(s.check_assuming(&[goal]).unwrap(), SatResult::Unsat);
+        });
     }
 
     /// A check that reaches the timeout is `unknown`.

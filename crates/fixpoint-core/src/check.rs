@@ -3,7 +3,7 @@
 use fixpoint_smt::{EncodeCx, SatResult, Solver};
 
 use crate::encode::{Hyps, ToSmt};
-use crate::{Assignment, Constraint, CstrId, HeadId, Lang, NodeKind, Pred};
+use crate::{AcyclicSolutions, Assignment, Constraint, CstrId, HeadId, Lang, NodeKind, Pred};
 
 /// What is left to do in the walk of [`check`].
 enum Step {
@@ -14,20 +14,21 @@ enum Step {
 }
 
 /// Checks the concrete heads of `cstr` in `solver`, with each cut kvar solved as `assignment` says, whose
-/// candidates are made from `quals`. Returns the heads that don't hold, in tree order. A head the solver can't
-/// decide doesn't hold. Heads of kvars aren't checked: [`solve`](crate::solve) makes them hold.
+/// candidates are made from `quals`, and each eliminated kvar by its solution in `solutions`. Returns the heads
+/// that don't hold, in tree order. A head the solver can't decide doesn't hold. Heads of kvars aren't checked:
+/// [`solve`](crate::solve) makes them hold.
 ///
 /// Each binder gets one SMT constant, and each implication a solver scope, so siblings share the assertions above
-/// them. `solver` must have what `to_smt` needs declared and the axioms asserted, with no scope open. Panics if a
-/// guard applies a kvar that isn't cut: encoding the solutions of eliminated kvars is PLAN Z2.
+/// them. `solver` must have what `to_smt` needs declared and the axioms asserted, with no scope open.
 pub fn check<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
     cstr: &Constraint<L>,
     quals: &[L::Qual],
     assignment: &Assignment<L>,
+    solutions: &AcyclicSolutions<'_, L>,
     solver: &mut S,
     to_smt: &mut T,
 ) -> Result<Vec<HeadId>, T::Error> {
-    let mut hyps = Hyps::new(quals);
+    let mut hyps = Hyps::new(quals, solutions);
     let mut failed = Vec::new();
     let mut stack = vec![Step::Visit(cstr.root())];
     while let Some(step) = stack.pop() {

@@ -1,13 +1,14 @@
 //! The elaborated task ([`Task`]): its qualifiers, definitions, axioms and constraint, which refer into its
 //! [`Arena`].
 
-use fixpoint_core::Constraint;
+use fixpoint_core::{Constraint, Padding};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 
 use super::GlobalId;
 use super::{Arena, Binder, ExprId};
 use crate::symbol::Symbol;
+use crate::syntax::Scrape;
 
 /// An elaborated task: its arena, and its items, which refer into the arena. Nothing in the arena refers to the
 /// items.
@@ -24,6 +25,33 @@ pub struct Task {
     /// The constraint, with the kvars: the conjunction of the task's `constraint` items, `(and)` if there are none.
     /// A head of several conjuncts is an `and` of heads, one per conjunct, with the same tag.
     pub constraint: Constraint<Arena>,
+    /// The options set in the task, with the defaults for the others.
+    pub options: Options,
+}
+
+/// How to solve a task, from its `set-option` items ([`crate::syntax::TaskOption`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// Whether the kvars that aren't cut are eliminated, rather than solved by predicate abstraction. By default,
+    /// `true`.
+    pub eliminate_non_cut: bool,
+    /// The padding of eliminated kvars (PLAN 1.5). By default, [`Padding::Explicit`].
+    pub padding: Padding,
+    /// Where qualifiers are scraped from (F5). By default, [`Scrape::None`].
+    pub scrape: Scrape,
+    /// Whether qualifier parameters range over function-sorted arguments too (F1). By default, `false`.
+    pub higher_order_qualifiers: bool,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            eliminate_non_cut: true,
+            padding: Padding::Explicit,
+            scrape: Scrape::None,
+            higher_order_qualifiers: false,
+        }
+    }
 }
 
 /// A qualifier. Its parameters are bound in the body, the last innermost.

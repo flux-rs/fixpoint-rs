@@ -10,8 +10,8 @@ use fixpoint_core::{
 };
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{Arena, Task};
-use fixpoint_lang::syntax::parse;
+use fixpoint_lang::ir::{Arena, Options, Task};
+use fixpoint_lang::syntax::{Scrape, parse};
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
 fn elaborate(src: &str) -> Result<Task, String> {
@@ -500,4 +500,21 @@ fn cuts() {
     };
     assert!(cut("k") && !cut("j"));
     assert_eq!(error("(cut $k)"), "1:6: unbound kvar `$k`");
+}
+
+/// The options of a task are those it sets, with the defaults for the others.
+#[test]
+fn options() {
+    assert_eq!(elaborate("").unwrap().options, Options::default());
+    let src = "(set-option :eliminate-non-cut false)
+(set-option :padding scope)
+(set-option :scrape head)
+(set-option :higher-order-qualifiers true)";
+    let expected = Options {
+        eliminate_non_cut: false,
+        padding: Padding::Scope,
+        scrape: Scrape::Head,
+        higher_order_qualifiers: true,
+    };
+    assert_eq!(elaborate(src).unwrap().options, expected);
 }

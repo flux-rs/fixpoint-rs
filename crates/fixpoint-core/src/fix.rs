@@ -19,7 +19,9 @@ use fixpoint_smt::{EncodeCx, SatResult, Solver};
 use crate::encode::{Hyps, ToSmt};
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
-use crate::{Constraint, CstrId, Dep, HeadId, KVarId, Lang, NodeKind, Partition, Pred};
+use crate::{
+    AcyclicSolutions, Constraint, CstrId, Dep, HeadId, KVarId, Lang, NodeKind, Partition, Pred,
+};
 
 #[cfg(test)]
 mod tests;
@@ -116,10 +118,9 @@ impl<L: Lang> Assignment<L> {
 /// Solves the cut kvars of `cstr` by predicate abstraction over the candidates made from `quals`, in `solver`.
 /// Returns the weakest assignment of them, of those made of candidates, under which every head of a cut kvar holds.
 /// Function-sorted arguments are used only if `higher_order` is set. A query the solver can't decide drops the
-/// candidate.
+/// candidate. Each eliminated kvar is its solution in `solutions`, which must be made from `partition`.
 ///
-/// `solver` must have what `to_smt` needs declared and the axioms asserted, with no scope open. Panics if a kvar of
-/// `cstr` isn't cut: encoding the solutions of eliminated kvars is PLAN Z2.
+/// `solver` must have what `to_smt` needs declared and the axioms asserted, with no scope open.
 #[allow(clippy::too_many_arguments)]
 pub fn solve<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
     lang: &L,
@@ -128,15 +129,12 @@ pub fn solve<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
     partition: &Partition,
     quals: &[L::Qual],
     higher_order: bool,
+    solutions: &AcyclicSolutions<'_, L>,
     solver: &mut S,
     to_smt: &mut T,
 ) -> Result<Assignment<L>, T::Error> {
-    assert!(
-        partition.acyclic().is_empty(),
-        "eliminated kvars are not supported yet"
-    );
     let mut assignment = Assignment::new(lang, cstr, partition, quals, higher_order);
-    let mut hyps = Hyps::new(quals);
+    let mut hyps = Hyps::new(quals, solutions);
     iterate(cstr, dep, partition, &mut assignment, |h, assignment| {
         weaken(cstr, h, assignment, &mut hyps, solver, to_smt)
     })?;

@@ -233,8 +233,12 @@ on a chain where each `κ_i` has two cubes that both use `κ_{i-1}` (z3 4.15.3, 
 (Every finished run was also checked on an invalid variant, with correct answers and similar times. This is one
 synthetic family; B1 repeats the comparison on real constraints. Scripts and full results: `experiments/03-elim-encoding`.)
 
-**Shared instances are the default encoding.** Solutions are only ever used as hypotheses, so existentials can
-become fresh constants. An *instance* of `κ` is a Boolean guard `g`, constants for its arguments and for its cubes'
+**Shared instances are the default encoding.** The win is not that existentials become constants: the solvers
+skolemize `exists` in hypotheses anyway. It is that one instance is shared between alternatives, where substituting
+solutions, as LF and the naive encoder (Z1) do, copies `κ_{i-1}` into both cubes of `κ_i`, 2ⁿ times in all. Sharing
+can also be written inside a `define-fun`, by applying `κ_{i-1}` once to an existential argument outside the
+disjunction of `κ_i`'s cubes; measure that *factored* form against instances on the chain before Z2's encoder. An
+*instance* of `κ` is a Boolean guard `g`, constants for its arguments and for its cubes'
 binders, and the assertion `g ⇒ (cube_1 ∨ .. ∨ cube_m)`. Inside a cube, a use of `κ'` is the guard of an instance of
 `κ'` plus argument equalities.
 
@@ -527,8 +531,8 @@ no `Clone` on `Expr`.
 Walk the tree, opening a solver scope per implication, and check each concrete head. Each binder gets one SMT constant
 for the whole solve (1.7). Return every failing head. This is the smallest end-to-end path, and the base for later
 tasks. **Done** as `core::check`, which walks with an explicit stack. It takes the assignment `solve` returns, and
-solves the cut kvars in guards with it; heads of kvars aren't checked, since `solve` makes them hold. A head the
-solver answers `unknown` for fails.
+solves the cut kvars in guards with it, and the eliminated ones with their solutions; heads of kvars aren't checked,
+since `solve` makes them hold. A head the solver answers `unknown` for fails.
 
 *Accept:* valid and invalid small constraints on both solvers; the transcript shows that siblings share one prefix.
 
@@ -568,6 +572,13 @@ Kvars with no remaining heads are solved to `false`.
   apply other kvars stay applications. No expressions are copied. **Done.** Clients will be able to fold a solution
   into their own language (not implemented yet).
 - A reference encoder that expands solutions naively. Slow, but simple enough to be obviously right; kept for tests.
+  **Done**, in `Hyps` (`core::encode`), as LF's `applyKVar`/`cubePred` (`Solver/Solution.hs`): a guard on an
+  eliminated kvar is the disjunction of its cubes, each under `exists` for its binders, with its guards encoded
+  recursively and equalities between its head's arguments and the guard's. `solve` and `check` take the
+  `AcyclicSolutions`. While a cube is encoded its binders are bound to the `exists` variables, so a kvar used in it
+  refers to them for the binders it shares; a shared binder can't just be the binder's one constant
+  (`eliminated_in_cube` in `crates/fixpoint-lang/tests/check.rs`). The six safe files of the suite that have no
+  candidates are proved with elimination, on both solvers.
 
 *Refs:* paper `Scope`, `Sol`, `Elim`; LF `Horn/Transformations.hs`, `Solver/Eliminate.hs`.
 *Accept:* the examples in 1.5 and 1.6 under both paddings; on well-scoped input both paddings give the same `ρ(κ)`;
@@ -622,19 +633,18 @@ are rejected for now (F6).
 *Depends on: F1, C3.*
 
 Worklist, bitset assignments and weakening, with one query per candidate. Public `fix::solve`, usable without `zap` by
-treating every kvar as cut. Hypotheses from already eliminated kvars come in through a small trait, so that `fix` does
-not depend on `zap`.
+treating every kvar as cut.
 
-**Done**, for every kvar cut: eliminated kvars in hypotheses wait for Z2.
+**Done.** Eliminated kvars in hypotheses are expanded naively (Z1); the shared-instance encoding is Z2.
 
-- `solve(lang, cstr, dep, partition, quals, higher_order, solver, to_smt)` makes the strongest assignment and
+- `solve(lang, cstr, dep, partition, quals, higher_order, solutions, solver, to_smt)` makes the strongest assignment and
   returns it weakened. The caller then checks the concrete heads with `check` and the same assignment.
 - To weaken a head, it asserts the hypotheses on the head's path in a new scope, asks about each alive candidate,
   and pops. A candidate the solver can't decide is dropped. Sharing scopes between heads is F4.
 - The worklist is a private function that takes the weakening as a closure, so its tests script the weakening
   without a solver. There is no public oracle trait: the core is the only one that weakens.
-- On the suite, with every kvar cut, no unsafe file is proved safe, on either solver. 43 of the 54 files with a
-  verdict get it; the others wait for elimination (Z2), scraping (F5), wildcards (F6) or function sorts (L6), as
+- On the suite, with the kvars that aren't cut eliminated, no unsafe file is proved safe, on either solver. 49 of
+  the 54 files with a verdict get it; the others wait for scraping (F5), wildcards (F6) or function sorts (L6), as
   `NOT_PROVED_YET` in `crates/fixpoint-lang/tests/check.rs` lists.
 
 *Refs:* paper `PredAbs`, `Weaken`; LF `Solver/Solve.hs`, `Solver/Worklist.hs`.
@@ -738,6 +748,8 @@ Options use SMT-LIB's command syntax, with our own options and typed values, one
 - `(set-option :padding explicit|scope)`, by default `explicit` (1.5).
 - `(set-option :scrape none|head|both)`, by default `none` (F5).
 - `(set-option :higher-order-qualifiers true|false)`, by default `false` (F1).
+
+Elaboration records them in `Task::options` (`ir::Options`), with the defaults for the options not set.
 
 An unknown option or value, or an option set twice, is an error. So is any other item, `define` and `match` (PLE),
 LF's `numeric` sorts and LF's `fixpoint` option lines included: there is no separate kind of error for unsupported

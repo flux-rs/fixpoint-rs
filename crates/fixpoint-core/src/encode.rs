@@ -8,10 +8,10 @@
 use std::fmt;
 
 use fixpoint_data_structures::Idx;
-use fixpoint_smt::{EncodeCx, Lit};
+use fixpoint_smt::{EncodeCx, Lit, Quantifier};
 use rustc_hash::FxHashMap;
 
-use crate::{Assignment, Binder, Candidate, Lang, Pred, Subst};
+use crate::{AcyclicSolutions, Assignment, Binder, Candidate, Cube, KVarApp, Lang, Pred, Subst};
 
 /// Encodes a client's sorts, expressions and qualifiers into the backend `C`.
 ///
@@ -61,9 +61,18 @@ impl<L: Lang, C: EncodeCx> Env<L, C> {
         self.vars.get(v).copied()
     }
 
-    /// Binds `v` to `t`.
-    pub(crate) fn bind(&mut self, v: L::Var, t: C::Term) {
-        self.vars.insert(v, t);
+    /// Binds `v` to `t`. Returns the term `v` was bound to before, if any, to give back to
+    /// [`restore`](Self::restore).
+    pub(crate) fn bind(&mut self, v: L::Var, t: C::Term) -> Option<C::Term> {
+        self.vars.insert(v, t)
+    }
+
+    /// Binds `v` back to `old`, as [`bind`](Self::bind) returned it. If `old` is `None`, unbinds `v`.
+    pub(crate) fn restore(&mut self, v: &L::Var, old: Option<C::Term>) {
+        match old {
+            Some(t) => self.vars.insert(v.clone(), t),
+            None => self.vars.remove(v),
+        };
     }
 }
 
@@ -79,21 +88,30 @@ impl<L: Lang, C: EncodeCx> fmt::Debug for Env<L, C> {
     }
 }
 
-/// Encodes the hypotheses of a constraint: its binders, and its guards with each cut kvar solved by an assignment.
+/// Encodes the hypotheses of a constraint: its binders, and its guards, with each cut kvar solved by an assignment
+/// and each eliminated kvar by its solution.
 ///
 /// Each binder gets one SMT constant for the whole solve, declared the first time it is needed. The variables of a
 /// constraint are distinct, so a constant stays bound in the environment once declared, and a use of the variable
 /// outside the binder's scope can't happen.
-pub(crate) struct Hyps<'q, L: Lang, C: EncodeCx> {
-    quals: &'q [L::Qual],
+///
+/// An eliminated kvar is expanded where it is used, as LF does (`applyKVar` in `Solver/Solution.hs`): the
+/// disjunction of its cubes, each under `exists` for its binders that aren't shared. While a cube is encoded, its
+/// binders are bound to the variables of its `exists`, so a kvar used in the cube refers to them for the binders
+/// it shares. This is exponential on chains of kvars whose cubes use the previous one (PLAN 1.6).
+pub(crate) struct Hyps<'a, L: Lang, C: EncodeCx> {
+    quals: &'a [L::Qual],
+    solutions: &'a AcyclicSolutions<'a, L>,
     env: Env<L, C>,
 }
 
-impl<'q, L: Lang, C: EncodeCx> Hyps<'q, L, C> {
-    /// Returns the hypotheses of no binder, for an assignment whose candidates are made from `quals`.
-    pub(crate) fn new(quals: &'q [L::Qual]) -> Self {
+impl<'a, L: Lang, C: EncodeCx> Hyps<'a, L, C> {
+    /// Returns the hypotheses of no binder, for an assignment whose candidates are made from `quals`, and for the
+    /// solutions `solutions` of the eliminated kvars.
+    pub(crate) fn new(quals: &'a [L::Qual], solutions: &'a AcyclicSolutions<'a, L>) -> Self {
         Hyps {
             quals,
+            solutions,
             env: Env::new(),
         }
     }
@@ -119,7 +137,7 @@ impl<'q, L: Lang, C: EncodeCx> Hyps<'q, L, C> {
     }
 
     /// Encodes the predicate `p`. A cut kvar applied to arguments is the conjunction of its alive candidates, as
-    /// `assignment` says. Panics if `p` applies a kvar that isn't cut.
+    /// `assignment` says, and an eliminated kvar is its solution.
     pub(crate) fn pred<T: ToSmt<L, C>>(
         &mut self,
         p: &Pred<L>,
@@ -127,17 +145,87 @@ impl<'q, L: Lang, C: EncodeCx> Hyps<'q, L, C> {
         to_smt: &mut T,
         cx: &mut C,
     ) -> Result<C::Term, T::Error> {
-        let app = match p {
-            Pred::Expr(e) => return to_smt.expr(e, &self.env, cx),
-            Pred::KVar(app) => app,
-        };
+        match p {
+            Pred::Expr(e) => to_smt.expr(e, &self.env, cx),
+            Pred::KVar(app) => self.kvar_app(app, assignment, to_smt, cx),
+        }
+    }
+
+    /// Encodes the kvar application `app`.
+    fn kvar_app<T: ToSmt<L, C>>(
+        &mut self,
+        app: &KVarApp<L>,
+        assignment: &Assignment<L>,
+        to_smt: &mut T,
+        cx: &mut C,
+    ) -> Result<C::Term, T::Error> {
         let mut args = Vec::new();
         for e in &app.args {
             args.push(to_smt.expr(e, &self.env, cx)?);
         }
+        let Some(solution) = self.solutions.solution(app.kvar) else {
+            let mut conjuncts = Vec::new();
+            for (_, cand) in assignment.alive(app.kvar) {
+                conjuncts.push(self.candidate(cand, &args, to_smt, cx)?);
+            }
+            return Ok(cx.and(&conjuncts)?);
+        };
+        let mut disjuncts = Vec::new();
+        for cube in &solution.cubes {
+            disjuncts.push(self.cube(cube, &args, assignment, to_smt, cx)?);
+        }
+        Ok(cx.or(&disjuncts)?)
+    }
+
+    /// Encodes `cube` of an eliminated kvar applied to `args`: `exists` its binders, its guards and the equalities
+    /// between its head's arguments and `args`. An equality between equal terms is left out.
+    fn cube<T: ToSmt<L, C>>(
+        &mut self,
+        cube: &Cube<'_, L>,
+        args: &[C::Term],
+        assignment: &Assignment<L>,
+        to_smt: &mut T,
+        cx: &mut C,
+    ) -> Result<C::Term, T::Error> {
+        let mut hints = Vec::new();
+        let mut sorts = Vec::new();
+        for b in &cube.exists {
+            hints.push(to_smt.hint(&b.var).to_string());
+            sorts.push(to_smt.sort(&b.sort, cx)?);
+        }
+        let vars: Vec<(&str, C::Sort)> = hints.iter().map(String::as_str).zip(sorts).collect();
+        cx.quant(Quantifier::Exists, &vars, |cx, ts| {
+            let mut olds = Vec::new();
+            for (b, &t) in cube.exists.iter().zip(ts) {
+                olds.push(self.env.bind(b.var.clone(), t));
+            }
+            let body = self.cube_body(cube, args, assignment, to_smt, cx);
+            for (b, old) in cube.exists.iter().zip(olds).rev() {
+                self.env.restore(&b.var, old);
+            }
+            Ok((body?, vec![]))
+        })
+    }
+
+    /// Encodes the guards of `cube` and the equalities between its head's arguments and `args`, in the current
+    /// environment.
+    fn cube_body<T: ToSmt<L, C>>(
+        &mut self,
+        cube: &Cube<'_, L>,
+        args: &[C::Term],
+        assignment: &Assignment<L>,
+        to_smt: &mut T,
+        cx: &mut C,
+    ) -> Result<C::Term, T::Error> {
         let mut conjuncts = Vec::new();
-        for (_, cand) in assignment.alive(app.kvar) {
-            conjuncts.push(self.candidate(cand, &args, to_smt, cx)?);
+        for g in &cube.guards {
+            conjuncts.push(self.pred(g, assignment, to_smt, cx)?);
+        }
+        for (e, &arg) in cube.args.iter().zip(args) {
+            let t = to_smt.expr(e, &self.env, cx)?;
+            if t != arg {
+                conjuncts.push(cx.eq(t, arg)?);
+            }
         }
         Ok(cx.and(&conjuncts)?)
     }

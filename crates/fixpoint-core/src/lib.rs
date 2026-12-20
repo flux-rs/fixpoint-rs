@@ -7,6 +7,13 @@
 use std::fmt::Debug;
 use std::hash::Hash;
 
+// The tests' stub language names this crate `fixpoint_core`, as the integration tests do.
+#[cfg(test)]
+extern crate self as fixpoint_core;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_lang;
+
 mod check;
 mod constraint;
 mod dep;
@@ -26,9 +33,9 @@ pub use constraint::{
 pub use dep::Dep;
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
 pub use encode::{Env, ToSmt};
-pub use fix::{Assignment, CandId, Oracle, solve};
+pub use fix::{Assignment, CandId, solve};
 pub use partition::Partition;
-pub use qual::{Candidate, QualId, Qualifier, Subst};
+pub use qual::{Candidate, QualId, Qualifier, Subst, candidates};
 pub use scope::{Padding, Scope};
 
 /// A client's language: the types of what a [`Constraint`] holds, and the little the core needs to know about them.

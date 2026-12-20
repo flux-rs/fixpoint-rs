@@ -526,7 +526,8 @@ no `Clone` on `Expr`.
 
 Walk the tree, opening a solver scope per implication, and check each concrete head. Each binder gets one SMT constant
 for the whole solve (1.7). Return every failing head. This is the smallest end-to-end path, and the base for later
-tasks. **Done** as `core::check`, which takes constraints without kvars and walks with an explicit stack. A head the
+tasks. **Done** as `core::check`, which walks with an explicit stack. It takes the assignment `solve` returns, and
+solves the cut kvars in guards with it; heads of kvars aren't checked, since `solve` makes them hold. A head the
 solver answers `unknown` for fails.
 
 *Accept:* valid and invalid small constraints on both solvers; the transcript shows that siblings share one prefix.
@@ -609,9 +610,8 @@ variables of an expression. A group containing kvar guards can't be dropped this
 ### F1. Qualifiers and candidates — M
 *Depends on: C2.*
 
-`Qualifier` and the candidate table of 1.8. **Done**, except encoding candidates (with the SMT oracle) and their
-deduplication by encoded term. Function-sorted arguments are used only if the option `:higher-order-qualifiers`
-allows it (LF's `--allowhoqs`).
+`Qualifier` and the candidate table of 1.8. **Done**, except deduplicating candidates by encoded term.
+Function-sorted arguments are used only if the option `:higher-order-qualifiers` allows it (LF's `--allowhoqs`).
 A monomorphic parameter's sort must equal the argument's (LF `candidatesP`).
 
 *Refs:* LF `Solver/Solution.hs`.
@@ -622,8 +622,20 @@ are rejected for now (F6).
 *Depends on: F1, C3.*
 
 Worklist, bitset assignments and weakening, with one query per candidate. Public `fix::solve`, usable without `zap` by
-treating every kvar as cut. **Done** with the queries behind an `Oracle` trait: what remains is the SMT oracle.
-Hypotheses from already eliminated kvars come in through a small trait, so that `fix` does not depend on `zap`.
+treating every kvar as cut. Hypotheses from already eliminated kvars come in through a small trait, so that `fix` does
+not depend on `zap`.
+
+**Done**, for every kvar cut: eliminated kvars in hypotheses wait for Z2.
+
+- `solve(lang, cstr, dep, partition, quals, higher_order, solver, to_smt)` makes the strongest assignment and
+  returns it weakened. The caller then checks the concrete heads with `check` and the same assignment.
+- To weaken a head, it asserts the hypotheses on the head's path in a new scope, asks about each alive candidate,
+  and pops. A candidate the solver can't decide is dropped. Sharing scopes between heads is F4.
+- The worklist is a private function that takes the weakening as a closure, so its tests script the weakening
+  without a solver. There is no public oracle trait: the core is the only one that weakens.
+- On the suite, with every kvar cut, no unsafe file is proved safe, on either solver. 43 of the 54 files with a
+  verdict get it; the others wait for elimination (Z2), scraping (F5), wildcards (F6) or function sorts (L6), as
+  `NOT_PROVED_YET` in `crates/fixpoint-lang/tests/check.rs` lists.
 
 *Refs:* paper `PredAbs`, `Weaken`; LF `Solver/Solve.hs`, `Solver/Worklist.hs`.
 *Accept:* small versions of `pos/self01-04` and `neg/self01-04`; the result is checked to be inductive by an

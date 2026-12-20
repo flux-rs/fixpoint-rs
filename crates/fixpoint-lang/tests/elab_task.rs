@@ -5,8 +5,8 @@
 mod common;
 
 use fixpoint_core::{
-    AcyclicSolutions, Assignment, Candidate, Constraint, CstrId, Dep, KVarId, Lang, NodeKind,
-    Padding, Partition, Pred, Qualifier, Scope,
+    AcyclicSolutions, Candidate, Constraint, CstrId, Dep, KVarId, Lang, NodeKind, Padding,
+    Partition, Pred, Qualifier, Scope, candidates,
 };
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
@@ -178,11 +178,9 @@ fn check_solution(c: &Constraint<Arena>, dep: &Dep, scope: &Scope, k: KVarId) {
 /// argument, the others aren't the first, and the qualifier's parameters match the sorts of the arguments.
 fn check_candidates(task: &Task) {
     let c = &task.constraint;
-    let partition = Partition::new(c, &Dep::new(c), false);
-    let assignment = Assignment::new(&task.arena, c, &partition, &task.qualifiers, false);
     for k in c.kvars() {
         let decl = c.kvar(k);
-        for cand in assignment.candidates(k) {
+        for cand in &candidates(&task.arena, decl, &task.qualifiers, false) {
             let Candidate::Qual { qual, args, .. } = cand else {
                 assert_eq!(decl.self_args, 0);
                 continue;

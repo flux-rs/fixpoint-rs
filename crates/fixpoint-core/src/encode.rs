@@ -7,10 +7,11 @@
 
 use std::fmt;
 
-use fixpoint_smt::EncodeCx;
+use fixpoint_data_structures::Idx;
+use fixpoint_smt::{EncodeCx, Lit};
 use rustc_hash::FxHashMap;
 
-use crate::{Lang, Subst};
+use crate::{Assignment, Binder, Candidate, Lang, Pred, Subst};
 
 /// Encodes a client's sorts, expressions and qualifiers into the backend `C`.
 ///
@@ -60,22 +61,9 @@ impl<L: Lang, C: EncodeCx> Env<L, C> {
         self.vars.get(v).copied()
     }
 
-    /// Binds `v` to `t`. Returns the term `v` was bound to before, if any, to give back to
-    /// [`restore`](Self::restore).
-    pub(crate) fn bind(&mut self, v: L::Var, t: C::Term) -> Option<C::Term> {
-        self.vars.insert(v, t)
-    }
-
-    /// Binds `v` back to `old`, as [`bind`](Self::bind) returned it. If `old` is `None`, unbinds `v`.
-    pub(crate) fn restore(&mut self, v: &L::Var, old: Option<C::Term>) {
-        match old {
-            Some(t) => {
-                self.vars.insert(v.clone(), t);
-            }
-            None => {
-                self.vars.remove(v);
-            }
-        }
+    /// Binds `v` to `t`.
+    pub(crate) fn bind(&mut self, v: L::Var, t: C::Term) {
+        self.vars.insert(v, t);
     }
 }
 
@@ -88,5 +76,90 @@ impl<L: Lang, C: EncodeCx> Default for Env<L, C> {
 impl<L: Lang, C: EncodeCx> fmt::Debug for Env<L, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map().entries(&self.vars).finish()
+    }
+}
+
+/// Encodes the hypotheses of a constraint: its binders, and its guards with each cut kvar solved by an assignment.
+///
+/// Each binder gets one SMT constant for the whole solve, declared the first time it is needed. The variables of a
+/// constraint are distinct, so a constant stays bound in the environment once declared, and a use of the variable
+/// outside the binder's scope can't happen.
+pub(crate) struct Hyps<'q, L: Lang, C: EncodeCx> {
+    quals: &'q [L::Qual],
+    env: Env<L, C>,
+}
+
+impl<'q, L: Lang, C: EncodeCx> Hyps<'q, L, C> {
+    /// Returns the hypotheses of no binder, for an assignment whose candidates are made from `quals`.
+    pub(crate) fn new(quals: &'q [L::Qual]) -> Self {
+        Hyps {
+            quals,
+            env: Env::new(),
+        }
+    }
+
+    /// Returns the terms of the binders declared so far.
+    pub(crate) fn env(&self) -> &Env<L, C> {
+        &self.env
+    }
+
+    /// Declares the constant of `b`, unless it is declared already.
+    pub(crate) fn bind<T: ToSmt<L, C>>(
+        &mut self,
+        b: &Binder<L>,
+        to_smt: &mut T,
+        cx: &mut C,
+    ) -> Result<(), T::Error> {
+        if self.env.get(&b.var).is_none() {
+            let sort = to_smt.sort(&b.sort, cx)?;
+            let t = cx.declare_const(to_smt.hint(&b.var), sort)?;
+            self.env.bind(b.var.clone(), t);
+        }
+        Ok(())
+    }
+
+    /// Encodes the predicate `p`. A cut kvar applied to arguments is the conjunction of its alive candidates, as
+    /// `assignment` says. Panics if `p` applies a kvar that isn't cut.
+    pub(crate) fn pred<T: ToSmt<L, C>>(
+        &mut self,
+        p: &Pred<L>,
+        assignment: &Assignment<L>,
+        to_smt: &mut T,
+        cx: &mut C,
+    ) -> Result<C::Term, T::Error> {
+        let app = match p {
+            Pred::Expr(e) => return to_smt.expr(e, &self.env, cx),
+            Pred::KVar(app) => app,
+        };
+        let mut args = Vec::new();
+        for e in &app.args {
+            args.push(to_smt.expr(e, &self.env, cx)?);
+        }
+        let mut conjuncts = Vec::new();
+        for (_, cand) in assignment.alive(app.kvar) {
+            conjuncts.push(self.candidate(cand, &args, to_smt, cx)?);
+        }
+        Ok(cx.and(&conjuncts)?)
+    }
+
+    /// Encodes the candidate `cand` of a kvar whose arguments are `args`.
+    pub(crate) fn candidate<T: ToSmt<L, C>>(
+        &self,
+        cand: &Candidate<L>,
+        args: &[C::Term],
+        to_smt: &mut T,
+        cx: &mut C,
+    ) -> Result<C::Term, T::Error> {
+        match cand {
+            Candidate::False => Ok(cx.lit(Lit::bool(false))?),
+            Candidate::Qual {
+                qual,
+                args: pos,
+                subst,
+            } => {
+                let args: Vec<C::Term> = pos.iter().map(|&i| args[i as usize]).collect();
+                to_smt.qual(&self.quals[qual.index()], &args, subst, cx)
+            }
+        }
     }
 }

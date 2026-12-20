@@ -1,16 +1,12 @@
-//! Tests of the candidates of cut kvars and of predicate abstraction, with a scripted oracle.
+//! Tests of the candidates of cut kvars, and of the worklist of predicate abstraction with a scripted weakening.
 
 #![allow(clippy::unwrap_used)]
 
-mod common;
-
-use fixpoint_core::{
-    Assignment, Binder, Builder, CandId, Candidate, Constraint, CstrId, Dep, HeadId, KVarApp,
-    KVarDecl, KVarId, Oracle, Partition, Pred, solve,
-};
 use fixpoint_data_structures::Idx;
 
-use common::{Q, S};
+use super::*;
+use crate::test_lang::{Q, S};
+use crate::{Binder, Builder, KVarApp, KVarDecl};
 
 fn kvar(b: &mut Builder<S>, sorts: &[&'static str], self_args: usize, cut: bool) -> KVarId {
     b.declare_kvar(KVarDecl {
@@ -122,24 +118,27 @@ fn higher_order() {
     );
 }
 
-/// An oracle that drops the candidates `script` says, and records the heads it is asked about.
-struct Script<F> {
-    script: F,
-    visits: Vec<usize>,
-}
-
-impl<F: FnMut(usize, usize) -> Vec<usize>> Oracle<S> for Script<F> {
-    type Error = String;
-
-    fn weaken(&mut self, h: HeadId, _: &Assignment<S>) -> Result<Vec<CandId>, String> {
-        let visit = self.visits.iter().filter(|&&v| v == h.index()).count();
-        self.visits.push(h.index());
-        let drop = (self.script)(h.index(), visit);
+/// Runs [`iterate`] on `cstr`, weakening as `script` says: given a head and how many times it was visited before,
+/// it returns the candidates to drop, or `[usize::MAX]` for an error. Returns the result and the heads visited, in
+/// order.
+fn iterate_script(
+    cstr: &Constraint<S>,
+    assignment: &mut Assignment<S>,
+    mut script: impl FnMut(usize, usize) -> Vec<usize>,
+) -> (Result<(), String>, Vec<usize>) {
+    let dep = Dep::new(cstr);
+    let partition = Partition::new(cstr, &dep, true);
+    let mut visits = Vec::new();
+    let result = iterate(cstr, &dep, &partition, assignment, |h, _| {
+        let visit = visits.iter().filter(|&&v| v == h.index()).count();
+        visits.push(h.index());
+        let drop = script(h.index(), visit);
         if drop == [usize::MAX] {
             return Err("failed".to_string());
         }
         Ok(drop.into_iter().map(CandId::new).collect())
-    }
+    });
+    (result, visits)
 }
 
 /// The constraint
@@ -182,16 +181,11 @@ fn run<F: FnMut(usize, usize) -> Vec<usize>>(
     KVarId,
 ) {
     let (cstr, c, d) = example();
-    let dep = Dep::new(&cstr);
-    let partition = Partition::new(&cstr, &dep, true);
+    let partition = Partition::new(&cstr, &Dep::new(&cstr), true);
     let quals = [Q(vec!["Int"]), Q(vec!["Int"])];
     let mut assignment = Assignment::new(&S, &cstr, &partition, &quals, false);
-    let mut oracle = Script {
-        script,
-        visits: Vec::new(),
-    };
-    let result = solve(&cstr, &dep, &partition, &mut assignment, &mut oracle);
-    (result, oracle.visits, assignment, c, d)
+    let (result, visits) = iterate_script(&cstr, &mut assignment, script);
+    (result, visits, assignment, c, d)
 }
 
 fn alive(assignment: &Assignment<S>, k: KVarId) -> Vec<usize> {
@@ -231,9 +225,9 @@ fn only_readers() {
     assert_eq!(assignment.version(d), 1);
 }
 
-/// An error of the oracle stops the loop.
+/// An error of the weakening stops the loop.
 #[test]
-fn oracle_error() {
+fn weaken_error() {
     let (result, visits, ..) = run(|h, _| if h == 1 { vec![usize::MAX] } else { vec![] });
     assert_eq!(result, Err("failed".to_string()));
     assert_eq!(visits, [0, 1]);
@@ -247,17 +241,14 @@ fn false_to_true() {
     let h = b.head(app(k, &["x"]), "").unwrap();
     let root = forall(&mut b, "x", h);
     let cstr = b.finish(root).unwrap();
-    let dep = Dep::new(&cstr);
-    let partition = Partition::new(&cstr, &dep, true);
+    let partition = Partition::new(&cstr, &Dep::new(&cstr), true);
     let mut assignment = Assignment::new(&S, &cstr, &partition, &[Q(vec!["Int"])], false);
     assert!(matches!(
         assignment.alive(k).collect::<Vec<_>>()[..],
         [(_, Candidate::False)]
     ));
-    let mut oracle = Script {
-        script: |_, _| vec![0],
-        visits: Vec::new(),
-    };
-    solve(&cstr, &dep, &partition, &mut assignment, &mut oracle).unwrap();
+    iterate_script(&cstr, &mut assignment, |_, _| vec![0])
+        .0
+        .unwrap();
     assert_eq!(assignment.alive(k).count(), 0);
 }

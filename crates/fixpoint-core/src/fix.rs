@@ -1,9 +1,9 @@
 //! Predicate abstraction for the cut kvars (PLAN 1.8; the paper's `PredAbs` and `Weaken`).
 //!
 //! The solution of a cut kvar is the conjunction of its *alive* candidates ([`Assignment`]). It starts with all of
-//! them, and [`solve`] weakens it until every head of a cut kvar holds: it asks an [`Oracle`] which candidates a
-//! head's hypotheses don't imply, and drops them. Dropping candidates of `κ` can break the heads that read `κ`, so
-//! those are checked again. Alive sets only shrink, so this terminates.
+//! them, and [`solve`] weakens it until every head of a cut kvar holds: it asks the solver which candidates a
+//! head's hypotheses don't imply, one query per candidate, and drops them. Dropping candidates of `κ` can break the
+//! heads that read `κ`, so those are checked again. Alive sets only shrink, so this terminates.
 //!
 //! A head *reads* a cut kvar `κ` if `κ` is in its hypotheses, either directly or through acyclic kvars, whose
 //! solutions mention the kvars in their own heads' hypotheses. Heads are checked in the order of their kvar's
@@ -14,10 +14,15 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use fixpoint_data_structures::{BitSet, IndexVec, newtype_index};
+use fixpoint_smt::{EncodeCx, SatResult, Solver};
 
+use crate::encode::{Hyps, ToSmt};
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
-use crate::{Constraint, Dep, HeadId, KVarId, Lang, Partition, Pred};
+use crate::{Constraint, CstrId, Dep, HeadId, KVarId, Lang, NodeKind, Partition, Pred};
+
+#[cfg(test)]
+mod tests;
 
 newtype_index! {
     /// A candidate of a cut kvar, by its position among the kvar's candidates.
@@ -44,7 +49,7 @@ struct KVarState<L: Lang> {
 impl<L: Lang> Assignment<L> {
     /// Returns the strongest assignment of the cut kvars of `cstr`: every candidate made from `quals` is alive.
     /// Function-sorted arguments are used only if `higher_order` is set.
-    pub fn new(
+    pub(crate) fn new(
         lang: &L,
         cstr: &Constraint<L>,
         partition: &Partition,
@@ -108,25 +113,92 @@ impl<L: Lang> Assignment<L> {
     }
 }
 
-/// Decides which candidates a head's hypotheses imply.
-pub trait Oracle<L: Lang> {
-    /// What can go wrong, such as a failure of the SMT solver.
-    type Error;
-
-    /// Returns the alive candidates of the kvar of `h` that the hypotheses of `h` don't imply, with the cut kvars
-    /// solved as `assignment` says. `h` is a head of a cut kvar.
-    fn weaken(&mut self, h: HeadId, assignment: &Assignment<L>)
-    -> Result<Vec<CandId>, Self::Error>;
+/// Solves the cut kvars of `cstr` by predicate abstraction over the candidates made from `quals`, in `solver`.
+/// Returns the weakest assignment of them, of those made of candidates, under which every head of a cut kvar holds.
+/// Function-sorted arguments are used only if `higher_order` is set. A query the solver can't decide drops the
+/// candidate.
+///
+/// `solver` must have what `to_smt` needs declared and the axioms asserted, with no scope open. Panics if a kvar of
+/// `cstr` isn't cut: encoding the solutions of eliminated kvars is PLAN Z2.
+#[allow(clippy::too_many_arguments)]
+pub fn solve<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
+    lang: &L,
+    cstr: &Constraint<L>,
+    dep: &Dep,
+    partition: &Partition,
+    quals: &[L::Qual],
+    higher_order: bool,
+    solver: &mut S,
+    to_smt: &mut T,
+) -> Result<Assignment<L>, T::Error> {
+    assert!(
+        partition.acyclic().is_empty(),
+        "eliminated kvars are not supported yet"
+    );
+    let mut assignment = Assignment::new(lang, cstr, partition, quals, higher_order);
+    let mut hyps = Hyps::new(quals);
+    iterate(cstr, dep, partition, &mut assignment, |h, assignment| {
+        weaken(cstr, h, assignment, &mut hyps, solver, to_smt)
+    })?;
+    Ok(assignment)
 }
 
-/// Weakens `assignment` until every head of a cut kvar of `cstr` holds, as `oracle` decides.
-pub fn solve<L: Lang, O: Oracle<L>>(
+/// Returns the alive candidates of the kvar of `h`, a head of a cut kvar, that the hypotheses of `h` don't imply.
+/// Asserts the hypotheses in a new scope, and asks about each candidate in turn.
+fn weaken<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
+    cstr: &Constraint<L>,
+    h: HeadId,
+    assignment: &Assignment<L>,
+    hyps: &mut Hyps<'_, L, S::Cx>,
+    solver: &mut S,
+    to_smt: &mut T,
+) -> Result<Vec<CandId>, T::Error> {
+    let head = cstr.head(h);
+    let Pred::KVar(app) = &head.pred else {
+        unreachable!("only heads of cut kvars are weakened")
+    };
+    let mut path: Vec<CstrId> = cstr.ancestors(head.node).skip(1).collect();
+    path.reverse();
+    solver.push()?;
+    for node in path {
+        match cstr.kind(node) {
+            NodeKind::Forall { binder, .. } => {
+                hyps.bind(cstr.binder(*binder), to_smt, solver.cx())?
+            }
+            NodeKind::Implies { guards, .. } => {
+                for g in guards {
+                    let t = hyps.pred(g, assignment, to_smt, solver.cx())?;
+                    solver.assert(t)?;
+                }
+            }
+            NodeKind::Head(_) | NodeKind::And(_) => {}
+        }
+    }
+    let mut args = Vec::new();
+    for e in &app.args {
+        args.push(to_smt.expr(e, hyps.env(), solver.cx())?);
+    }
+    let mut drop = Vec::new();
+    for (c, cand) in assignment.alive(app.kvar) {
+        let t = hyps.candidate(cand, &args, to_smt, solver.cx())?;
+        let not_t = solver.cx().not(t)?;
+        if solver.check_assuming(&[not_t])? != SatResult::Unsat {
+            drop.push(c);
+        }
+    }
+    solver.pop()?;
+    Ok(drop)
+}
+
+/// Weakens `assignment` until every head of a cut kvar of `cstr` holds. `weaken` decides which alive candidates of
+/// a head's kvar its hypotheses don't imply.
+fn iterate<L: Lang, E>(
     cstr: &Constraint<L>,
     dep: &Dep,
     partition: &Partition,
     assignment: &mut Assignment<L>,
-    oracle: &mut O,
-) -> Result<(), O::Error> {
+    mut weaken: impl FnMut(HeadId, &Assignment<L>) -> Result<Vec<CandId>, E>,
+) -> Result<(), E> {
     let reads = Reads::new(cstr, dep, partition);
     let mut worklist = Worklist::new(cstr.heads().len());
     for &h in &reads.cut_heads {
@@ -134,7 +206,7 @@ pub fn solve<L: Lang, O: Oracle<L>>(
     }
     while let Some(h) = worklist.pop() {
         let k = reads.kvar(cstr, h);
-        let drop = oracle.weaken(h, assignment)?;
+        let drop = weaken(h, assignment)?;
         if assignment.weaken(k, &drop) {
             for &r in &reads.readers[k] {
                 worklist.push(r, reads.rank[reads.kvar(cstr, r)]);

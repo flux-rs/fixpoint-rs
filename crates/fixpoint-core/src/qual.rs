@@ -62,7 +62,7 @@ pub enum Candidate<L: Lang> {
 
 /// Returns the candidates of a cut kvar declared as `decl`, from `quals`. Function-sorted arguments are skipped
 /// unless `higher_order` is set.
-pub(crate) fn candidates<L: Lang>(
+pub fn candidates<L: Lang>(
     lang: &L,
     decl: &KVarDecl<L>,
     quals: &[L::Qual],

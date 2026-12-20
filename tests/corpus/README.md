@@ -38,7 +38,7 @@ In the flux corpus, 574 queries are unsafe: all but 3 come from `neg/` tests. Th
 
 ## Comparing
 
-`./compare.sh` runs liquid-fixpoint on each query of `lf/` and fixpoint-rs twice on the same query in ours: with the
+`./compare.py` runs liquid-fixpoint on each query of `lf/` and fixpoint-rs twice on the same query in ours: with the
 solver as a separate process, and through its API (`--api`). It times all three. It writes a line per query to
 `target/corpus-compare.tsv` (or `TABLE`), and prints a summary: how the verdicts pair up, the queries whose verdicts
 differ, the total times, and the queries where fixpoint-rs takes at least twice as long as liquid-fixpoint, or half
@@ -46,6 +46,15 @@ as long. Queries that take both tools under 0.1 s, mostly process start-up, are 
 `--` go to fixpoint-rs, in both runs. fixpoint-rs must be built with the solver's API (the features `z3-api` and
 `cvc5-api`); the script checks before it starts. It runs one query at a time; `JOBS=n` runs n at once, faster but
 with noisier times.
+
+It also draws the times in `target/corpus-compare.html` (or `PLOT`), a page that needs nothing but a browser: each
+tool's total time; a cumulative plot of the three, each tool's queries sorted from its fastest against the time spent so
+far, which shows whether the time goes to the many fast queries or the few slow ones; the three times of each query that
+takes any tool 0.1 s or more, a row each; and a scatter plot per pair of tools (fixpoint-rs and `--api` against
+liquid-fixpoint, and `--api` against fixpoint-rs), one point per query on log scales. Hovering names the query, and a
+table below lists the slow queries' times and speedups. `./compare.py --replot` redraws the page from the table, without
+running anything. `--serve`, after either, then serves the page at `http://127.0.0.1:8000/` (or `PORT`) until
+interrupted; it reads the page on each request, so a later run shows on reload.
 
 On 2026-12-20, one at a time, with z3 for both: liquid-fixpoint takes 17.1 s for the whole corpus and fixpoint-rs
 48.9 s. Most of the difference is in a few tock queries, the ones that are slowest for liquid-fixpoint too:

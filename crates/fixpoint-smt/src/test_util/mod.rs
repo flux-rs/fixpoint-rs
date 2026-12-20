@@ -7,8 +7,9 @@ pub(crate) mod random;
 use std::time::Duration;
 
 use crate::{
-    DataCtorDef, DatatypeDef, Dialect, EncodeCx, Error, FieldSort, Lit, Names, Op, ProcessConfig,
-    ProcessSolver, Quantifier, Result, SatResult, Solver, SortDesc, Term, TermArena, TermId,
+    DataCtorDef, DatatypeDef, Dialect, Error, FieldSort, Lit, Names, Op, ProcessConfig,
+    ProcessSolver, Quantifier, Result, SatResult, SmtContext, Solver, SortDesc, Term, TermArena,
+    TermId,
 };
 
 /// Axioms, asserted first, and goals with their expected answers.
@@ -18,7 +19,7 @@ struct Problem<T> {
 }
 
 /// The terms of S1's tests. Axioms say `c = 0` and `f(x) = 2 * (x + c)`.
-fn problem<C: EncodeCx>(a: &mut C) -> Result<Problem<C::Term>> {
+fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let int = a.sort(&SortDesc::Int)?;
     let boolean = a.sort(&SortDesc::Bool)?;
     let bv32 = a.sort(&SortDesc::BitVec(32.try_into().unwrap()))?;
@@ -281,7 +282,7 @@ pub(crate) fn check_solver<S: Solver>(s: &mut S) {
 }
 
 /// `x^3 + y^3 = z^3` over positive integers: no solver decides it.
-pub(crate) fn hard<C: EncodeCx>(a: &mut C) -> Result<C::Term> {
+pub(crate) fn hard<C: SmtContext>(a: &mut C) -> Result<C::Term> {
     let int = a.sort(&SortDesc::Int)?;
     let zero = a.lit(Lit::int(0))?;
     let mut cubes = Vec::new();

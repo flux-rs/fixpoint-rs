@@ -14,9 +14,9 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use fixpoint_data_structures::{BitSet, IndexVec, newtype_index};
-use fixpoint_smt::{EncodeCx, SatResult, Solver};
+use fixpoint_smt::{SatResult, SmtContext, Solver};
 
-use crate::encode::{Hyps, ToSmt};
+use crate::encode::{Encoder, Hyps};
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
 use crate::{
@@ -120,9 +120,9 @@ impl<L: Lang> Assignment<L> {
 /// Function-sorted arguments are used only if `higher_order` is set. A query the solver can't decide drops the
 /// candidate. Each eliminated kvar is its solution in `solutions`, which must be made from `partition`.
 ///
-/// `solver` must have what `to_smt` needs declared and the axioms asserted, with no scope open.
+/// `solver` must have what `encoder` needs declared and the axioms asserted, with no scope open.
 #[allow(clippy::too_many_arguments)]
-pub fn solve<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
+pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     lang: &L,
     cstr: &Constraint<L>,
     dep: &Dep,
@@ -131,25 +131,25 @@ pub fn solve<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
     higher_order: bool,
     solutions: &AcyclicSolutions<'_, L>,
     solver: &mut S,
-    to_smt: &mut T,
+    encoder: &mut T,
 ) -> Result<Assignment<L>, T::Error> {
     let mut assignment = Assignment::new(lang, cstr, partition, quals, higher_order);
     let mut hyps = Hyps::new(quals, solutions);
     iterate(cstr, dep, partition, &mut assignment, |h, assignment| {
-        weaken(cstr, h, assignment, &mut hyps, solver, to_smt)
+        weaken(cstr, h, assignment, &mut hyps, solver, encoder)
     })?;
     Ok(assignment)
 }
 
 /// Returns the alive candidates of the kvar of `h`, a head of a cut kvar, that the hypotheses of `h` don't imply.
 /// Asserts the hypotheses in a new scope, and asks about each candidate in turn.
-fn weaken<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
+fn weaken<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     cstr: &Constraint<L>,
     h: HeadId,
     assignment: &Assignment<L>,
     hyps: &mut Hyps<'_, L, S::Cx>,
     solver: &mut S,
-    to_smt: &mut T,
+    encoder: &mut T,
 ) -> Result<Vec<CandId>, T::Error> {
     let head = cstr.head(h);
     let Pred::KVar(app) = &head.pred else {
@@ -161,11 +161,11 @@ fn weaken<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
     for node in path {
         match cstr.kind(node) {
             NodeKind::Forall { binder, .. } => {
-                hyps.bind(cstr.binder(*binder), to_smt, solver.cx())?
+                hyps.bind(cstr.binder(*binder), encoder, solver.cx())?
             }
             NodeKind::Implies { guards, .. } => {
                 for g in guards {
-                    let t = hyps.pred(g, assignment, to_smt, solver.cx())?;
+                    let t = hyps.pred(g, assignment, encoder, solver.cx())?;
                     solver.assert(t)?;
                 }
             }
@@ -174,11 +174,11 @@ fn weaken<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
     }
     let mut args = Vec::new();
     for e in &app.args {
-        args.push(to_smt.expr(e, hyps.env(), solver.cx())?);
+        args.push(encoder.expr(e, hyps.env(), solver.cx())?);
     }
     let mut drop = Vec::new();
     for (c, cand) in assignment.alive(app.kvar) {
-        let t = hyps.candidate(cand, &args, to_smt, solver.cx())?;
+        let t = hyps.candidate(cand, &args, encoder, solver.cx())?;
         let not_t = solver.cx().not(t)?;
         if solver.check_assuming(&[not_t])? != SatResult::Unsat {
             drop.push(c);

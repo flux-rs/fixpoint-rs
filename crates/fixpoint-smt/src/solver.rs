@@ -1,11 +1,11 @@
-//! The [`Solver`] trait, which every backend implements on its [`EncodeCx`].
+//! The [`Solver`] trait, which every backend implements on its [`SmtContext`].
 
 use std::time::Duration;
 
-use crate::{EncodeCx, Error, Result};
+use crate::{Error, Result, SmtContext};
 
-/// A term of the [`EncodeCx`] of solver `S`.
-pub type Term<S> = <<S as Solver>::Cx as EncodeCx>::Term;
+/// A term of the [`SmtContext`] of solver `S`.
+pub type Term<S> = <<S as Solver>::Cx as SmtContext>::Term;
 
 /// The answer to a satisfiability check.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -18,7 +18,7 @@ pub enum SatResult {
     Unknown,
 }
 
-/// An incremental SMT solver, which owns the [`EncodeCx`] its terms are built in and lives for one fixpoint solve
+/// An incremental SMT solver, which owns the [`SmtContext`] its terms are built in and lives for one fixpoint solve
 /// (PLAN 1.4, lifetime). Terms of another solver don't have its term type, so they can't be passed to it.
 ///
 /// Declarations made through [`cx`](Self::cx) are given to the solver before its next command, and survive `pop`.
@@ -26,7 +26,7 @@ pub enum SatResult {
 /// [`Error::NoScope`], the solver may be unusable: the process backends fail every later call.
 pub trait Solver {
     /// The context terms are built in.
-    type Cx: EncodeCx;
+    type Cx: SmtContext;
 
     /// The context, to build terms and declarations.
     fn cx(&mut self) -> &mut Self::Cx;

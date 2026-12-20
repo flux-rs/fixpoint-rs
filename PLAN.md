@@ -29,7 +29,7 @@ certificates.
 
 ```
 crates/
-  fixpoint-smt/    EncodeCx trait, term arena and printer, solver trait, z3/cvc5 process backends, z3 and cvc5
+  fixpoint-smt/    SmtContext trait, term arena and printer, solver trait, z3/cvc5 process backends, z3 and cvc5
                    bindings (features)
   fixpoint-core/   Lang trait, constraint tree, graph, zap (fusion), fix (predicate abstraction), driver
   fixpoint-lang/   built-in language: .smt2 parser, sorts, sort checking/elaboration, impl of Lang
@@ -82,18 +82,18 @@ algorithms take a value of each alongside the `Constraint<L>`:
 - **`Lang`** describes what a constraint holds: its associated types, and the little the core needs to look at
   without encoding (`as_var`, `is_func_sort`, the qualifiers' `match_param`). It is implemented by whatever the
   client needs to look inside its expressions: the lang implements it on its `Arena`.
-- **`ToSmt<L, C>`** encodes into the backend `C: EncodeCx` (S1, S4, S5). It is a separate value because it keeps
+- **`Encoder<L, C>`** encodes into the backend `C: SmtContext` (S1, S4, S5). It is a separate value because it keeps
   what the client's declarations returned in `C` (a `C::Fun` per global, a `C::SortCtor` per datatype, a `C::Def`
   per definition). That depends on the backend, so it can't live in a `Lang` value: the constraint's type fixes
   `L` before any backend exists.
 
 **There is no preamble in the core.** The caller makes the solver (D1 takes one), declares in it what its
-expressions need, asserts its axioms before any `push`, and builds its `ToSmt` from what the declarations returned.
-The lang does all three in `ArenaToSmt::new(&task, cx)`, which returns the encoder and the assertions to make.
+expressions need, asserts its axioms before any `push`, and builds its `Encoder` from what the declarations returned.
+The lang does all three in `ArenaEncoder::new(&task, cx)`, which returns the encoder and the assertions to make.
 Only D2, which makes a solver per thread, would need the core to make solvers, through a factory the caller passes.
 
 ```rust
-trait ToSmt<L: Lang, C: EncodeCx> {
+trait Encoder<L: Lang, C: SmtContext> {
     type Error: From<fixpoint_smt::Error>;
     /// A name for the SMT constant of `v`, for readable transcripts.
     fn hint(&self, v: &L::Var) -> &str;
@@ -105,13 +105,13 @@ trait ToSmt<L: Lang, C: EncodeCx> {
 }
 
 /// The term of each `forall` variable in scope. Only the core binds; the client reads with `get`.
-struct Env<L: Lang, C: EncodeCx> { vars: FxHashMap<L::Var, C::Term> }
+struct Env<L: Lang, C: SmtContext> { vars: FxHashMap<L::Var, C::Term> }
 
 /// Only needed for scraping and for wildcard (literal) qualifier parameters.
 trait Inspect: Lang { /* conjuncts(e), literals(e), build a qualifier body from an expression */ }
 ```
 
-`EncodeCx` (in fixpoint-smt) builds terms, sorts and declarations in the backend's representation: `sort` from a
+`SmtContext` (in fixpoint-smt) builds terms, sorts and declarations in the backend's representation: `sort` from a
 `SortDesc`, `declare_sort`, `define_datatypes`, `declare_fun`, `declare_def` and `apply_def`, `lit`, `op` for
 theory operators, `app`, `instantiate` (a constructor at an instance of its datatype), `tester` and `quant`.
 
@@ -119,7 +119,7 @@ Rules that follow:
 
 1. **The core never looks inside an expression and never substitutes into one.** `Env` maps a `Var` to a
    `C::Term`. Applying a kvar solution, or taking a fresh copy of a binder, is encoding the same `&Expr` under a
-   different `Env`. Instantiating a qualifier is `ToSmt::qual` with other argument terms, and the qualifier's
+   different `Env`. Instantiating a qualifier is `Encoder::qual` with other argument terms, and the qualifier's
    `Subst` gives its sort parameters. No backend substitutes either (rule 8).
 2. **Kvar arguments are arbitrary expressions.** An argument that isn't a constant or variable is named once with a
    fresh SMT constant, and then used by name.
@@ -133,31 +133,31 @@ Rules that follow:
    is thus inlined: its value is encoded once and its handle bound, which hash-consing and 1.7's sharing make as
    compact as printing a `let`.
 
-5. **Terms are opaque handles.** `ToSmt::expr` returns a `C::Term`, not text, and nothing outside the backend looks
+5. **Terms are opaque handles.** `Encoder::expr` returns a `C::Term`, not text, and nothing outside the backend looks
    inside one. The core only needs handle equality (deduplicating candidates, identical instance arguments).
    Handles are hash-consed: equal terms get equal handles.
 6. **Determinism.** Handles may be pointers (S4, S5), so no result may depend on the iteration order of a hash map keyed
    by handles.
-7. **Every `EncodeCx` method returns `Result`.** A backend that checks sorts as it builds (S4, S5) returns an
+7. **Every `SmtContext` method returns `Result`.** A backend that checks sorts as it builds (S4, S5) returns an
    ill-sorted term as an error where it is built, and so do failed calls into a solver's API. The process backends
    check less: an ill-sorted term fails when the solver reads it (S2). Ill-sorted terms are a bug in the
    `Lang`.
 8. **Binders take closures.** `quant` and `apply_def` make terms for the bound positions and call a closure that
    builds the body over them, so each backend chooses to bind or to inline: the process backends print a quantifier
    and, the first time a definition is applied, a `define-fun`; the z3 bindings expand a definition by calling the
-   closure on the arguments. Nothing substitutes into a finished term, and `EncodeCx` has no `let`. The closures
+   closure on the arguments. Nothing substitutes into a finished term, and `SmtContext` has no `let`. The closures
    may fail with the client's error (`E: From<Error>`), which is returned as is.
 
-`EncodeCx` is a trait rather than a struct so that each backend builds terms in its own representation, with no
+`SmtContext` is a trait rather than a struct so that each backend builds terms in its own representation, with no
 translation step: the process backends (S2) use a hash-consed arena (`TermId`) that they print, and the z3 and cvc5
 bindings (S4, S5) build the solver's own terms directly, relying on its hash-consing. `Lang` itself is not
-generic; `ToSmt` is, so the core is monomorphized once per backend.
+generic; `Encoder` is, so the core is monomorphized once per backend.
 
-`EncodeCx` contains no solver operations (those are S2's `Solver`) and no core state (that goes in `Env`, which the
+`SmtContext` contains no solver operations (those are S2's `Solver`) and no core state (that goes in `Env`, which the
 core builds). In particular it has no axioms: an axiom is an assertion, which the caller makes before handing the
 solver to the core. An axiom found while encoding (L6) will need a way to reach the solver; that is decided in L6.
 
-**Lifetime.** An `EncodeCx` (an arena, a z3 context, a cvc5 term manager) lives for one fixpoint solve: the caller of
+**Lifetime.** An `SmtContext` (an arena, a z3 context, a cvc5 term manager) lives for one fixpoint solve: the caller of
 the driver (D1) makes a fresh one for each solve, and declares its preamble again. Nothing is freed while it lives;
 terms, sorts and declarations go when it is dropped, so memory is bounded by the largest solve rather than the whole
 run.
@@ -274,7 +274,7 @@ What the process backends print must not expand a DAG into a tree (experiment 07
   whose first occurrence is under a quantifier is printed in full there; names introduced earlier may be used inside
   binders. Subterms that mention bound variables are printed in full for now. If quantifier bodies turn out large
   (Z2's `exists` fallback, B1), the printer will bind a node that repeats inside a binder with a `let` at the
-  innermost binder enclosing all its occurrences, found from the DAG, with no change to `EncodeCx`.
+  innermost binder enclosing all its occurrences, found from the DAG, with no change to `SmtContext`.
 - **No `let` from the client.** It is inlined (1.4, rule 4). Printed, it would be a binder, and block names in its
   whole body; inlined, its value is shared by name like any repeated subterm, also across queries.
 - **A definition is printed once**, as a `define-fun`, when it is first applied, and called by name after.
@@ -354,7 +354,7 @@ Three tracks run in parallel after P1, S1, S4, S5 and C1: **solver** (S), **algo
 **language** (L). L1 needs only P1. There is no toy language: the algorithms are tested on the built-in language and
 on small stub implementations of `Lang`.
 
-> **Review checkpoint.** S1 and C1 fix the interfaces everything else uses, and S4 and S5 check that `EncodeCx` can
+> **Review checkpoint.** S1 and C1 fix the interfaces everything else uses, and S4 and S5 check that `SmtContext` can
 > be implemented without an arena. Review and merge all four before starting anything that depends on them.
 
 **First usable milestone:** T1, the CLI running the regression suite.
@@ -394,7 +394,7 @@ The directives are needed because LF only checks exit codes, so in LF several `n
 ### S1. SMT terms and printing — M
 *Depends on: P1.*
 
-- The `EncodeCx` trait (1.4): operators, literals, `(_ f n)` identifiers, constructors at an instance
+- The `SmtContext` trait (1.4): operators, literals, `(_ f n)` identifiers, constructors at an instance
   (`(as f s)`), sorts from `SortDesc` descriptions, declarations of sorts, datatypes and functions, and the
   binders, quantifiers with patterns and definitions, which take closures (1.4, rule 8). No `let`. Terms are built
   as given, without simplification. Every method returns `Result` (1.4, rule 7).
@@ -412,9 +412,9 @@ times is printed once; z3 and cvc5 accept the output.
 ### S4. z3 bindings backend — M
 *Depends on: S1.*
 
-Done right after S1, to check that `EncodeCx` works on a backend with its own terms before anything builds on it.
+Done right after S1, to check that `SmtContext` works on a backend with its own terms before anything builds on it.
 
-- Cargo feature `z3-api` of `fixpoint-smt`, off by default, using `z3-sys`. Implements `EncodeCx` by building z3
+- Cargo feature `z3-api` of `fixpoint-smt`, off by default, using `z3-sys`. Implements `SmtContext` by building z3
   ASTs directly, with no arena and no translation: a term is a `Z3_ast` pointer, which z3's hash-consing makes equal
   for equal terms. The context isn't reference counted (`Z3_mk_context`): every AST lives until the context is
   deleted (1.4, lifetime), so a pointer is never reused while handles to it exist. Solvers, params and models are
@@ -435,7 +435,7 @@ Done right after S1, to check that `EncodeCx` works on a backend with its own te
 *Accept:* the terms and declarations of S1's tests build through this backend, and z3 gives the same answers when
 they are asserted through its API as when S1's printed output is sent to the z3 binary; this includes a parametric
 datatype, mutually recursive datatypes, quantifiers with patterns, definitions and the theory sorts and operators S1
-tests; CI has a job with the feature enabled. Anything in `EncodeCx` that doesn't fit z3 is changed in S1's trait,
+tests; CI has a job with the feature enabled. Anything in `SmtContext` that doesn't fit z3 is changed in S1's trait,
 not worked around.
 
 ### S5. cvc5 bindings backend — M
@@ -444,7 +444,7 @@ not worked around.
 The same as S4 for cvc5, so that both solvers can be used without a process.
 
 - Cargo feature `cvc5-api` of `fixpoint-smt`, off by default, using `cvc5-sys` (cvc5's official crate, whose
-  bindings are generated from cvc5's C API header). Implements `EncodeCx` by building cvc5 terms directly: a term
+  bindings are generated from cvc5's C API header). Implements `SmtContext` by building cvc5 terms directly: a term
   is a `Cvc5Term`, hash-consed by cvc5's term manager. Terms are never released before the term manager is dropped.
 - As in S4: `SortDesc` and `Op` variants mapped to cvc5's kinds and sorts, handles tied to their term manager by a
   lifetime brand, errors returned where they happen (1.4, rule 7), definitions by `apply_def`'s default expansion, a
@@ -470,7 +470,7 @@ cvc5's API as when S1's printed output is sent to the cvc5 binary; CI has a job 
 *Depends on: S5.*
 
 - `trait Solver`: `push`, `pop`, `assert`, `check` and `check_assuming`. Reading values from a model waits for F3.
-  Results are `Sat | Unsat | Unknown`. A solver gives access to its `EncodeCx`; declarations made through it are
+  Results are `Sat | Unsat | Unknown`. A solver gives access to its `SmtContext`; declarations made through it are
   sent when needed, before the next command that uses them.
 - Process backend for z3 and cvc5: buffered writes, flushed only when an answer is needed; stderr drained on a thread;
   timeouts; solver path option; clear errors when the binary is missing, dies or reports an error. Kill the child on
@@ -504,7 +504,7 @@ solver, a missing binary, and a timeout.
 
 The table maps a theory operation to its sort signature and its term per dialect, including the z3 and cvc5 bindings
 (S4, S5); each theory adds its `Op` and `SortDesc` (and `FieldSort`) variants.
-It lives here so external languages can use it too: `EncodeCx` builds theory operations in its backend's dialect.
+It lives here so external languages can use it too: `SmtContext` builds theory operations in its backend's dialect.
 Finite fields are left out, since no Horn test uses them.
 
 *Refs:* LF `Smt/Theories.hs`. Check `bv8_to_int` and `bv16_to_int` against the SMT-LIB meaning instead of copying
@@ -518,7 +518,7 @@ them: LF's table appears to give them widths 32 and 64.
 ### C1. `Lang` trait and constraint tree — M
 *Depends on: S1. Commits:*
 
-1. `Lang` with its associated types only; methods come with the algorithms that need them (1.4). `ToSmt` and
+1. `Lang` with its associated types only; methods come with the algorithms that need them (1.4). `Encoder` and
    `Env` come with the first algorithm that encodes, C2. **Done.**
 2. `Constraint`, its builder and validation, traversal and ancestor queries, and a debug printer (1.3).
    Elaboration (L4) builds it directly. **Done.**
@@ -638,7 +638,7 @@ treating every kvar as cut.
 
 **Done.** Eliminated kvars in hypotheses are expanded naively (Z1); the shared-instance encoding is Z2.
 
-- `solve(lang, cstr, dep, partition, quals, higher_order, solutions, solver, to_smt)` makes the strongest assignment and
+- `solve(lang, cstr, dep, partition, quals, higher_order, solutions, solver, encoder)` makes the strongest assignment and
   returns it weakened. The caller then checks the concrete heads with `check` and the same assignment.
 - To weaken a head, it asserts the hypotheses on the head's path in a new scope, asks about each alive candidate,
   and pops. A candidate the solver can't decide is dropped. Sharing scopes between heads is F4.
@@ -703,11 +703,11 @@ Wildcard parameters range over the constraint's literals of matching sort.
 
 `solve(constraint, qualifiers, config, solver) -> Result<Outcome>` following 1.9. The config has the padding,
 elimination on or off, and limits; F5 adds scraping. `Outcome` has statistics and the solutions for both kinds of kvars.
-A solver and its `EncodeCx` serve one call (1.4, lifetime).
+A solver and its `SmtContext` serve one call (1.4, lifetime).
 
-**Partly done** as `core::verify(lang, cstr, quals, config, solver, to_smt) -> Outcome`, with `Config` holding the
+**Partly done** as `core::verify(lang, cstr, quals, config, solver, encoder) -> Outcome`, with `Config` holding the
 padding, elimination and higher-order qualifiers, and `Outcome` the assignment of the cut kvars and the failing
-heads. The caller still sets the solver up (`ArenaToSmt::new` and its assertions). Missing: slicing (C4), limits,
+heads. The caller still sets the solver up (`ArenaEncoder::new` and its assertions). Missing: slicing (C4), limits,
 statistics, and the solutions of eliminated kvars in the outcome.
 
 *Accept:* small constraints mixing cut and eliminated kvars, in particular a cut kvar whose readers see it only through
@@ -800,12 +800,12 @@ then, files that use them are in `tests/horn/pending/`.
 ### L5. Encoding the built-in language — M
 *Depends on: L4, C2.*
 
-Implement `ToSmt` (and `Inspect`, once F5 is merged). Datatypes in dependency order, constants, definitions
+Implement `Encoder` (and `Inspect`, once F5 is merged). Datatypes in dependency order, constants, definitions
 (`declare_def`, applied with `apply_def`; reject recursive ones, which the z3 bindings would expand forever), `let`,
 `distinct`, string literals. z3 rejects mutually recursive datatypes in which one is used at another instantiation
 (like `List Tree` inside a `List`/`Tree` definition), so such nested uses are defined separately.
 
-**Done** as `ArenaToSmt`, except `Inspect`:
+**Done** as `ArenaEncoder`, except `Inspect`:
 
 - Datatypes are defined in groups of mutually recursive ones (Tarjan), each group after those it refers to.
 - Constants are declared when first used, once per instance of a polymorphic one.
@@ -835,7 +835,7 @@ fixed limit on lambda arguments isn't needed.
 ### L7. Axioms — S
 *Depends on: L5.*
 
-Quantified axioms with `:pattern`, and unquantified ones. `ArenaToSmt::new` returns them, and the caller asserts
+Quantified axioms with `:pattern`, and unquantified ones. `ArenaEncoder::new` returns them, and the caller asserts
 them before handing the solver to the core. **Done** with L5.
 
 *Accept:* `axiom00` and `axiom01`, pos and neg, on both solvers.

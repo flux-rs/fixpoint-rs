@@ -1,4 +1,4 @@
-//! The [`EncodeCx`] trait and the values it takes.
+//! The [`SmtContext`] trait and the values it takes.
 
 use std::fmt::{self, Debug};
 use std::hash::{Hash, Hasher};
@@ -9,7 +9,7 @@ use crate::{Error, Result};
 /// Builds terms, sorts and declarations in a solver backend's representation. Handles are opaque and
 /// hash-consed: building the same term twice gives the same handle. Every method may fail: an ill-sorted term, for
 /// example, is an error where it is built, in a backend that checks sorts.
-pub trait EncodeCx {
+pub trait SmtContext {
     /// A term.
     type Term: Copy + Eq + Hash + Debug;
     /// A sort, made only by [`sort`](Self::sort).
@@ -241,8 +241,8 @@ fn invalid(kind: &'static str, text: &str) -> Error {
     }
 }
 
-/// One of the datatypes defined together by [`EncodeCx::define_datatypes`].
-pub struct DatatypeDef<'a, C: EncodeCx + ?Sized> {
+/// One of the datatypes defined together by [`SmtContext::define_datatypes`].
+pub struct DatatypeDef<'a, C: SmtContext + ?Sized> {
     /// Name hint.
     pub hint: &'a str,
     /// Number of sort parameters.
@@ -252,14 +252,14 @@ pub struct DatatypeDef<'a, C: EncodeCx + ?Sized> {
 }
 
 /// A constructor in a [`DatatypeDef`].
-pub struct DataCtorDef<'a, C: EncodeCx + ?Sized> {
+pub struct DataCtorDef<'a, C: SmtContext + ?Sized> {
     /// Name hint.
     pub hint: &'a str,
     /// Name hint and sort of each field.
     pub fields: Vec<(&'a str, FieldSort<C>)>,
 }
 
-impl<C: EncodeCx + ?Sized> Clone for DatatypeDef<'_, C> {
+impl<C: SmtContext + ?Sized> Clone for DatatypeDef<'_, C> {
     fn clone(&self) -> Self {
         let hint = self.hint;
         let arity = self.arity;
@@ -268,7 +268,7 @@ impl<C: EncodeCx + ?Sized> Clone for DatatypeDef<'_, C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> Debug for DatatypeDef<'_, C> {
+impl<C: SmtContext + ?Sized> Debug for DatatypeDef<'_, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("DatatypeDef");
         d.field("hint", &self.hint).field("arity", &self.arity);
@@ -276,7 +276,7 @@ impl<C: EncodeCx + ?Sized> Debug for DatatypeDef<'_, C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> Clone for DataCtorDef<'_, C> {
+impl<C: SmtContext + ?Sized> Clone for DataCtorDef<'_, C> {
     fn clone(&self) -> Self {
         let hint = self.hint;
         let fields = self.fields.clone();
@@ -284,7 +284,7 @@ impl<C: EncodeCx + ?Sized> Clone for DataCtorDef<'_, C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> Debug for DataCtorDef<'_, C> {
+impl<C: SmtContext + ?Sized> Debug for DataCtorDef<'_, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("DataCtorDef");
         d.field("hint", &self.hint)
@@ -294,7 +294,7 @@ impl<C: EncodeCx + ?Sized> Debug for DataCtorDef<'_, C> {
 }
 
 /// A sort.
-pub enum SortDesc<C: EncodeCx + ?Sized> {
+pub enum SortDesc<C: SmtContext + ?Sized> {
     /// `Bool`.
     Bool,
     /// `Int`.
@@ -313,7 +313,7 @@ pub enum SortDesc<C: EncodeCx + ?Sized> {
 
 /// A field's sort in a datatype definition: like [`SortDesc`], plus the datatypes being defined and parameters.
 /// Keep its variants in sync with `SortDesc` (the `From` conversion below enforces one direction).
-pub enum FieldSort<C: EncodeCx + ?Sized> {
+pub enum FieldSort<C: SmtContext + ?Sized> {
     /// `Bool`.
     Bool,
     /// `Int`.
@@ -334,21 +334,21 @@ pub enum FieldSort<C: EncodeCx + ?Sized> {
     Param(u32),
 }
 
-impl<C: EncodeCx + ?Sized> SortDesc<C> {
+impl<C: SmtContext + ?Sized> SortDesc<C> {
     /// `(Array k v)`.
     pub fn array(k: Self, v: Self) -> Self {
         SortDesc::Array(Box::new([k, v]))
     }
 }
 
-impl<C: EncodeCx + ?Sized> FieldSort<C> {
+impl<C: SmtContext + ?Sized> FieldSort<C> {
     /// `(Array k v)`.
     pub fn array(k: Self, v: Self) -> Self {
         FieldSort::Array(Box::new([k, v]))
     }
 }
 
-impl<C: EncodeCx + ?Sized> From<SortDesc<C>> for FieldSort<C> {
+impl<C: SmtContext + ?Sized> From<SortDesc<C>> for FieldSort<C> {
     fn from(d: SortDesc<C>) -> Self {
         let all = |ds: Vec<SortDesc<C>>| ds.into_iter().map(Self::from).collect();
         match d {
@@ -365,7 +365,7 @@ impl<C: EncodeCx + ?Sized> From<SortDesc<C>> for FieldSort<C> {
 
 // `derive` would require `C` itself, rather than `C::SortCtor`, to implement each trait.
 
-impl<C: EncodeCx + ?Sized> Clone for SortDesc<C> {
+impl<C: SmtContext + ?Sized> Clone for SortDesc<C> {
     fn clone(&self) -> Self {
         match self {
             SortDesc::Bool => SortDesc::Bool,
@@ -379,7 +379,7 @@ impl<C: EncodeCx + ?Sized> Clone for SortDesc<C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> PartialEq for SortDesc<C> {
+impl<C: SmtContext + ?Sized> PartialEq for SortDesc<C> {
     fn eq(&self, other: &Self) -> bool {
         use SortDesc::*;
         match (self, other) {
@@ -392,9 +392,9 @@ impl<C: EncodeCx + ?Sized> PartialEq for SortDesc<C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> Eq for SortDesc<C> {}
+impl<C: SmtContext + ?Sized> Eq for SortDesc<C> {}
 
-impl<C: EncodeCx + ?Sized> Hash for SortDesc<C> {
+impl<C: SmtContext + ?Sized> Hash for SortDesc<C> {
     fn hash<H: Hasher>(&self, h: &mut H) {
         std::mem::discriminant(self).hash(h);
         match self {
@@ -406,7 +406,7 @@ impl<C: EncodeCx + ?Sized> Hash for SortDesc<C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> Debug for SortDesc<C> {
+impl<C: SmtContext + ?Sized> Debug for SortDesc<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SortDesc::Bool => f.write_str("Bool"),
@@ -420,7 +420,7 @@ impl<C: EncodeCx + ?Sized> Debug for SortDesc<C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> Clone for FieldSort<C> {
+impl<C: SmtContext + ?Sized> Clone for FieldSort<C> {
     fn clone(&self) -> Self {
         match self {
             FieldSort::Bool => FieldSort::Bool,
@@ -436,7 +436,7 @@ impl<C: EncodeCx + ?Sized> Clone for FieldSort<C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> PartialEq for FieldSort<C> {
+impl<C: SmtContext + ?Sized> PartialEq for FieldSort<C> {
     fn eq(&self, other: &Self) -> bool {
         use FieldSort::*;
         match (self, other) {
@@ -451,9 +451,9 @@ impl<C: EncodeCx + ?Sized> PartialEq for FieldSort<C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> Eq for FieldSort<C> {}
+impl<C: SmtContext + ?Sized> Eq for FieldSort<C> {}
 
-impl<C: EncodeCx + ?Sized> Hash for FieldSort<C> {
+impl<C: SmtContext + ?Sized> Hash for FieldSort<C> {
     fn hash<H: Hasher>(&self, h: &mut H) {
         std::mem::discriminant(self).hash(h);
         match self {
@@ -467,7 +467,7 @@ impl<C: EncodeCx + ?Sized> Hash for FieldSort<C> {
     }
 }
 
-impl<C: EncodeCx + ?Sized> Debug for FieldSort<C> {
+impl<C: SmtContext + ?Sized> Debug for FieldSort<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FieldSort::Bool => f.write_str("Bool"),

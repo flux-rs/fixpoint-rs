@@ -3,7 +3,7 @@
 
 use fixpoint_smt::Solver;
 
-use crate::encode::ToSmt;
+use crate::encode::Encoder;
 use crate::{
     AcyclicSolutions, Assignment, Constraint, Dep, HeadId, Lang, Padding, Partition, Scope, check,
     solve,
@@ -49,14 +49,14 @@ impl<L: Lang> Outcome<L> {
 /// Solves the kvars of `cstr` as `config` says, with candidates made from `quals`, and checks its concrete heads,
 /// in `solver`.
 ///
-/// `solver` must have what `to_smt` needs declared and the axioms asserted, with no scope open.
-pub fn verify<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
+/// `solver` must have what `encoder` needs declared and the axioms asserted, with no scope open.
+pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     lang: &L,
     cstr: &Constraint<L>,
     quals: &[L::Qual],
     config: &Config,
     solver: &mut S,
-    to_smt: &mut T,
+    encoder: &mut T,
 ) -> Result<Outcome<L>, T::Error> {
     let dep = Dep::new(cstr);
     let partition = Partition::new(cstr, &dep, config.eliminate_non_cut);
@@ -71,8 +71,8 @@ pub fn verify<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
         config.higher_order_qualifiers,
         &solutions,
         solver,
-        to_smt,
+        encoder,
     )?;
-    let failed = check(cstr, quals, &assignment, &solutions, solver, to_smt)?;
+    let failed = check(cstr, quals, &assignment, &solutions, solver, encoder)?;
     Ok(Outcome { assignment, failed })
 }

@@ -1,7 +1,7 @@
 //! Horn constraint solving: the [`Lang`] trait, the constraint tree ([`Constraint`]), the dependencies between
 //! kvars ([`Dep`]), their partition into cut and acyclic kvars ([`Partition`]), the scope of each kvar
 //! ([`Scope`]), the solutions of the acyclic kvars ([`AcyclicSolutions`]), predicate abstraction for the cut
-//! kvars ([`Qualifier`], [`Assignment`], [`solve`]), encoding into SMT ([`ToSmt`], [`Env`]), checking the
+//! kvars ([`Qualifier`], [`Assignment`], [`solve`]), encoding into SMT ([`Encoder`], [`Env`]), checking the
 //! concrete heads ([`check`]), and the pipeline through all of them ([`verify`]).
 
 use std::fmt::Debug;
@@ -34,7 +34,7 @@ pub use constraint::{
 pub use dep::Dep;
 pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
-pub use encode::{Env, ToSmt};
+pub use encode::{Encoder, Env};
 pub use fix::{Assignment, CandId, solve};
 pub use partition::Partition;
 pub use qual::{Candidate, QualId, Qualifier, Subst, candidates};
@@ -43,7 +43,7 @@ pub use scope::{Padding, Scope};
 /// A client's language: the types of what a [`Constraint`] holds, and the little the core needs to know about them.
 /// It is implemented by whatever the client needs to look inside its expressions (such as the arena they live in):
 /// the core's algorithms take a value of it alongside the constraint. Encoding into SMT is a separate trait,
-/// [`ToSmt`].
+/// [`Encoder`].
 pub trait Lang {
     /// A variable, as bound by a `forall` of the constraint. The `forall`s of a constraint bind distinct
     /// variables, so a variable names its `forall` wherever it is used.

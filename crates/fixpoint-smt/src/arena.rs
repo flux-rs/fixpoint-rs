@@ -1,10 +1,11 @@
-//! [`TermArena`]: the [`EncodeCx`] of the process backends.
+//! [`TermArena`]: the [`SmtContext`] of the process backends.
 
 use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::cx::{
-    DataCtor, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, LitKind, Op, Quantifier, SortDesc,
+    DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, LitKind, Op, Quantifier, SmtContext,
+    SortDesc,
 };
 use crate::{Error, Result, check_arity, sanitize_hint};
 
@@ -123,7 +124,7 @@ pub struct TermArena {
     pub(crate) sort_ctors: Vec<SortCtor>,
     pub(crate) funs: Vec<(Box<str>, FunKind)>,
     pub(crate) decls: Vec<Decl>,
-    /// The instances of constructors, from [`EncodeCx::instantiate`].
+    /// The instances of constructors, from [`SmtContext::instantiate`].
     instances: FxHashMap<(FunId, SmtSort), FunId>,
     next_symbol: u32,
 }
@@ -258,7 +259,7 @@ impl TermArena {
     }
 }
 
-impl EncodeCx for TermArena {
+impl SmtContext for TermArena {
     type Term = TermId;
     type Sort = SmtSort;
     type SortCtor = SortCtorId;

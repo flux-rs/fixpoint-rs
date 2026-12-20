@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::process::{Command, Stdio};
 
 use fixpoint_smt::{
-    DataCtorDef, DatatypeDef, EncodeCx, Error, FieldSort, FunId, Lit, Names, Op, Quantifier,
+    DataCtorDef, DatatypeDef, Error, FieldSort, FunId, Lit, Names, Op, Quantifier, SmtContext,
     SmtSort, SortDesc, TermArena, TermId,
 };
 

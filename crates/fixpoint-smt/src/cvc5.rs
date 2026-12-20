@@ -1,4 +1,4 @@
-//! [`Cvc5Cx`]: the [`EncodeCx`] of the cvc5 bindings. Terms and functions are cvc5 terms, hash-consed by cvc5's
+//! [`Cvc5Cx`]: the [`SmtContext`] of the cvc5 bindings. Terms and functions are cvc5 terms, hash-consed by cvc5's
 //! term manager.
 //!
 //! # Building
@@ -14,7 +14,7 @@
 //!
 //! # Semantics
 //!
-//! A definition is expanded: [`EncodeCx::apply_def`] builds its body over the arguments. cvc5 checks sorts as terms
+//! A definition is expanded: [`SmtContext::apply_def`] builds its body over the arguments. cvc5 checks sorts as terms
 //! are built, and reports an error through its error state, which this module reads after each call: an ill-sorted
 //! term is an error where it is built. A bound variable used outside its quantifier is an error when the term is
 //! asserted. `(and t)` and `(or t)` are `t`, since cvc5 has no unary `and`. Constant arrays need cvc5's `arrays-exp`
@@ -27,7 +27,7 @@ use cvc5_sys::{self as sys, Kind};
 use rustc_hash::FxHashMap;
 
 use crate::cx::{
-    DataCtor, DatatypeDef, EncodeCx, FieldSort, Lit, LitKind, Op, Quantifier, SortDesc,
+    DataCtor, DatatypeDef, FieldSort, Lit, LitKind, Op, Quantifier, SmtContext, SortDesc,
 };
 use crate::{Error, Result, check_arity, sanitize_hint};
 
@@ -114,7 +114,7 @@ pub struct Cvc5Cx<'id> {
     tm: *mut sys::TermManager,
     next_symbol: u32,
     sort_ctors: Vec<DeclaredSort>,
-    /// The declared sort of each sort [`EncodeCx::sort`] made from one.
+    /// The declared sort of each sort [`SmtContext::sort`] made from one.
     dt_sorts: FxHashMap<sys::Sort, usize>,
     /// Each constructor, by its term.
     ctors: FxHashMap<sys::Term, CtorInfo>,
@@ -343,7 +343,7 @@ impl Drop for Cvc5Cx<'_> {
     }
 }
 
-impl<'id> EncodeCx for Cvc5Cx<'id> {
+impl<'id> SmtContext for Cvc5Cx<'id> {
     type Term = Cvc5Term<'id>;
     type Sort = Cvc5Sort<'id>;
     type SortCtor = Cvc5SortCtor<'id>;

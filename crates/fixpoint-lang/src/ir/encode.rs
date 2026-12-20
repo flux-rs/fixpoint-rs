@@ -1,4 +1,4 @@
-//! Encoding a task into SMT (PLAN L5): [`ArenaToSmt`] declares what the task needs in an [`EncodeCx`], and then
+//! Encoding a task into SMT (PLAN L5): [`ArenaEncoder`] declares what the task needs in an [`SmtContext`], and then
 //! encodes its sorts, expressions and qualifiers for [`fixpoint_core`].
 //!
 //! Variables bound inside an expression are de Bruijn indices ([`NodeKind::Bound`]). The encoder keeps a stack of
@@ -17,7 +17,7 @@ use std::fmt;
 
 use fixpoint_core::{self as core, Env};
 use fixpoint_smt::{
-    self as smt, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Op, Quantifier as SmtQuantifier,
+    self as smt, DataCtorDef, DatatypeDef, FieldSort, Op, Quantifier as SmtQuantifier, SmtContext,
     SortDesc,
 };
 use indexmap::IndexMap;
@@ -30,7 +30,7 @@ use super::{
 use crate::symbol::{Symbol, sym};
 use crate::syntax::{Quantifier, Span};
 
-/// An error of [`ArenaToSmt`].
+/// An error of [`ArenaEncoder`].
 #[derive(Debug)]
 pub enum EncodeError {
     /// The backend failed.
@@ -78,8 +78,8 @@ fn unsupported<T>(what: &'static str, span: Option<Span>) -> Result<T, EncodeErr
 }
 
 /// Encodes the sorts, expressions and qualifiers of a task into the backend `C`, with what
-/// [`new`](ArenaToSmt::new) declared.
-pub struct ArenaToSmt<'a, C: EncodeCx> {
+/// [`new`](ArenaEncoder::new) declared.
+pub struct ArenaEncoder<'a, C: SmtContext> {
     arena: &'a Arena,
     defines: &'a IndexMap<GlobalId, DefineFun, FxBuildHasher>,
     /// The definition of each `define-fun`.
@@ -98,12 +98,12 @@ pub struct ArenaToSmt<'a, C: EncodeCx> {
 
 /// A datatype as defined in the backend: its sort constructor, and its constructors with their selectors.
 type Datatype<C> = (
-    <C as EncodeCx>::SortCtor,
-    Vec<smt::DataCtor<<C as EncodeCx>::Fun>>,
+    <C as SmtContext>::SortCtor,
+    Vec<smt::DataCtor<<C as SmtContext>::Fun>>,
 );
 
 /// What the sort parameters `@(n)` stand for while encoding a sort.
-enum Params<'p, C: EncodeCx> {
+enum Params<'p, C: SmtContext> {
     /// The parameters of the datatype being defined.
     Datatype,
     /// The sorts at which they are instantiated.
@@ -111,7 +111,7 @@ enum Params<'p, C: EncodeCx> {
 }
 
 /// What the variables of an expression stand for while encoding it.
-struct Scope<'e, C: EncodeCx> {
+struct Scope<'e, C: SmtContext> {
     /// The terms of the local binders, innermost last: `Bound(n)` is the `n`th from the end.
     locals: Vec<C::Term>,
     /// The sorts at which the sort parameters `@(n)` are instantiated.
@@ -120,7 +120,7 @@ struct Scope<'e, C: EncodeCx> {
     env: Option<&'e Env<Arena, C>>,
 }
 
-impl<C: EncodeCx> Scope<'_, C> {
+impl<C: SmtContext> Scope<'_, C> {
     /// Returns the scope of a closed body whose parameters are `locals`.
     fn closed(locals: Vec<C::Term>, params: Vec<SortDesc<C>>) -> Self {
         Scope {
@@ -131,13 +131,13 @@ impl<C: EncodeCx> Scope<'_, C> {
     }
 }
 
-impl<'a, C: EncodeCx> ArenaToSmt<'a, C> {
+impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     /// Declares in `cx` what `task` needs: its datatypes, in groups of mutually recursive ones, its constants that
     /// are `distinct`, and its definitions. Other constants are declared when first used. Returns the encoder,
     /// and the assertions to make before any `push`: the `distinct` assertion and the axioms.
     pub fn new(task: &'a Task, cx: &mut C) -> Result<(Self, Vec<C::Term>), EncodeError> {
         let arena = &task.arena;
-        let mut this = ArenaToSmt {
+        let mut this = ArenaEncoder {
             arena,
             defines: &task.defines,
             defs: FxHashMap::default(),
@@ -576,7 +576,7 @@ impl<'a, C: EncodeCx> ArenaToSmt<'a, C> {
     }
 }
 
-impl<C: EncodeCx> core::ToSmt<Arena, C> for ArenaToSmt<'_, C> {
+impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {
     type Error = EncodeError;
 
     fn hint(&self, v: &VarId) -> &str {
@@ -620,7 +620,7 @@ impl<C: EncodeCx> core::ToSmt<Arena, C> for ArenaToSmt<'_, C> {
 }
 
 /// Converts `f`, which has neither recursive references nor parameters, to a [`SortDesc`].
-fn to_desc<C: EncodeCx>(f: FieldSort<C>) -> SortDesc<C> {
+fn to_desc<C: SmtContext>(f: FieldSort<C>) -> SortDesc<C> {
     match f {
         FieldSort::Bool => SortDesc::Bool,
         FieldSort::Int => SortDesc::Int,

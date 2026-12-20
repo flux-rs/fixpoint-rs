@@ -1,4 +1,4 @@
-//! [`Z3Cx`]: the [`EncodeCx`] of the z3 bindings. Terms, sorts and functions are z3 ASTs, hash-consed by z3.
+//! [`Z3Cx`]: the [`SmtContext`] of the z3 bindings. Terms, sorts and functions are z3 ASTs, hash-consed by z3.
 //!
 //! # Building
 //!
@@ -14,7 +14,7 @@
 //! # Semantics
 //!
 //! The context isn't reference counted: every AST lives until the context is dropped, so a handle stays valid for the
-//! context's lifetime. A definition is expanded: [`EncodeCx::apply_def`] builds its body over the arguments. z3
+//! context's lifetime. A definition is expanded: [`SmtContext::apply_def`] builds its body over the arguments. z3
 //! checks sorts as terms are built; an ill-sorted term is an error where it is built. z3 can't define a parametric
 //! datatype among mutually recursive ones.
 
@@ -25,7 +25,8 @@ use rustc_hash::FxHashMap;
 use z3_sys::*;
 
 use crate::cx::{
-    DataCtor, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, LitKind, Op, Quantifier, SortDesc,
+    DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, LitKind, Op, Quantifier, SmtContext,
+    SortDesc,
 };
 use crate::{Error, Result, check_arity, sanitize_hint};
 
@@ -411,7 +412,7 @@ impl<'id> Z3Cx<'id> {
     }
 }
 
-impl<'id> EncodeCx for Z3Cx<'id> {
+impl<'id> SmtContext for Z3Cx<'id> {
     type Term = Z3Term<'id>;
     type Sort = Z3Sort<'id>;
     type SortCtor = Z3SortCtor<'id>;

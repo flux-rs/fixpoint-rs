@@ -1,8 +1,8 @@
 //! Checking the concrete heads of a constraint, once its kvars are solved (PLAN C2).
 
-use fixpoint_smt::{EncodeCx, SatResult, Solver};
+use fixpoint_smt::{SatResult, SmtContext, Solver};
 
-use crate::encode::{Hyps, ToSmt};
+use crate::encode::{Encoder, Hyps};
 use crate::{AcyclicSolutions, Assignment, Constraint, CstrId, HeadId, Lang, NodeKind, Pred};
 
 /// What is left to do in the walk of [`check`].
@@ -19,14 +19,14 @@ enum Step {
 /// [`solve`](crate::solve) makes them hold.
 ///
 /// Each binder gets one SMT constant, and each implication a solver scope, so siblings share the assertions above
-/// them. `solver` must have what `to_smt` needs declared and the axioms asserted, with no scope open.
-pub fn check<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
+/// them. `solver` must have what `encoder` needs declared and the axioms asserted, with no scope open.
+pub fn check<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     cstr: &Constraint<L>,
     quals: &[L::Qual],
     assignment: &Assignment<L>,
     solutions: &AcyclicSolutions<'_, L>,
     solver: &mut S,
-    to_smt: &mut T,
+    encoder: &mut T,
 ) -> Result<Vec<HeadId>, T::Error> {
     let mut hyps = Hyps::new(quals, solutions);
     let mut failed = Vec::new();
@@ -44,7 +44,7 @@ pub fn check<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
                 let Pred::Expr(e) = &cstr.head(*h).pred else {
                     continue;
                 };
-                let p = to_smt.expr(e, hyps.env(), solver.cx())?;
+                let p = encoder.expr(e, hyps.env(), solver.cx())?;
                 let not_p = solver.cx().not(p)?;
                 if solver.check_assuming(&[not_p])? != SatResult::Unsat {
                     failed.push(*h);
@@ -52,14 +52,14 @@ pub fn check<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
             }
             NodeKind::And(children) => stack.extend(children.iter().rev().map(|&c| Step::Visit(c))),
             NodeKind::Forall { binder, body } => {
-                hyps.bind(cstr.binder(*binder), to_smt, solver.cx())?;
+                hyps.bind(cstr.binder(*binder), encoder, solver.cx())?;
                 stack.push(Step::Visit(*body));
             }
             NodeKind::Implies { guards, body } => {
                 solver.push()?;
                 stack.push(Step::Pop);
                 for g in guards {
-                    let t = hyps.pred(g, assignment, to_smt, solver.cx())?;
+                    let t = hyps.pred(g, assignment, encoder, solver.cx())?;
                     solver.assert(t)?;
                 }
                 stack.push(Step::Visit(*body));

@@ -1,4 +1,4 @@
-//! Encoding into SMT (PLAN 1.4): what the client provides ([`ToSmt`]) and the terms of the variables in scope
+//! Encoding into SMT (PLAN 1.4): what the client provides ([`Encoder`]) and the terms of the variables in scope
 //! ([`Env`]).
 //!
 //! The core never looks inside an expression and never substitutes into one. To encode an expression, it binds
@@ -8,7 +8,7 @@
 use std::fmt;
 
 use fixpoint_data_structures::Idx;
-use fixpoint_smt::{EncodeCx, Lit, Quantifier};
+use fixpoint_smt::{Lit, Quantifier, SmtContext};
 use rustc_hash::FxHashMap;
 
 use crate::{AcyclicSolutions, Assignment, Binder, Candidate, Cube, KVarApp, Lang, Pred, Subst};
@@ -16,9 +16,9 @@ use crate::{AcyclicSolutions, Assignment, Binder, Candidate, Cube, KVarApp, Lang
 /// Encodes a client's sorts, expressions and qualifiers into the backend `C`.
 ///
 /// The client builds it. Before giving the core a solver, the client declares in it what its expressions need,
-/// such as datatypes, functions and definitions, and asserts its axioms before any `push`. A `ToSmt` keeps what
+/// such as datatypes, functions and definitions, and asserts its axioms before any `push`. An `Encoder` keeps what
 /// those declarations returned, to encode expressions that use them.
-pub trait ToSmt<L: Lang, C: EncodeCx> {
+pub trait Encoder<L: Lang, C: SmtContext> {
     /// What can go wrong. An error of the backend is one of them.
     type Error: From<fixpoint_smt::Error>;
 
@@ -44,11 +44,11 @@ pub trait ToSmt<L: Lang, C: EncodeCx> {
 }
 
 /// The term of each `forall` variable in scope.
-pub struct Env<L: Lang, C: EncodeCx> {
+pub struct Env<L: Lang, C: SmtContext> {
     vars: FxHashMap<L::Var, C::Term>,
 }
 
-impl<L: Lang, C: EncodeCx> Env<L, C> {
+impl<L: Lang, C: SmtContext> Env<L, C> {
     /// Returns an environment that binds no variable.
     pub fn new() -> Self {
         Env {
@@ -76,13 +76,13 @@ impl<L: Lang, C: EncodeCx> Env<L, C> {
     }
 }
 
-impl<L: Lang, C: EncodeCx> Default for Env<L, C> {
+impl<L: Lang, C: SmtContext> Default for Env<L, C> {
     fn default() -> Self {
         Env::new()
     }
 }
 
-impl<L: Lang, C: EncodeCx> fmt::Debug for Env<L, C> {
+impl<L: Lang, C: SmtContext> fmt::Debug for Env<L, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map().entries(&self.vars).finish()
     }
@@ -99,13 +99,13 @@ impl<L: Lang, C: EncodeCx> fmt::Debug for Env<L, C> {
 /// disjunction of its cubes, each under `exists` for its binders that aren't shared. While a cube is encoded, its
 /// binders are bound to the variables of its `exists`, so a kvar used in the cube refers to them for the binders
 /// it shares. This is exponential on chains of kvars whose cubes use the previous one (PLAN 1.6).
-pub(crate) struct Hyps<'a, L: Lang, C: EncodeCx> {
+pub(crate) struct Hyps<'a, L: Lang, C: SmtContext> {
     quals: &'a [L::Qual],
     solutions: &'a AcyclicSolutions<'a, L>,
     env: Env<L, C>,
 }
 
-impl<'a, L: Lang, C: EncodeCx> Hyps<'a, L, C> {
+impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
     /// Returns the hypotheses of no binder, for an assignment whose candidates are made from `quals`, and for the
     /// solutions `solutions` of the eliminated kvars.
     pub(crate) fn new(quals: &'a [L::Qual], solutions: &'a AcyclicSolutions<'a, L>) -> Self {
@@ -122,15 +122,15 @@ impl<'a, L: Lang, C: EncodeCx> Hyps<'a, L, C> {
     }
 
     /// Declares the constant of `b`, unless it is declared already.
-    pub(crate) fn bind<T: ToSmt<L, C>>(
+    pub(crate) fn bind<T: Encoder<L, C>>(
         &mut self,
         b: &Binder<L>,
-        to_smt: &mut T,
+        encoder: &mut T,
         cx: &mut C,
     ) -> Result<(), T::Error> {
         if self.env.get(&b.var).is_none() {
-            let sort = to_smt.sort(&b.sort, cx)?;
-            let t = cx.declare_const(to_smt.hint(&b.var), sort)?;
+            let sort = encoder.sort(&b.sort, cx)?;
+            let t = cx.declare_const(encoder.hint(&b.var), sort)?;
             self.env.bind(b.var.clone(), t);
         }
         Ok(())
@@ -138,60 +138,60 @@ impl<'a, L: Lang, C: EncodeCx> Hyps<'a, L, C> {
 
     /// Encodes the predicate `p`. A cut kvar applied to arguments is the conjunction of its alive candidates, as
     /// `assignment` says, and an eliminated kvar is its solution.
-    pub(crate) fn pred<T: ToSmt<L, C>>(
+    pub(crate) fn pred<T: Encoder<L, C>>(
         &mut self,
         p: &Pred<L>,
         assignment: &Assignment<L>,
-        to_smt: &mut T,
+        encoder: &mut T,
         cx: &mut C,
     ) -> Result<C::Term, T::Error> {
         match p {
-            Pred::Expr(e) => to_smt.expr(e, &self.env, cx),
-            Pred::KVar(app) => self.kvar_app(app, assignment, to_smt, cx),
+            Pred::Expr(e) => encoder.expr(e, &self.env, cx),
+            Pred::KVar(app) => self.kvar_app(app, assignment, encoder, cx),
         }
     }
 
     /// Encodes the kvar application `app`.
-    fn kvar_app<T: ToSmt<L, C>>(
+    fn kvar_app<T: Encoder<L, C>>(
         &mut self,
         app: &KVarApp<L>,
         assignment: &Assignment<L>,
-        to_smt: &mut T,
+        encoder: &mut T,
         cx: &mut C,
     ) -> Result<C::Term, T::Error> {
         let mut args = Vec::new();
         for e in &app.args {
-            args.push(to_smt.expr(e, &self.env, cx)?);
+            args.push(encoder.expr(e, &self.env, cx)?);
         }
         let Some(solution) = self.solutions.solution(app.kvar) else {
             let mut conjuncts = Vec::new();
             for (_, cand) in assignment.alive(app.kvar) {
-                conjuncts.push(self.candidate(cand, &args, to_smt, cx)?);
+                conjuncts.push(self.candidate(cand, &args, encoder, cx)?);
             }
             return Ok(cx.and(&conjuncts)?);
         };
         let mut disjuncts = Vec::new();
         for cube in &solution.cubes {
-            disjuncts.push(self.cube(cube, &args, assignment, to_smt, cx)?);
+            disjuncts.push(self.cube(cube, &args, assignment, encoder, cx)?);
         }
         Ok(cx.or(&disjuncts)?)
     }
 
     /// Encodes `cube` of an eliminated kvar applied to `args`: `exists` its binders, its guards and the equalities
     /// between its head's arguments and `args`. An equality between equal terms is left out.
-    fn cube<T: ToSmt<L, C>>(
+    fn cube<T: Encoder<L, C>>(
         &mut self,
         cube: &Cube<'_, L>,
         args: &[C::Term],
         assignment: &Assignment<L>,
-        to_smt: &mut T,
+        encoder: &mut T,
         cx: &mut C,
     ) -> Result<C::Term, T::Error> {
         let mut hints = Vec::new();
         let mut sorts = Vec::new();
         for b in &cube.exists {
-            hints.push(to_smt.hint(&b.var).to_string());
-            sorts.push(to_smt.sort(&b.sort, cx)?);
+            hints.push(encoder.hint(&b.var).to_string());
+            sorts.push(encoder.sort(&b.sort, cx)?);
         }
         let vars: Vec<(&str, C::Sort)> = hints.iter().map(String::as_str).zip(sorts).collect();
         cx.quant(Quantifier::Exists, &vars, |cx, ts| {
@@ -199,7 +199,7 @@ impl<'a, L: Lang, C: EncodeCx> Hyps<'a, L, C> {
             for (b, &t) in cube.exists.iter().zip(ts) {
                 olds.push(self.env.bind(b.var.clone(), t));
             }
-            let body = self.cube_body(cube, args, assignment, to_smt, cx);
+            let body = self.cube_body(cube, args, assignment, encoder, cx);
             for (b, old) in cube.exists.iter().zip(olds).rev() {
                 self.env.restore(&b.var, old);
             }
@@ -209,20 +209,20 @@ impl<'a, L: Lang, C: EncodeCx> Hyps<'a, L, C> {
 
     /// Encodes the guards of `cube` and the equalities between its head's arguments and `args`, in the current
     /// environment.
-    fn cube_body<T: ToSmt<L, C>>(
+    fn cube_body<T: Encoder<L, C>>(
         &mut self,
         cube: &Cube<'_, L>,
         args: &[C::Term],
         assignment: &Assignment<L>,
-        to_smt: &mut T,
+        encoder: &mut T,
         cx: &mut C,
     ) -> Result<C::Term, T::Error> {
         let mut conjuncts = Vec::new();
         for g in &cube.guards {
-            conjuncts.push(self.pred(g, assignment, to_smt, cx)?);
+            conjuncts.push(self.pred(g, assignment, encoder, cx)?);
         }
         for (e, &arg) in cube.args.iter().zip(args) {
-            let t = to_smt.expr(e, &self.env, cx)?;
+            let t = encoder.expr(e, &self.env, cx)?;
             if t != arg {
                 conjuncts.push(cx.eq(t, arg)?);
             }
@@ -231,11 +231,11 @@ impl<'a, L: Lang, C: EncodeCx> Hyps<'a, L, C> {
     }
 
     /// Encodes the candidate `cand` of a kvar whose arguments are `args`.
-    pub(crate) fn candidate<T: ToSmt<L, C>>(
+    pub(crate) fn candidate<T: Encoder<L, C>>(
         &self,
         cand: &Candidate<L>,
         args: &[C::Term],
-        to_smt: &mut T,
+        encoder: &mut T,
         cx: &mut C,
     ) -> Result<C::Term, T::Error> {
         match cand {
@@ -246,7 +246,7 @@ impl<'a, L: Lang, C: EncodeCx> Hyps<'a, L, C> {
                 subst,
             } => {
                 let args: Vec<C::Term> = pos.iter().map(|&i| args[i as usize]).collect();
-                to_smt.qual(&self.quals[qual.index()], &args, subst, cx)
+                encoder.qual(&self.quals[qual.index()], &args, subst, cx)
             }
         }
     }

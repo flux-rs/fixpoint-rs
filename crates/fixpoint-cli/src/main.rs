@@ -12,7 +12,7 @@ use clap::{Parser, ValueEnum};
 use fixpoint_core::verify;
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{ArenaToSmt, EncodeError, Task};
+use fixpoint_lang::ir::{ArenaEncoder, EncodeError, Task};
 use fixpoint_lang::syntax::{self, TaskOption, parse};
 use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, TermArena};
 
@@ -146,7 +146,7 @@ fn run(args: Args) -> Result<bool> {
 /// Solves `task` in `solver`, which has nothing declared yet. Returns how each head that doesn't hold is named: by its
 /// tag, or by its position among the heads if it has none.
 fn verify_task<S: Solver>(task: &Task, solver: &mut S) -> Result<Vec<String>, EncodeError> {
-    let (mut to_smt, assertions) = ArenaToSmt::new(task, solver.cx())?;
+    let (mut encoder, assertions) = ArenaEncoder::new(task, solver.cx())?;
     for a in assertions {
         solver.assert(a)?;
     }
@@ -157,7 +157,7 @@ fn verify_task<S: Solver>(task: &Task, solver: &mut S) -> Result<Vec<String>, En
         &task.qualifiers,
         &task.options.config(),
         solver,
-        &mut to_smt,
+        &mut encoder,
     )?;
     let names = outcome.failed.iter().map(|&h| match &c.head(h).tag {
         Some(tag) => tag.to_string(),

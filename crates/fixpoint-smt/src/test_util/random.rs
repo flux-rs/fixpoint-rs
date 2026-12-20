@@ -1,4 +1,4 @@
-//! Random terms for property tests, built through any [`EncodeCx`].
+//! Random terms for property tests, built through any [`SmtContext`].
 //!
 //! proptest generates [`Choices`], a tree of decisions shaped like the generator's recursion, and [`Gen`] reads it
 //! while it builds terms. The same choices build the same terms on every backend, and proptest shrinks a failing
@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError};
 
 use super::{process, script};
-use crate::{Dialect, EncodeCx, Error, Op, Quantifier, Result, Solver, SortDesc};
+use crate::{Dialect, Error, Op, Quantifier, Result, SmtContext, Solver, SortDesc};
 
 /// The decisions of one call of the generator, and those of the calls it makes.
 #[derive(Clone, Debug)]
@@ -66,7 +66,7 @@ pub(crate) fn fail(e: Error) -> TestCaseError {
 
 /// Builds random Boolean terms over `f: Int -> Int`, `c: Int` and the definition `g`, with quantifiers, patterns and
 /// much sharing.
-pub(crate) struct Gen<C: EncodeCx> {
+pub(crate) struct Gen<C: SmtContext> {
     f: C::Fun,
     c: C::Term,
     int: C::Sort,
@@ -76,7 +76,7 @@ pub(crate) struct Gen<C: EncodeCx> {
     pool: Vec<(C::Term, bool, Vec<C::Term>)>,
 }
 
-impl<C: EncodeCx> Gen<C> {
+impl<C: SmtContext> Gen<C> {
     /// One Boolean term for each of `roots`, the same for every backend.
     pub(crate) fn roots(a: &mut C, roots: &[Choices]) -> Result<Vec<C::Term>> {
         let int = a.sort(&SortDesc::Int)?;

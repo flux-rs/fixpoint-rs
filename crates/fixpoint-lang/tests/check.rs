@@ -1,4 +1,4 @@
-//! Solves and checks the files of the regression suite, encoded by `ArenaToSmt`, with both solvers (PLAN F2, L5,
+//! Solves and checks the files of the regression suite, encoded by `ArenaEncoder`, with both solvers (PLAN F2, L5,
 //! C2).
 
 #![allow(clippy::unwrap_used)]
@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use fixpoint_core::verify;
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{ArenaToSmt, Task};
+use fixpoint_lang::ir::{ArenaEncoder, Task};
 use fixpoint_lang::syntax::parse;
 use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, TermArena};
 
@@ -33,7 +33,8 @@ fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
         ..ProcessConfig::new(dialect)
     };
     let mut solver = ProcessSolver::new(TermArena::new(), &config).map_err(|e| e.to_string())?;
-    let (mut to_smt, assertions) = ArenaToSmt::new(task, solver.cx()).map_err(|e| e.to_string())?;
+    let (mut encoder, assertions) =
+        ArenaEncoder::new(task, solver.cx()).map_err(|e| e.to_string())?;
     for a in assertions {
         solver.assert(a).map_err(|e| e.to_string())?;
     }
@@ -43,7 +44,7 @@ fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
         &task.qualifiers,
         &task.options.config(),
         &mut solver,
-        &mut to_smt,
+        &mut encoder,
     )
     .map_err(|e| e.to_string())?;
     Ok(outcome.is_safe())

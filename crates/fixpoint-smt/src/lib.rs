@@ -1,8 +1,8 @@
 //! SMT term building, declarations, printing and solvers.
 //!
-//! [`EncodeCx`] is how clients build terms, sorts and declarations; each backend implements it.
+//! [`SmtContext`] is how clients build terms, sorts and declarations; each backend implements it.
 //! [`TermArena`] implements it for process solvers, and prints SMT-LIB 2.6. [`Solver`] checks terms; each backend
-//! implements it on its `EncodeCx`: [`ProcessSolver`] runs z3 or cvc5 as a process, and the bindings link them.
+//! implements it on its `SmtContext`: [`ProcessSolver`] runs z3 or cvc5 as a process, and the bindings link them.
 //!
 //! Clients never choose symbols; they give a hint, reduced to `[A-Za-z0-9_]`. Declarations are printed
 //! `hint$N`, bound variables `hint!N`, names of shared terms `$N` and datatype parameters `$TN`. The names of
@@ -26,7 +26,7 @@ pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
 #[cfg(feature = "cvc5-api")]
 pub use cvc5::{Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
 pub use cx::{
-    DataCtor, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, Op, Quantifier, SortDesc,
+    DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, Op, Quantifier, SmtContext, SortDesc,
 };
 pub use print::Names;
 pub use process::{Dialect, ProcessConfig, ProcessSolver};
@@ -51,7 +51,7 @@ pub enum Error {
     /// A definition applied in its own body.
     #[error("definition `{0}` is applied in its own body")]
     Recursive(String),
-    /// [`EncodeCx::instantiate`] of a function that isn't a constructor, or at a sort that isn't an instance of
+    /// [`SmtContext::instantiate`] of a function that isn't a constructor, or at a sort that isn't an instance of
     /// its datatype.
     #[error("`{0}` is not a constructor of the datatype of the sort")]
     NotAnInstance(String),

@@ -96,7 +96,7 @@ fn problem<C: EncodeCx>(a: &mut C) -> Result<Problem<C::Term>> {
     let zero = a.lit(Lit::int(0))?;
     let one = a.lit(Lit::int(1))?;
     let two = a.lit(Lit::int(2))?;
-    let ax = a.quant(Quantifier::Forall, &[("x", int)], |a, x| {
+    let ax = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
         let fx = a.app(f, x)?;
         let xc = a.op(Op::Add(x[0], c))?;
         let rhs = a.op(Op::Mul(two, xc))?;
@@ -116,16 +116,16 @@ fn problem<C: EncodeCx>(a: &mut C) -> Result<Problem<C::Term>> {
         let fx = a.app(f, &p[..1])?;
         a.op(Op::Add(fx, p[1]))
     };
-    let h_body = move |a: &mut C, p: &[C::Term]| a.apply_def(g, &[p[0], p[0]], g_body);
-    let h1 = a.apply_def(h, &[one], h_body)?;
+    let h_body = move |a: &mut C, p: &[C::Term]| a.apply_def::<Error>(g, &[p[0], p[0]], g_body);
+    let h1 = a.apply_def::<Error>(h, &[one], h_body)?;
     let three = a.lit(Lit::int(3))?;
     goals.push((a.eq(h1, three)?, "valid"));
-    let g12 = a.apply_def(g, &[one, two], g_body)?;
-    let t = a.apply_def(g, &[g12, one], g_body)?;
+    let g12 = a.apply_def::<Error>(g, &[one, two], g_body)?;
+    let t = a.apply_def::<Error>(g, &[g12, one], g_body)?;
     let nine = a.lit(Lit::int(9))?;
     goals.push((a.eq(t, nine)?, "valid"));
-    let t = a.quant(Quantifier::Exists, &[("y", int)], |a, y| {
-        let hy = a.apply_def(h, y, h_body)?;
+    let t = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
+        let hy = a.apply_def::<Error>(h, y, h_body)?;
         Ok((a.eq(hy, nine)?, vec![]))
     })?;
     goals.push((t, "sat"));
@@ -184,7 +184,7 @@ fn problem<C: EncodeCx>(a: &mut C) -> Result<Problem<C::Term>> {
     let s2 = a.lit(Lit::string("say \"hi\" \\ μ")?)?;
     goals.push((a.eq(s1, s2)?, "unsat"));
     // An existential.
-    let t = a.quant(Quantifier::Exists, &[("y", int)], |a, y| {
+    let t = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
         Ok((a.op(Op::Gt(y[0], c))?, vec![]))
     })?;
     goals.push((t, "sat"));

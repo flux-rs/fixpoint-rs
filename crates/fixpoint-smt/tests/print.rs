@@ -99,8 +99,8 @@ fn declarations() {
     let g = a.declare_def("g", &[int, obj], int).unwrap();
     a.declare_def("unused", &[int], int).unwrap();
     let vars = [("x", int), ("y", obj)];
-    let axiom = a.quant(Quantifier::Forall, &vars, |a, xy| {
-        let gxy = a.apply_def(g, xy, |a, ps| a.app(f, ps))?;
+    let axiom = a.quant::<Error>(Quantifier::Forall, &vars, |a, xy| {
+        let gxy = a.apply_def::<Error>(g, xy, |a, ps| a.app(f, ps))?;
         Ok((a.op(Op::Ge(gxy, xy[0]))?, vec![vec![gxy]]))
     });
     let axiom = axiom.unwrap();
@@ -159,11 +159,13 @@ fn recursive_definition() {
     let int = sort(&mut a, SortDesc::Int);
     let d = a.declare_def("d", &[int], int).unwrap();
     let one = a.lit(Lit::int(1)).unwrap();
-    let r = a.apply_def(d, &[one], |a, ps| a.apply_def(d, ps, |_, ps| Ok(ps[0])));
+    let r = a.apply_def::<Error>(d, &[one], |a, ps| {
+        a.apply_def::<Error>(d, ps, |_, ps| Ok(ps[0]))
+    });
     assert!(matches!(r, Err(Error::Recursive(_))));
     // Nothing is declared, and the definition can still be given a body.
     assert_eq!(decls(&a, &mut Names::default()), "");
-    let t = a.apply_def(d, &[one], |a, ps| a.op(Op::Neg(ps[0])));
+    let t = a.apply_def::<Error>(d, &[one], |a, ps| a.op(Op::Neg(ps[0])));
     let mut out = Vec::new();
     a.write_term(&mut out, t.unwrap(), &mut Names::default())
         .unwrap();
@@ -192,7 +194,7 @@ fn sharing() {
     // in full there, as is `(+ x x)`, which mentions a bound variable.
     let dd = a.op(Op::Add(d, d)).unwrap();
     let mut body = None;
-    let q = a.quant(Quantifier::Forall, &[("x", int)], |a, x| {
+    let q = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
         let xx = a.op(Op::Add(x[0], x[0]))?;
         let lhs = a.op(Op::Add(xx, xx))?;
         let lhs = a.op(Op::Add(lhs, dd))?;
@@ -242,7 +244,7 @@ fn definition_applied_many_times() {
     let mut out = String::new();
     for n in 1..=3 {
         let arg = a.lit(Lit::int(n)).unwrap();
-        let t = a.apply_def(d, &[arg], |a, ps| a.op(Op::Neg(ps[0])));
+        let t = a.apply_def::<Error>(d, &[arg], |a, ps| a.op(Op::Neg(ps[0])));
         let goal = a.op(Op::Le(t.unwrap(), zero)).unwrap();
         out += &assert_str(&a, goal, &mut names);
     }
@@ -361,7 +363,7 @@ fn solvers_accept_output() {
     let two = a.lit(Lit::int(2)).unwrap();
 
     // forall x. f(x) = 2 * (x + c), with a pattern.
-    let ax = a.quant(Quantifier::Forall, &[("x", int)], |a, x| {
+    let ax = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
         let fx = a.app(f, x)?;
         let xc = a.op(Op::Add(x[0], c))?;
         let rhs = a.op(Op::Mul(two, xc))?;
@@ -384,16 +386,16 @@ fn solvers_accept_output() {
     let quad = a.declare_def("quad", &[int], int).unwrap();
     let dbl_body = |a: &mut TermArena, x: &[TermId]| a.op(Op::Add(x[0], x[0]));
     let quad_body = |a: &mut TermArena, x: &[TermId]| {
-        let d = a.apply_def(dbl, x, dbl_body)?;
-        a.apply_def(dbl, &[d], dbl_body)
+        let d = a.apply_def::<Error>(dbl, x, dbl_body)?;
+        a.apply_def::<Error>(dbl, &[d], dbl_body)
     };
     let three = a.lit(Lit::int(3)).unwrap();
     let six = a.lit(Lit::int(6)).unwrap();
-    let quad3 = a.apply_def(quad, &[three], quad_body).unwrap();
-    let dbl6 = a.apply_def(dbl, &[six], dbl_body).unwrap();
-    let differ = a.quant(Quantifier::Exists, &[("y", int)], |a, y| {
-        let d = a.apply_def(dbl, y, dbl_body)?;
-        let q = a.apply_def(quad, y, quad_body)?;
+    let quad3 = a.apply_def::<Error>(quad, &[three], quad_body).unwrap();
+    let dbl6 = a.apply_def::<Error>(dbl, &[six], dbl_body).unwrap();
+    let differ = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
+        let d = a.apply_def::<Error>(dbl, y, dbl_body)?;
+        let q = a.apply_def::<Error>(quad, y, quad_body)?;
         Ok((a.op(Op::Distinct(&[d, q]))?, vec![]))
     });
     let goals = [

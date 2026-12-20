@@ -34,12 +34,14 @@ mod env;
 mod print;
 mod sort;
 mod task;
+mod to_smt;
 
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
 pub use sort::{
     Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst, SortVar,
 };
 pub use task::{Axiom, DefineFun, QualParam, Qualifier, Task};
+pub use to_smt::{ArenaToSmt, EncodeError};
 
 use std::fmt;
 

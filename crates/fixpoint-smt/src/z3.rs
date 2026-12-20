@@ -565,12 +565,12 @@ impl<'id> EncodeCx for Z3Cx<'id> {
         self.term(ffi!(self, Z3_mk_app(tester, 1, &t.0)))
     }
 
-    fn quant(
+    fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
         vars: &[(&str, Self::Sort)],
-        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>)>,
-    ) -> Result<Self::Term> {
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>), E>,
+    ) -> Result<Self::Term, E> {
         let mut bound = Vec::new();
         for &(hint, sort) in vars {
             let name = self.symbol(hint, "x")?;
@@ -592,10 +592,10 @@ impl<'id> EncodeCx for Z3Cx<'id> {
         let b = bound.as_ptr();
         let np = len(&pats);
         let ps = pats.as_ptr();
-        self.term(ffi!(
+        Ok(self.term(ffi!(
             self,
             Z3_mk_quantifier_const(forall, 0, nb, b, np, ps, body.0)
-        ))
+        ))?)
     }
 }
 

@@ -1,0 +1,757 @@
+//! Encoding a task into SMT (PLAN L5): [`ArenaToSmt`] declares what the task needs in an [`EncodeCx`], and then
+//! encodes its sorts, expressions and qualifiers for [`fixpoint_core`].
+//!
+//! Variables bound inside an expression are de Bruijn indices ([`NodeKind::Bound`]). The encoder keeps a stack of
+//! the terms they stand for: a quantifier pushes the variables the backend makes for it, a `let` pushes the term of
+//! its value, and a qualifier or definition body starts with the terms of its arguments. The variables of the
+//! constraint's `forall`s get their terms from the core's [`Env`].
+//!
+//! Sorts the solver doesn't know are encoded as follows, until theories are supported (PLAN S3):
+//!
+//! - `Str` is SMT-LIB's `String`, the sort of string literals.
+//! - Any other opaque sort with no arguments is an uninterpreted sort.
+//! - An opaque sort applied to arguments, such as `(Map_t Int Int)`, is `Int`, as in LF. SMT-LIB has no
+//!   uninterpreted sorts with parameters that a datatype could use.
+
+use std::fmt;
+
+use fixpoint_core::{self as core, Env};
+use fixpoint_smt::{
+    self as smt, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Op, Quantifier as SmtQuantifier,
+    SortDesc,
+};
+use indexmap::IndexMap;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+
+use super::{
+    Arena, Arith, Axiom, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Lit, NodeKind, Qualifier,
+    Sort, SortCtor, SortCtorKind, SortKind, Task, VarId,
+};
+use crate::symbol::{Symbol, sym};
+use crate::syntax::{Quantifier, Span};
+
+/// An error of [`ArenaToSmt`].
+#[derive(Debug)]
+pub enum EncodeError {
+    /// The backend failed.
+    Smt(smt::Error),
+    /// Something the encoding doesn't support yet, such as a function-sorted value (PLAN L6) or a theory (PLAN S3).
+    Unsupported {
+        /// What it is.
+        what: &'static str,
+        /// Where it is written, if it is an expression.
+        span: Option<Span>,
+    },
+    /// A `forall` variable that the environment doesn't bind.
+    UnboundVar(VarId),
+    /// A sort parameter of a qualifier that matching its parameters didn't bind.
+    UnboundSortParam(u32),
+    /// A definition applied in its own body, directly or through other definitions.
+    RecursiveDefine(Symbol),
+}
+
+impl From<smt::Error> for EncodeError {
+    fn from(err: smt::Error) -> Self {
+        EncodeError::Smt(err)
+    }
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EncodeError::Smt(err) => write!(f, "{err}"),
+            EncodeError::Unsupported { what, .. } => write!(f, "{what} is not supported yet"),
+            EncodeError::UnboundVar(v) => write!(f, "variable {v:?} is not bound"),
+            EncodeError::UnboundSortParam(n) => write!(f, "sort parameter @({n}) is not bound"),
+            EncodeError::RecursiveDefine(name) => {
+                write!(f, "definition `{name}` is applied in its own body")
+            }
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}
+
+/// Returns an [`EncodeError::Unsupported`] error.
+fn unsupported<T>(what: &'static str, span: Option<Span>) -> Result<T, EncodeError> {
+    Err(EncodeError::Unsupported { what, span })
+}
+
+/// Encodes the sorts, expressions and qualifiers of a task into the backend `C`, with what
+/// [`new`](ArenaToSmt::new) declared.
+pub struct ArenaToSmt<'a, C: EncodeCx> {
+    arena: &'a Arena,
+    defines: &'a IndexMap<GlobalId, DefineFun, FxBuildHasher>,
+    /// The definition of each `define-fun`.
+    defs: FxHashMap<GlobalId, C::Def>,
+    /// Each datatype, with its constructors and their selectors.
+    datatypes: FxHashMap<SortCtor, Datatype<C>>,
+    /// The uninterpreted sort of each opaque sort constructor used without arguments, declared when first used.
+    opaque: FxHashMap<SortCtor, C::SortCtor>,
+    /// The function or constant of each instance of a global, declared when first used.
+    funs: FxHashMap<(GlobalId, Vec<SortDesc<C>>), C::Fun>,
+    /// The encoded sorts without sort parameters.
+    sorts: FxHashMap<Sort, C::Sort>,
+    /// The definitions whose bodies are being encoded, innermost last.
+    expanding: Vec<GlobalId>,
+}
+
+/// A datatype as defined in the backend: its sort constructor, and its constructors with their selectors.
+type Datatype<C> = (
+    <C as EncodeCx>::SortCtor,
+    Vec<smt::DataCtor<<C as EncodeCx>::Fun>>,
+);
+
+/// What the sort parameters `@(n)` stand for while encoding a sort.
+enum Params<'p, C: EncodeCx> {
+    /// The parameters of the datatype being defined.
+    Datatype,
+    /// The sorts at which they are instantiated.
+    Inst(&'p [SortDesc<C>]),
+}
+
+/// What the variables of an expression stand for while encoding it.
+struct Scope<'e, C: EncodeCx> {
+    /// The terms of the local binders, innermost last: `Bound(n)` is the `n`th from the end.
+    locals: Vec<C::Term>,
+    /// The sorts at which the sort parameters `@(n)` are instantiated.
+    params: Vec<SortDesc<C>>,
+    /// The terms of the `forall` variables. `None` in a closed body, such as a qualifier's.
+    env: Option<&'e Env<Arena, C>>,
+}
+
+impl<C: EncodeCx> Scope<'_, C> {
+    /// Returns the scope of a closed body whose parameters are `locals`.
+    fn closed(locals: Vec<C::Term>, params: Vec<SortDesc<C>>) -> Self {
+        Scope {
+            locals,
+            params,
+            env: None,
+        }
+    }
+}
+
+impl<'a, C: EncodeCx> ArenaToSmt<'a, C> {
+    /// Declares in `cx` what `task` needs: its datatypes, in groups of mutually recursive ones, its constants that
+    /// are `distinct`, and its definitions. Other constants are declared when first used. Returns the encoder,
+    /// and the assertions to make before any `push`: the `distinct` assertion and the axioms.
+    pub fn new(task: &'a Task, cx: &mut C) -> Result<(Self, Vec<C::Term>), EncodeError> {
+        let arena = &task.arena;
+        let mut this = ArenaToSmt {
+            arena,
+            defines: &task.defines,
+            defs: FxHashMap::default(),
+            datatypes: FxHashMap::default(),
+            opaque: FxHashMap::default(),
+            funs: FxHashMap::default(),
+            sorts: FxHashMap::default(),
+            expanding: Vec::new(),
+        };
+        this.define_datatypes(cx)?;
+        for (&g, define) in &task.defines {
+            let mut params = Vec::new();
+            for b in &define.params {
+                params.push(this.encode_sort(b.sort, cx)?);
+            }
+            let ret = arena
+                .uncurry(arena.global(g).sort.sort, define.params.len())
+                .1;
+            let ret = this.encode_sort(ret, cx)?;
+            let def = cx.declare_def(arena.global(g).name.as_str(), &params, ret)?;
+            this.defs.insert(g, def);
+        }
+
+        let mut assertions = Vec::new();
+        let mut distinct = Vec::new();
+        for (g, global) in arena.globals() {
+            if global.kind == GlobalKind::Distinct {
+                let f = this.fun(g, Vec::new(), cx)?;
+                distinct.push(cx.app(f, &[])?);
+            }
+        }
+        if distinct.len() > 1 {
+            assertions.push(cx.op(Op::Distinct(&distinct))?);
+        }
+        for axiom in &task.axioms {
+            assertions.push(this.axiom(axiom, cx)?);
+        }
+        Ok((this, assertions))
+    }
+
+    /// Defines the datatypes of the arena, each group of mutually recursive ones after the groups it refers to.
+    fn define_datatypes(&mut self, cx: &mut C) -> Result<(), EncodeError> {
+        let arena = self.arena;
+        for group in datatype_groups(arena) {
+            let mut defs = Vec::new();
+            for &dt in &group {
+                let decl = arena.sort_ctor(dt);
+                let SortCtorKind::Datatype { arity } = decl.kind else {
+                    unreachable!("only datatypes are grouped")
+                };
+                let mut ctors = Vec::new();
+                for ctor in arena.data_ctors(dt) {
+                    let mut fields = Vec::new();
+                    for field in &ctor.fields {
+                        let sort = self.field_sort(field.sort, &group, &Params::Datatype, cx)?;
+                        fields.push((field.name.as_str(), sort));
+                    }
+                    ctors.push(DataCtorDef {
+                        hint: ctor.name.as_str(),
+                        fields,
+                    });
+                }
+                defs.push(DatatypeDef {
+                    hint: decl.name.as_str(),
+                    arity,
+                    ctors,
+                });
+            }
+            let made = cx.define_datatypes(&defs)?;
+            self.datatypes.extend(group.into_iter().zip(made));
+        }
+        Ok(())
+    }
+
+    /// Returns the assertion of `axiom`.
+    fn axiom(&mut self, axiom: &Axiom, cx: &mut C) -> Result<C::Term, EncodeError> {
+        let mut vars = Vec::new();
+        for b in &axiom.binders {
+            vars.push((b.name.as_str(), self.encode_sort(b.sort, cx)?));
+        }
+        cx.quant(SmtQuantifier::Forall, &vars, |cx, ts| {
+            let mut scope = Scope::closed(ts.to_vec(), Vec::new());
+            let body = self.encode_expr(axiom.body, &mut scope, cx)?;
+            let mut patterns = Vec::new();
+            for pattern in &axiom.patterns {
+                patterns.push(self.encode_exprs(pattern, &mut scope, cx)?);
+            }
+            Ok((body, patterns))
+        })
+    }
+
+    /// Returns the function or constant of the global `g` instantiated at `inst`. Declares it when first asked.
+    fn fun(
+        &mut self,
+        g: GlobalId,
+        inst: Vec<SortDesc<C>>,
+        cx: &mut C,
+    ) -> Result<C::Fun, EncodeError> {
+        let key = (g, inst);
+        if let Some(&f) = self.funs.get(&key) {
+            return Ok(f);
+        }
+        let arena = self.arena;
+        let global = arena.global(g);
+        let (params, ret) = arena.uncurry(global.sort.sort, usize::MAX);
+        let inst = Params::Inst(&key.1);
+        let mut sorts = Vec::new();
+        for &s in &params {
+            sorts.push(self.sort_at(s, &inst, cx)?);
+        }
+        let ret = self.sort_at(ret, &inst, cx)?;
+        let f = cx.declare_fun(global.name.as_str(), &sorts, ret)?;
+        self.funs.insert(key, f);
+        Ok(f)
+    }
+
+    /// Encodes `s`, which has no sort parameters.
+    fn encode_sort(&mut self, s: Sort, cx: &mut C) -> Result<C::Sort, EncodeError> {
+        if let Some(&sort) = self.sorts.get(&s) {
+            return Ok(sort);
+        }
+        let sort = self.sort_at(s, &Params::Inst(&[]), cx)?;
+        self.sorts.insert(s, sort);
+        Ok(sort)
+    }
+
+    /// Encodes `s`, with its sort parameters as `params` says.
+    fn sort_at(
+        &mut self,
+        s: Sort,
+        params: &Params<'_, C>,
+        cx: &mut C,
+    ) -> Result<C::Sort, EncodeError> {
+        let desc = self.sort_desc(s, params, cx)?;
+        Ok(cx.sort(&desc)?)
+    }
+
+    /// Describes `s`, with its sort parameters as `params` says.
+    fn sort_desc(
+        &mut self,
+        s: Sort,
+        params: &Params<'_, C>,
+        cx: &mut C,
+    ) -> Result<SortDesc<C>, EncodeError> {
+        Ok(to_desc(self.field_sort(s, &[], params, cx)?))
+    }
+
+    /// Describes `s` as the sort of a field of a datatype of `group`, the datatypes being defined together, with
+    /// its sort parameters as `params` says. Outside a datatype definition, `group` is empty.
+    fn field_sort(
+        &mut self,
+        s: Sort,
+        group: &[SortCtor],
+        params: &Params<'_, C>,
+        cx: &mut C,
+    ) -> Result<FieldSort<C>, EncodeError> {
+        let arena = self.arena;
+        Ok(match arena.sort_kind(s) {
+            SortKind::Int => FieldSort::Int,
+            SortKind::Bool => FieldSort::Bool,
+            SortKind::Real => FieldSort::Real,
+            SortKind::Param(n) => match params {
+                Params::Datatype => FieldSort::Param(n),
+                Params::Inst(inst) => match inst.get(n as usize) {
+                    Some(d) => d.clone().into(),
+                    None => return Err(EncodeError::UnboundSortParam(n)),
+                },
+            },
+            SortKind::Var(_) => unreachable!("elaboration resolves inference variables"),
+            SortKind::Func { .. } => return unsupported("a function sort", None),
+            SortKind::App { ctor, args } => {
+                let decl = arena.sort_ctor(ctor);
+                let args = arena.args(args);
+                match decl.kind {
+                    SortCtorKind::Datatype { .. } => {
+                        let mut fields = Vec::new();
+                        for &a in args {
+                            fields.push(self.field_sort(a, group, params, cx)?);
+                        }
+                        match group.iter().position(|&c| c == ctor) {
+                            Some(i) => FieldSort::Rec(i, fields),
+                            None => FieldSort::App(self.datatype(ctor, None)?.0, fields),
+                        }
+                    }
+                    SortCtorKind::Opaque if args.is_empty() && decl.name == sym::Str => {
+                        FieldSort::String
+                    }
+                    SortCtorKind::Opaque if args.is_empty() => {
+                        FieldSort::App(self.opaque_sort(ctor, cx)?, vec![])
+                    }
+                    SortCtorKind::Opaque => FieldSort::Int,
+                    SortCtorKind::Theory { .. } => return unsupported("a theory sort", None),
+                }
+            }
+        })
+    }
+
+    /// Returns the datatype `dt`, with its constructors. An error if it has none: elaboration defines every
+    /// datatype it declares, so this only happens for an arena built by hand.
+    fn datatype(&self, dt: SortCtor, span: Option<Span>) -> Result<&Datatype<C>, EncodeError> {
+        match self.datatypes.get(&dt) {
+            Some(dt) => Ok(dt),
+            None => unsupported("a datatype without constructors", span),
+        }
+    }
+
+    /// Returns the uninterpreted sort of the opaque sort constructor `ctor`. Declares it when first asked.
+    fn opaque_sort(&mut self, ctor: SortCtor, cx: &mut C) -> Result<C::SortCtor, EncodeError> {
+        if let Some(&c) = self.opaque.get(&ctor) {
+            return Ok(c);
+        }
+        let c = cx.declare_sort(self.arena.sort_ctor(ctor).name.as_str())?;
+        self.opaque.insert(ctor, c);
+        Ok(c)
+    }
+
+    /// Encodes each of `es`, in order.
+    fn encode_exprs(
+        &mut self,
+        es: &[ExprId],
+        scope: &mut Scope<'_, C>,
+        cx: &mut C,
+    ) -> Result<Vec<C::Term>, EncodeError> {
+        es.iter().map(|&e| self.encode_expr(e, scope, cx)).collect()
+    }
+
+    /// Encodes each of `es`, in order, which are `N`: the operands of a node of a kind that has `N`.
+    fn encode_array<const N: usize>(
+        &mut self,
+        es: &[ExprId],
+        scope: &mut Scope<'_, C>,
+        cx: &mut C,
+    ) -> Result<[C::Term; N], EncodeError> {
+        let ts = self.encode_exprs(es, scope, cx)?;
+        Ok(ts
+            .try_into()
+            .unwrap_or_else(|ts: Vec<_>| unreachable!("expected {N} operands, found {}", ts.len())))
+    }
+
+    /// Encodes `e`, with its variables as `scope` says.
+    fn encode_expr(
+        &mut self,
+        e: ExprId,
+        scope: &mut Scope<'_, C>,
+        cx: &mut C,
+    ) -> Result<C::Term, EncodeError> {
+        let arena = self.arena;
+        let ops = arena.operands(e);
+        let span = Some(arena.span(e));
+        Ok(match arena.kind(e) {
+            NodeKind::Bound(n) => scope.locals[scope.locals.len() - 1 - n as usize],
+            NodeKind::Var(v) => match scope.env.and_then(|env| env.get(&v)) {
+                Some(t) => t,
+                None => return Err(EncodeError::UnboundVar(v)),
+            },
+            NodeKind::Global { global, inst } => self.global(e, global, inst, &[], scope, cx)?,
+            NodeKind::Lit(lit) => {
+                let lit = match lit {
+                    Lit::Bool(b) => smt::Lit::bool(b),
+                    Lit::Int(n) if arena.sort(e) == Sort::REAL => {
+                        smt::Lit::real_decimal(n.as_str())?
+                    }
+                    Lit::Int(n) => smt::Lit::int_decimal(n.as_str())?,
+                    Lit::Real(n) => smt::Lit::real_decimal(n.as_str())?,
+                    Lit::Str(s) => smt::Lit::string(s.as_str())?,
+                    Lit::Raw(_) => return unsupported("a literal of the solver's", span),
+                };
+                cx.lit(lit)?
+            }
+            NodeKind::Neg => {
+                let a = self.encode_expr(ops[0], scope, cx)?;
+                cx.op(Op::Neg(a))?
+            }
+            NodeKind::Arith(op) => {
+                let [a, b] = self.encode_array(ops, scope, cx)?;
+                let real = arena.sort(ops[0]) == Sort::REAL;
+                cx.op(match op {
+                    Arith::Add => Op::Add(a, b),
+                    Arith::Sub => Op::Sub(a, b),
+                    Arith::Mul => Op::Mul(a, b),
+                    Arith::Div if real => Op::Div(a, b),
+                    Arith::Div => Op::IntDiv(a, b),
+                    Arith::Mod => Op::Mod(a, b),
+                })?
+            }
+            NodeKind::Cmp(cmp) => {
+                let [a, b] = self.encode_array(ops, scope, cx)?;
+                cx.op(match cmp {
+                    Cmp::Lt => Op::Lt(a, b),
+                    Cmp::Le => Op::Le(a, b),
+                    Cmp::Gt => Op::Gt(a, b),
+                    Cmp::Ge => Op::Ge(a, b),
+                })?
+            }
+            NodeKind::Eq | NodeKind::Iff => {
+                let [a, b] = self.encode_array(ops, scope, cx)?;
+                cx.eq(a, b)?
+            }
+            NodeKind::Ne => {
+                let ts = self.encode_exprs(ops, scope, cx)?;
+                cx.op(Op::Distinct(&ts))?
+            }
+            NodeKind::Not => {
+                let a = self.encode_expr(ops[0], scope, cx)?;
+                cx.not(a)?
+            }
+            NodeKind::And => {
+                let ts = self.encode_exprs(ops, scope, cx)?;
+                cx.and(&ts)?
+            }
+            NodeKind::Or => {
+                let ts = self.encode_exprs(ops, scope, cx)?;
+                cx.or(&ts)?
+            }
+            NodeKind::Imp => {
+                let [a, b] = self.encode_array(ops, scope, cx)?;
+                cx.implies(a, b)?
+            }
+            NodeKind::Ite => {
+                let [c, a, b] = self.encode_array(ops, scope, cx)?;
+                cx.op(Op::Ite(c, a, b))?
+            }
+            NodeKind::Call => {
+                let NodeKind::Global { global, inst } = arena.kind(ops[0]) else {
+                    unreachable!("a call is of a global")
+                };
+                let args = self.encode_exprs(&ops[1..], scope, cx)?;
+                self.global(e, global, inst, &args, scope, cx)?
+            }
+            // `((f x) y)`: a call of `f` if it is a global that takes these arguments, as in LF (`splitEApp`).
+            NodeKind::Apply => {
+                let (head, spine) = arena.split_apply(e);
+                let NodeKind::Global { global, inst } = arena.kind(head) else {
+                    return unsupported("applying a function-sorted value", span);
+                };
+                let args = self.encode_exprs(&spine, scope, cx)?;
+                self.global(e, global, inst, &args, scope, cx)?
+            }
+            NodeKind::Lam(_) => return unsupported("a lambda", span),
+            NodeKind::Quant(q, binders) => {
+                let mut vars = Vec::new();
+                for b in arena.binders(binders) {
+                    let params = Params::Inst(&scope.params);
+                    vars.push((b.name.as_str(), self.sort_at(b.sort, &params, cx)?));
+                }
+                let q = match q {
+                    Quantifier::Forall => SmtQuantifier::Forall,
+                    Quantifier::Exists => SmtQuantifier::Exists,
+                };
+                cx.quant(q, &vars, |cx, ts| {
+                    let n = scope.locals.len();
+                    scope.locals.extend_from_slice(ts);
+                    let body = self.encode_expr(ops[0], scope, cx);
+                    scope.locals.truncate(n);
+                    Ok::<_, EncodeError>((body?, vec![]))
+                })?
+            }
+            NodeKind::Let(_) => {
+                let value = self.encode_expr(ops[0], scope, cx)?;
+                scope.locals.push(value);
+                let body = self.encode_expr(ops[1], scope, cx);
+                scope.locals.pop();
+                body?
+            }
+            // A coercion changes the sort only for elaboration, as in LF.
+            NodeKind::Coerce => self.encode_expr(ops[0], scope, cx)?,
+        })
+    }
+
+    /// Encodes the global `global` of the node `e`, instantiated at `inst`, applied to `args`.
+    fn global(
+        &mut self,
+        e: ExprId,
+        global: GlobalId,
+        inst: fixpoint_data_structures::Slice<Sort>,
+        args: &[C::Term],
+        scope: &mut Scope<'_, C>,
+        cx: &mut C,
+    ) -> Result<C::Term, EncodeError> {
+        let arena = self.arena;
+        let span = Some(arena.span(e));
+        let mut sorts = Vec::new();
+        for &s in arena.sorts(inst) {
+            sorts.push(self.sort_desc(s, &Params::Inst(&scope.params), cx)?);
+        }
+        let g = arena.global(global);
+        let arity = match g.kind {
+            GlobalKind::Define => self.defines[&global].params.len(),
+            _ => arena.uncurry(g.sort.sort, usize::MAX).0.len(),
+        };
+        if args.len() != arity {
+            return unsupported("a function-sorted value", span);
+        }
+        Ok(match g.kind {
+            GlobalKind::Constant | GlobalKind::Distinct => {
+                let f = self.fun(global, sorts, cx)?;
+                cx.app(f, args)?
+            }
+            GlobalKind::DataCtor { datatype: dt, ctor } => {
+                let (sort_ctor, ctors) = self.datatype(dt, span)?;
+                let mut f = ctors[ctor as usize].ctor;
+                if !sorts.is_empty() {
+                    let sort = cx.sort(&SortDesc::App(*sort_ctor, sorts))?;
+                    f = cx.instantiate(f, sort)?;
+                }
+                cx.app(f, args)?
+            }
+            GlobalKind::Selector {
+                datatype: dt,
+                ctor,
+                field,
+            } => {
+                let f = self.datatype(dt, span)?.1[ctor as usize].selectors[field as usize];
+                cx.app(f, args)?
+            }
+            GlobalKind::Tester { datatype: dt, ctor } => {
+                let f = self.datatype(dt, span)?.1[ctor as usize].ctor;
+                cx.tester(f, args[0])?
+            }
+            GlobalKind::Define => {
+                if self.expanding.contains(&global) {
+                    return Err(EncodeError::RecursiveDefine(g.name));
+                }
+                let def = self.defs[&global];
+                let body = self.defines[&global].body;
+                cx.apply_def(def, args, |cx, params| {
+                    self.expanding.push(global);
+                    let mut scope = Scope::closed(params.to_vec(), Vec::new());
+                    let t = self.encode_expr(body, &mut scope, cx);
+                    self.expanding.pop();
+                    t
+                })?
+            }
+            GlobalKind::Theory => return unsupported("a theory function", span),
+        })
+    }
+}
+
+impl<C: EncodeCx> core::ToSmt<Arena, C> for ArenaToSmt<'_, C> {
+    type Error = EncodeError;
+
+    fn hint(&self, v: &VarId) -> &str {
+        self.arena.var(*v).name.as_str()
+    }
+
+    fn sort(&mut self, s: &Sort, cx: &mut C) -> Result<C::Sort, EncodeError> {
+        self.encode_sort(*s, cx)
+    }
+
+    fn expr(
+        &mut self,
+        e: &ExprId,
+        env: &Env<Arena, C>,
+        cx: &mut C,
+    ) -> Result<C::Term, EncodeError> {
+        let mut scope = Scope {
+            locals: Vec::new(),
+            params: Vec::new(),
+            env: Some(env),
+        };
+        self.encode_expr(*e, &mut scope, cx)
+    }
+
+    fn qual(
+        &mut self,
+        q: &Qualifier,
+        args: &[C::Term],
+        su: &super::SortSubst,
+        cx: &mut C,
+    ) -> Result<C::Term, EncodeError> {
+        let mut params = Vec::new();
+        for n in 0..q.sort_params {
+            let Some(s) = su.get(n) else {
+                return Err(EncodeError::UnboundSortParam(n));
+            };
+            params.push(self.sort_desc(s, &Params::Inst(&[]), cx)?);
+        }
+        self.encode_expr(q.body, &mut Scope::closed(args.to_vec(), params), cx)
+    }
+}
+
+/// Converts `f`, which has neither recursive references nor parameters, to a [`SortDesc`].
+fn to_desc<C: EncodeCx>(f: FieldSort<C>) -> SortDesc<C> {
+    match f {
+        FieldSort::Bool => SortDesc::Bool,
+        FieldSort::Int => SortDesc::Int,
+        FieldSort::Real => SortDesc::Real,
+        FieldSort::String => SortDesc::String,
+        FieldSort::BitVec(n) => SortDesc::BitVec(n),
+        FieldSort::Array(kv) => SortDesc::Array(Box::new(kv.map(to_desc))),
+        FieldSort::App(c, args) => SortDesc::App(c, args.into_iter().map(to_desc).collect()),
+        FieldSort::Rec(..) | FieldSort::Param(_) => {
+            unreachable!("only the fields of datatypes have these")
+        }
+    }
+}
+
+/// Returns the datatypes of `arena` in groups of mutually recursive ones, each group after the groups it refers
+/// to, and each group in order of declaration.
+fn datatype_groups(arena: &Arena) -> Vec<Vec<SortCtor>> {
+    let mut tarjan = Tarjan {
+        arena,
+        index: FxHashMap::default(),
+        stack: Vec::new(),
+        on_stack: FxHashSet::default(),
+        groups: Vec::new(),
+    };
+    for (ctor, decl) in arena.sort_ctors() {
+        if matches!(decl.kind, SortCtorKind::Datatype { .. }) && !tarjan.index.contains_key(&ctor) {
+            tarjan.visit(ctor);
+        }
+    }
+    tarjan.groups
+}
+
+/// Tarjan's strongly connected components of the datatypes, where a datatype has an edge to each datatype its
+/// fields mention. Recursive: datatypes are few, and rarely nested deeply.
+struct Tarjan<'a> {
+    arena: &'a Arena,
+    /// The index and low link of each visited datatype.
+    index: FxHashMap<SortCtor, (usize, usize)>,
+    stack: Vec<SortCtor>,
+    on_stack: FxHashSet<SortCtor>,
+    groups: Vec<Vec<SortCtor>>,
+}
+
+impl Tarjan<'_> {
+    fn visit(&mut self, dt: SortCtor) {
+        let i = self.index.len();
+        self.index.insert(dt, (i, i));
+        self.stack.push(dt);
+        self.on_stack.insert(dt);
+        let mut refs = Vec::new();
+        for ctor in self.arena.data_ctors(dt) {
+            for field in &ctor.fields {
+                self.arena.datatypes_in(field.sort, &mut refs);
+            }
+        }
+        for r in refs {
+            let low = match self.index.get(&r) {
+                None => {
+                    self.visit(r);
+                    self.index[&r].1
+                }
+                Some(&(j, _)) if self.on_stack.contains(&r) => j,
+                Some(_) => continue,
+            };
+            let entry = self.index.get_mut(&dt).expect("visited");
+            entry.1 = entry.1.min(low);
+        }
+        if self.index[&dt].0 == self.index[&dt].1 {
+            let mut group = Vec::new();
+            while let Some(m) = self.stack.pop() {
+                self.on_stack.remove(&m);
+                group.push(m);
+                if m == dt {
+                    break;
+                }
+            }
+            group.sort_unstable();
+            self.groups.push(group);
+        }
+    }
+}
+
+impl Arena {
+    /// Splits `e`, a chain of applications `((f x) y)`, into the function it starts with, `f`, and the arguments it
+    /// is applied to, `[x, y]`. If `e` isn't an application, returns `e` and no arguments.
+    fn split_apply(&self, e: ExprId) -> (ExprId, Vec<ExprId>) {
+        let mut head = e;
+        let mut args = Vec::new();
+        while self.kind(head) == NodeKind::Apply {
+            let [f, arg] = self.operands(head) else {
+                unreachable!("an application has two operands")
+            };
+            args.push(*arg);
+            head = *f;
+        }
+        args.reverse();
+        (head, args)
+    }
+
+    /// Splits the function sort `s` into the sorts of at most `n` arguments and the sort of the result.
+    fn uncurry(&self, mut s: Sort, n: usize) -> (Vec<Sort>, Sort) {
+        let mut args = Vec::new();
+        while args.len() < n
+            && let SortKind::Func { arg, ret } = self.sort_kind(s)
+        {
+            args.push(arg);
+            s = ret;
+        }
+        (args, s)
+    }
+
+    /// Adds the datatypes that `s` mentions to `out`.
+    fn datatypes_in(&self, s: Sort, out: &mut Vec<SortCtor>) {
+        match self.sort_kind(s) {
+            SortKind::App { ctor, args } => {
+                if matches!(self.sort_ctor(ctor).kind, SortCtorKind::Datatype { .. }) {
+                    out.push(ctor);
+                }
+                for &a in self.args(args) {
+                    self.datatypes_in(a, out);
+                }
+            }
+            SortKind::Func { arg, ret } => {
+                self.datatypes_in(arg, out);
+                self.datatypes_in(ret, out);
+            }
+            SortKind::Int
+            | SortKind::Bool
+            | SortKind::Real
+            | SortKind::Param(_)
+            | SortKind::Var(_) => {}
+        }
+    }
+}

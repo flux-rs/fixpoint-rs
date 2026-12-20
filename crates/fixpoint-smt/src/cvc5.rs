@@ -519,12 +519,12 @@ impl<'id> EncodeCx for Cvc5Cx<'id> {
         }
     }
 
-    fn quant(
+    fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
         vars: &[(&str, Self::Sort)],
-        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>)>,
-    ) -> Result<Self::Term> {
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>), E>,
+    ) -> Result<Self::Term, E> {
         let mut bound = Vec::new();
         for &(hint, sort) in vars {
             let name = self.symbol(hint, "x");
@@ -680,8 +680,8 @@ mod tests {
             fails(a.op(Op::ConstArray(array, c)));
             // Quantifiers: an `Int` body, an empty pattern.
             let forall = Quantifier::Forall;
-            fails(a.quant(forall, &[("x", int)], |_, x| Ok((x[0], vec![]))));
-            fails(a.quant(forall, &[("x", int)], |_, _| Ok((p, vec![vec![]]))));
+            fails(a.quant::<Error>(forall, &[("x", int)], |_, x| Ok((x[0], vec![]))));
+            fails(a.quant::<Error>(forall, &[("x", int)], |_, _| Ok((p, vec![vec![]]))));
         });
     }
 
@@ -693,7 +693,7 @@ mod tests {
             let int = a.sort(&SortDesc::Int).unwrap();
             let c = a.declare_const("c", int).unwrap();
             let mut escaped = None;
-            let q = a.quant(Quantifier::Forall, &[("x", int)], |a, x| {
+            let q = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
                 escaped = Some(x[0]);
                 Ok((a.op(Op::Gt(x[0], c))?, vec![vec![x[0]]]))
             });

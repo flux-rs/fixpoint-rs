@@ -50,13 +50,13 @@ pub trait EncodeCx {
         ret: Self::Sort,
     ) -> Result<Self::Def>;
     /// `def` applied to `args`; `body` builds its body over terms for the parameters. By default the definition is
-    /// expanded: `body` gets `args`.
-    fn apply_def(
+    /// expanded: `body` gets `args`. An error of `body` is returned as is.
+    fn apply_def<E: From<Error>>(
         &mut self,
         def: Self::Def,
         args: &[Self::Term],
-        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<Self::Term>,
-    ) -> Result<Self::Term> {
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<Self::Term, E>,
+    ) -> Result<Self::Term, E> {
         let _ = def;
         body(self, args)
     }
@@ -72,14 +72,14 @@ pub trait EncodeCx {
     /// `((_ is ctor) t)`.
     fn tester(&mut self, ctor: Self::Fun, t: Self::Term) -> Result<Self::Term>;
     /// A quantifier over `vars`, given by hint and sort. `body` builds the body and multi-patterns over the bound
-    /// variables, which the backend makes.
+    /// variables, which the backend makes. An error of `body` is returned as is.
     #[allow(clippy::type_complexity)]
-    fn quant(
+    fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
         vars: &[(&str, Self::Sort)],
-        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>)>,
-    ) -> Result<Self::Term>;
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>), E>,
+    ) -> Result<Self::Term, E>;
 
     /// Declares a constant and returns it as a term.
     fn declare_const(&mut self, hint: &str, sort: Self::Sort) -> Result<Self::Term> {

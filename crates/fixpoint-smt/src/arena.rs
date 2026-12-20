@@ -328,12 +328,12 @@ impl EncodeCx for TermArena {
     }
 
     /// The first application defines the function, which is declared then; every application is a call.
-    fn apply_def(
+    fn apply_def<E: From<Error>>(
         &mut self,
         def: DefId,
         args: &[TermId],
-        body: impl FnOnce(&mut Self, &[TermId]) -> Result<TermId>,
-    ) -> Result<TermId> {
+        body: impl FnOnce(&mut Self, &[TermId]) -> Result<TermId, E>,
+    ) -> Result<TermId, E> {
         let f = def.0;
         let slot = &mut self.funs[f.0 as usize];
         match std::mem::replace(&mut slot.1, FunKind::Building) {
@@ -347,10 +347,10 @@ impl EncodeCx for TermArena {
                 t?;
                 self.decls.push(Decl::Fun(f));
             }
-            FunKind::Building => return Err(Error::Recursive(slot.0.to_string())),
+            FunKind::Building => return Err(Error::Recursive(slot.0.to_string()).into()),
             kind => slot.1 = kind,
         }
-        self.app(f, args)
+        Ok(self.app(f, args)?)
     }
 
     fn lit(&mut self, lit: Lit) -> Result<TermId> {
@@ -398,12 +398,12 @@ impl EncodeCx for TermArena {
         Ok(self.intern(TermKind::App(Head::Tester(ctor), [t].into())))
     }
 
-    fn quant(
+    fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
         vars: &[(&str, SmtSort)],
-        body: impl FnOnce(&mut Self, &[TermId]) -> Result<(TermId, Vec<Vec<TermId>>)>,
-    ) -> Result<TermId> {
+        body: impl FnOnce(&mut Self, &[TermId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
+    ) -> Result<TermId, E> {
         let vars: Vec<TermId> = vars.iter().map(|&(h, s)| self.var(h, s)).collect();
         let (body, patterns) = body(self, &vars)?;
         if vars.is_empty() {

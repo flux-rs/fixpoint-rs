@@ -221,6 +221,11 @@ impl Arena {
         &self.sort_ctors[ctor]
     }
 
+    /// Returns the sort constructors with their handles, in order.
+    pub fn sort_ctors(&self) -> impl Iterator<Item = (SortCtor, &SortCtorDecl)> {
+        self.sort_ctors.iter_enumerated()
+    }
+
     /// Adds the sort constructor `decl`, whose name isn't declared yet.
     pub(crate) fn push_sort_ctor(&mut self, decl: SortCtorDecl) -> SortCtor {
         self.sort_ctors.push(decl)

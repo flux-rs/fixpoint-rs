@@ -150,7 +150,7 @@ impl<C: EncodeCx> Gen<C> {
             }
             144..200 => {
                 let vars = [("v", self.int)];
-                a.quant(Quantifier::Forall, &vars, |a, vs| {
+                a.quant::<Error>(Quantifier::Forall, &vars, |a, vs| {
                     let inner: Vec<C::Term> = env.iter().chain(vs).copied().collect();
                     let body = self.bool(a, ch.kid(0), &inner)?;
                     let patterns = match ch.pick % 2 {
@@ -165,7 +165,7 @@ impl<C: EncodeCx> Gen<C> {
                 let y = self.int(a, ch.kid(1), env)?;
                 let f = self.f;
                 let c = self.c;
-                a.apply_def(self.g, &[x, y], |a, ps| {
+                a.apply_def::<Error>(self.g, &[x, y], |a, ps| {
                     let fx = a.app(f, &ps[..1])?;
                     let yc = a.op(Op::Add(ps[1], c))?;
                     a.op(Op::Lt(fx, yc))

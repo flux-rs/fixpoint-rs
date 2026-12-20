@@ -76,89 +76,64 @@ c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. c | guards → c
 
 ## 1.4 Abstracting over expressions and names
 
-This is the most important interface. A `Lang` describes the client's expression language and how to encode it into
-SMT; an `EncodeCx` is what it encodes into, provided by the solver backend (S1, S4, S5). `Lang` is implemented by
-whatever the client needs to look inside its expressions (the lang implements it on its `Arena`), and the core's
-algorithms take a `&L` alongside the `Constraint<L>`. Its methods are added as the algorithms that need them are
-written; so far it has the associated types and `as_var`. The rest is a sketch, and S1 settles the form of `EncodeCx`:
+This is the most important interface. Two traits describe the client's expression language, and the core's
+algorithms take a value of each alongside the `Constraint<L>`:
+
+- **`Lang`** describes what a constraint holds: its associated types, and the little the core needs to look at
+  without encoding (`as_var`, `is_func_sort`, the qualifiers' `match_param`). It is implemented by whatever the
+  client needs to look inside its expressions: the lang implements it on its `Arena`.
+- **`ToSmt<L, C>`** encodes into the backend `C: EncodeCx` (S1, S4, S5). It is a separate value because it keeps
+  what the client's declarations returned in `C` (a `C::Fun` per global, a `C::SortCtor` per datatype, a `C::Def`
+  per definition). That depends on the backend, so it can't live in a `Lang` value: the constraint's type fixes
+  `L` before any backend exists.
+
+**There is no preamble in the core.** The caller makes the solver (D1 takes one), declares in it what its
+expressions need, asserts its axioms before any `push`, and builds its `ToSmt` from what the declarations returned.
+The lang does all three in `ArenaToSmt::new(&task, cx)`, which returns the encoder and the assertions to make.
+Only D2, which makes a solver per thread, would need the core to make solvers, through a factory the caller passes.
 
 ```rust
-trait Lang {
-    type Var:  Clone + Eq + Hash;   // the variable of a constraint `forall`; distinct per `forall` (1.3)
-    type Local: Clone + Eq;         // variables bound inside an expression; () with de Bruijn indices
-    type KVar: Clone + Eq + Hash;
-    type Sort: Clone + Eq + Hash;
-    type Expr;                      // no Clone bound
-    type Tag:  Clone;
-    type SortSubst: Default + Clone;
-
-    /// Declarations the task needs (datatypes, constants, define-funs); returns its axioms, which the core asserts
-    /// before any push.
-    fn preamble<C: EncodeCx>(&self, cx: &mut C) -> Result<Vec<C::Term>>;
-    fn encode_sort<C: EncodeCx>(&self, s: &Self::Sort, cx: &mut C) -> Result<C::Sort>;
-    fn encode_expr<C: EncodeCx>(&self, e: &Self::Expr, env: &mut Env<Self, C>, cx: &mut C) -> Result<C::Term>;
-    /// Checks whether the expression `e` is a variable. If it is, returns it. Used to compute `ρ(κ)` (1.5).
-    fn as_var(&self, e: &Self::Expr) -> Option<Self::Var>;
-    /// One-way matching of a qualifier parameter sort against an actual sort.
-    fn match_sort(&self, pat: &Self::Sort, s: &Self::Sort, su: &mut Self::SortSubst) -> bool;
+trait ToSmt<L: Lang, C: EncodeCx> {
+    type Error: From<fixpoint_smt::Error>;
+    /// A name for the SMT constant of `v`, for readable transcripts.
+    fn hint(&self, v: &L::Var) -> &str;
+    fn sort(&mut self, s: &L::Sort, cx: &mut C) -> Result<C::Sort, Self::Error>;
+    /// A guard, a concrete head or a kvar argument; its variables get their terms from `env`.
+    fn expr(&mut self, e: &L::Expr, env: &Env<L, C>, cx: &mut C) -> Result<C::Term, Self::Error>;
+    /// The body of `q`, with its parameters bound to `args` and its sort parameters to what `su` binds.
+    fn qual(&mut self, q: &L::Qual, args: &[C::Term], su: &Subst<L>, cx: &mut C) -> Result<C::Term, Self::Error>;
 }
+
+/// The term of each `forall` variable in scope. Only the core binds; the client reads with `get`.
+struct Env<L: Lang, C: EncodeCx> { vars: FxHashMap<L::Var, C::Term> }
 
 /// Only needed for scraping and for wildcard (literal) qualifier parameters.
 trait Inspect: Lang { /* conjuncts(e), literals(e), build a qualifier body from an expression */ }
-
-/// Implemented by each solver backend (in fixpoint-smt): building terms and sorts, declarations, theory operations in
-/// the backend's dialect.
-trait EncodeCx {
-    type Term: Copy + Eq + Hash;    // opaque handle
-    type Sort: Copy + Eq + Hash;    // any sort; made only by `sort`
-    type SortCtor: Copy + Eq + Hash;  // a declared sort symbol: uninterpreted (arity 0) or a datatype
-    type Fun:  Copy + Eq + Hash;
-    type Def: Copy + Eq + Hash;       // a non-recursive definition
-    fn and(&mut self, ts: &[Self::Term]) -> Result<Self::Term>;
-    /// Theory operations, indexed (`extract`) and sort-annotated (`as const`) ones included, are `Op` variants.
-    fn op(&mut self, op: Op<'_, Self::Sort, Self::Term>) -> Result<Self::Term>;
-    /// The only way to make a `Sort`: from a description (`Int`, `(_ BitVec 32)`, `(Array k v)`, a declared sort
-    /// applied to sorts), one way to write each sort. A declared sort at the wrong number of arguments is an error.
-    fn sort(&mut self, d: &SortDesc<Self>) -> Result<Self::Sort>;
-    fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor>;
-    fn declare_fun(&mut self, hint: &str, args: &[Self::Sort], ret: Self::Sort) -> Result<Self::Fun>;
-    fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term>;
-    /// The constructor `ctor` at the instance `sort` of its datatype: `(as ctor sort)`.
-    fn instantiate(&mut self, ctor: Self::Fun, sort: Self::Sort) -> Result<Self::Fun>;
-    /// `body` builds the body and patterns over the bound variables, which the backend makes.
-    fn quant(&mut self, q: Quantifier, vars: &[(&str, Self::Sort)],
-             body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>)>)
-             -> Result<Self::Term>;
-    fn declare_def(&mut self, hint: &str, params: &[Self::Sort], ret: Self::Sort) -> Result<Self::Def>;
-    /// `def` applied to `args`; `body` builds its body over terms for the parameters. By default, expanded.
-    fn apply_def(&mut self, def: Self::Def, args: &[Self::Term],
-                 body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<Self::Term>) -> Result<Self::Term> {
-        body(self, args)
-    }
-    // `define_datatypes` gives each datatype it defines as a `SortCtor`, with its constructors. Field sorts are
-    // `FieldSort` descriptions: a `SortDesc` that may also mention the datatypes being defined, by position, and
-    // their parameters.
-    // ...
-}
 ```
+
+`EncodeCx` (in fixpoint-smt) builds terms, sorts and declarations in the backend's representation: `sort` from a
+`SortDesc`, `declare_sort`, `define_datatypes`, `declare_fun`, `declare_def` and `apply_def`, `lit`, `op` for
+theory operators, `app`, `instantiate` (a constructor at an instance of its datatype), `tester` and `quant`.
 
 Rules that follow:
 
-1. **The core never looks inside an expression and never substitutes into one.** `Env` maps a `Var` to a `C::Term`
-   (and carries the `SortSubst` when encoding a polymorphic qualifier body). Instantiating a qualifier, applying a
-   kvar solution, or taking a fresh copy of a binder is encoding the same `&Expr` under a different `Env`. No backend
-   substitutes either (rule 8).
+1. **The core never looks inside an expression and never substitutes into one.** `Env` maps a `Var` to a
+   `C::Term`. Applying a kvar solution, or taking a fresh copy of a binder, is encoding the same `&Expr` under a
+   different `Env`. Instantiating a qualifier is `ToSmt::qual` with other argument terms, and the qualifier's
+   `Subst` gives its sort parameters. No backend substitutes either (rule 8).
 2. **Kvar arguments are arbitrary expressions.** An argument that isn't a constant or variable is named once with a
    fresh SMT constant, and then used by name.
 3. **Names are the client's problem only at the edges.** The core uses ids. SMT symbols are generated by
    `fixpoint-smt` from an id plus an optional sanitized hint, so a structured `Var` like flux's enum works and no
    client name can clash with a generated one.
-4. **Variables bound *inside* an expression** (quantifiers, `let`, definition parameters, de Bruijn indices) are
-   handled inside `encode_expr`, through `Env`'s locals: `env.with_locals(binds, f)` binds them while `f` encodes a
-   body, and `with_only_locals` hides the outer ones, for a definition body. A `let` is inlined: its value is encoded
-   once and its handle bound, which hash-consing and 1.7's sharing make as compact as printing a `let`.
+4. **Variables bound *inside* an expression** (quantifiers, `let`, qualifier and definition parameters) are the
+   client's alone: the core only encodes closed expressions and qualifier bodies, so it has no notion of locals.
+   The lang keeps a stack of terms for its de Bruijn indices: a quantifier pushes the variables the backend makes,
+   a `let` pushes the term of its value, and a qualifier or definition body starts with its argument terms. A `let`
+   is thus inlined: its value is encoded once and its handle bound, which hash-consing and 1.7's sharing make as
+   compact as printing a `let`.
 
-5. **Terms are opaque handles.** `encode_expr` returns a `C::Term`, not text, and nothing outside the backend looks
+5. **Terms are opaque handles.** `ToSmt::expr` returns a `C::Term`, not text, and nothing outside the backend looks
    inside one. The core only needs handle equality (deduplicating candidates, identical instance arguments).
    Handles are hash-consed: equal terms get equal handles.
 6. **Determinism.** Handles may be pointers (S4, S5), so no result may depend on the iteration order of a hash map keyed
@@ -170,20 +145,22 @@ Rules that follow:
 8. **Binders take closures.** `quant` and `apply_def` make terms for the bound positions and call a closure that
    builds the body over them, so each backend chooses to bind or to inline: the process backends print a quantifier
    and, the first time a definition is applied, a `define-fun`; the z3 bindings expand a definition by calling the
-   closure on the arguments. Nothing substitutes into a finished term, and `EncodeCx` has no `let`.
+   closure on the arguments. Nothing substitutes into a finished term, and `EncodeCx` has no `let`. The closures
+   may fail with the client's error (`E: From<Error>`), which is returned as is.
 
 `EncodeCx` is a trait rather than a struct so that each backend builds terms in its own representation, with no
 translation step: the process backends (S2) use a hash-consed arena (`TermId`) that they print, and the z3 and cvc5
 bindings (S4, S5) build the solver's own terms directly, relying on its hash-consing. `Lang` itself is not
-generic; its encoding methods are, so the core is monomorphized once per backend.
+generic; `ToSmt` is, so the core is monomorphized once per backend.
 
 `EncodeCx` contains no solver operations (those are S2's `Solver`) and no core state (that goes in `Env`, which the
-core builds). In particular it has no axioms: an axiom is an assertion the core makes. `preamble` returns the
-task's axioms, and an axiom found while encoding (L6) is handed to the core through `Env`.
+core builds). In particular it has no axioms: an axiom is an assertion, which the caller makes before handing the
+solver to the core. An axiom found while encoding (L6) will need a way to reach the solver; that is decided in L6.
 
-**Lifetime.** An `EncodeCx` (an arena, a z3 context, a cvc5 term manager) lives for one fixpoint solve: the driver
-(D1) makes a fresh one for each solve, and the preamble is declared again. Nothing is freed while it lives; terms,
-sorts and declarations go when it is dropped, so memory is bounded by the largest solve rather than the whole run.
+**Lifetime.** An `EncodeCx` (an arena, a z3 context, a cvc5 term manager) lives for one fixpoint solve: the caller of
+the driver (D1) makes a fresh one for each solve, and declares its preamble again. Nothing is freed while it lives;
+terms, sorts and declarations go when it is dropped, so memory is bounded by the largest solve rather than the whole
+run.
 A z3 context with a flux-sized preamble (about 50 datatypes and 100 functions) took about 1 ms to make, declare and
 drop in a spike, small next to a solve. Freeing inside a living context (scoped sessions that release what they made)
 is left out until profiling asks for it.
@@ -536,8 +513,8 @@ them: LF's table appears to give them widths 32 and 64.
 ### C1. `Lang` trait and constraint tree — M
 *Depends on: S1. Commits:*
 
-1. `Lang` with its associated types only; methods come with the algorithms that need them (1.4). `Env` (with
-   locals, 1.4 rule 4) comes with the first algorithm that encodes. **Done** for the types.
+1. `Lang` with its associated types only; methods come with the algorithms that need them (1.4). `ToSmt` and
+   `Env` come with the first algorithm that encodes, C2. **Done.**
 2. `Constraint`, its builder and validation, traversal and ancestor queries, and a debug printer (1.3).
    Elaboration (L4) builds it directly. **Done.**
 
@@ -547,9 +524,10 @@ no `Clone` on `Expr`.
 ### C2. Checking constraints without kvars — S
 *Depends on: C1, S2.*
 
-Walk the tree, opening a solver scope per binder, and check each concrete head. Each binder gets one SMT constant for
-the whole solve (1.7). Return every failing head with its tag. This is the smallest end-to-end path, and the base for
-later tasks.
+Walk the tree, opening a solver scope per implication, and check each concrete head. Each binder gets one SMT constant
+for the whole solve (1.7). Return every failing head. This is the smallest end-to-end path, and the base for later
+tasks. **Done** as `core::check`, which takes constraints without kvars and walks with an explicit stack. A head the
+solver answers `unknown` for fails.
 
 *Accept:* valid and invalid small constraints on both solvers; the transcript shows that siblings share one prefix.
 
@@ -792,11 +770,23 @@ then, files that use them are in `tests/horn/pending/`.
 ### L5. Encoding the built-in language — M
 *Depends on: L4, C2.*
 
-Implement the encoding methods of `Lang` (and `Inspect`, once F5 is merged). Datatypes in dependency order,
-constants, definitions (`declare_def`, applied with `apply_def`; reject recursive ones, which the z3 bindings would
-expand forever), `let` through `Env`, `distinct`, string literals. z3 rejects mutually recursive datatypes in which
-one is used at another instantiation (like `List Tree` inside a `List`/`Tree` definition), so such nested uses are
-defined separately.
+Implement `ToSmt` (and `Inspect`, once F5 is merged). Datatypes in dependency order, constants, definitions
+(`declare_def`, applied with `apply_def`; reject recursive ones, which the z3 bindings would expand forever), `let`,
+`distinct`, string literals. z3 rejects mutually recursive datatypes in which one is used at another instantiation
+(like `List Tree` inside a `List`/`Tree` definition), so such nested uses are defined separately.
+
+**Done** as `ArenaToSmt`, except `Inspect`:
+
+- Datatypes are defined in groups of mutually recursive ones (Tarjan), each group after those it refers to.
+- Constants are declared when first used, once per instance of a polymorphic one.
+- `((f x) y)` is a call of `f` when `f` is a global that takes two arguments, as in LF's `splitEApp`.
+- A definition applied in its own body, directly or not, is an error when encoded. Elaboration accepts it, since
+  the name of a `define-fun` is in scope in its body; rejecting it there, with a span, would be better.
+- Until S3: `Str` is SMT-LIB's `String`; another opaque sort without arguments is an uninterpreted sort; an opaque
+  sort applied to arguments is `Int`, as in LF, since SMT-LIB has no parametric uninterpreted sorts a datatype could
+  use.
+- Function sorts, `lam`, applying a function-sorted value, theory functions and solver literals (`lit`) are
+  `Unsupported` errors, until L6 and S3.
 
 *Refs:* LF `Smt/Interface.hs` for the preamble, `sortSmtSort` in `Types/Theories.hs`.
 *Accept:* all suite files without kvars get their expected verdict, through C2.
@@ -815,7 +805,8 @@ fixed limit on lambda arguments isn't needed.
 ### L7. Axioms — S
 *Depends on: L5.*
 
-Quantified axioms with `:pattern`, and unquantified ones. `preamble` returns them and the core asserts them.
+Quantified axioms with `:pattern`, and unquantified ones. `ArenaToSmt::new` returns them, and the caller asserts
+them before handing the solver to the core. **Done** with L5.
 
 *Accept:* `axiom00` and `axiom01`, pos and neg, on both solvers.
 

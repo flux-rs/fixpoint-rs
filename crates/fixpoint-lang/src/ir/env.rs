@@ -85,6 +85,11 @@ impl Arena {
         &self.globals[id]
     }
 
+    /// Returns the globals with their handles, in order.
+    pub fn globals(&self) -> impl Iterator<Item = (GlobalId, &Global)> {
+        self.globals.iter_enumerated()
+    }
+
     /// The constructors of `datatype`, as defined by
     /// [`Context::define_datatype`](crate::check::Context::define_datatype); none if it isn't defined.
     pub fn data_ctors(&self, datatype: SortCtor) -> &[DataCtor] {

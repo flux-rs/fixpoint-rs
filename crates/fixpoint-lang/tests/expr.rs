@@ -55,8 +55,8 @@ fn parses_and_prints() {
             "((as const (Array Int Bool)) true)",
         ),
         (
-            "(lit \"#x00000001\" (BitVec Size32))",
-            "(lit \"#x00000001\" (BitVec Size32))",
+            "(= #x0f (bvadd #b0101 (_ bv10 8) ((_ extract 7 0) x)))",
+            "(= #x0f (bvadd #x5 #x0a ((_ extract 7 0) x)))",
         ),
         (
             r#"(strConcat "a\"b" "c\\d;")"#,
@@ -166,8 +166,21 @@ fn errors() {
         ("(coerce Int x)", "1:1: expected `(coerce sort sort e)`"),
         ("(as const)", "1:1: expected `(as f sort)`"),
         ("(as (f) Int)", "1:5: expected an identifier, found a list"),
-        ("(lit 1 Int)", "1:6: expected a string, found `1`"),
-        ("(lit \"1\")", "1:1: expected `(lit \"text\" sort)`"),
+        (
+            "#xg",
+            "1:1: `#xg` is not a bitvector literal: expected `#x..` or `#b..`",
+        ),
+        (
+            "#",
+            "1:1: `#` is not a bitvector literal: expected `#x..` or `#b..`",
+        ),
+        ("(_ bv256 8)", "1:4: `bv256` doesn't fit in 8 bits"),
+        ("(_ bv1 0)", "1:4: `bv1` has no bits"),
+        (
+            "#x000000000000000000000000000000001",
+            "1:1: `#x000000000000000000000000000000001` is wider than 128 bits",
+        ),
+        ("(_ extract)", "1:1: expected `(_ f n..)`"),
         ("(and x (or y\n  (=> z)))", "2:3: expected `(=> e e)`"),
     ];
     for (src, expected) in cases {

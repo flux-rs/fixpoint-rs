@@ -4,17 +4,17 @@
 (declare-datatype Adt0 ((mkadt0$0) (mkadt0$1)))
 (declare-datatype Adt1 ((mkadt1$0 (fld1$0 int) (fld1$1 int))))
 
-(declare-const f$get_mode$0 (func 0 ((BitVec Size32) int ) (Adt0)))  ;; flux def: FluxId { parent: DefId(0:230 ~ flux_demo[a644]::typestate_addr), name: "get_mode" }
+(declare-const f$get_mode$0 (func 0 ((_ BitVec 32) int ) (Adt0)))  ;; flux def: FluxId { parent: DefId(0:230 ~ flux_demo[a644]::typestate_addr), name: "get_mode" }
 
-(var $k0 (int (BitVec Size32) int)) ;; orig: $k5
-(var $k1 (int int int (BitVec Size32) int)) ;; orig: $k0
-(var $k2 (int int (BitVec Size32) int)) ;; orig: $k0
-(var $k3 (int (BitVec Size32) int)) ;; orig: $k0
-(var $k4 (int int int int (BitVec Size32) int)) ;; orig: $k2
-(var $k5 (int (BitVec Size32) int int int int)) ;; orig: $k6
+(var $k0 (int (_ BitVec 32) int)) ;; orig: $k5
+(var $k1 (int int int (_ BitVec 32) int)) ;; orig: $k0
+(var $k2 (int int (_ BitVec 32) int)) ;; orig: $k0
+(var $k3 (int (_ BitVec 32) int)) ;; orig: $k0
+(var $k4 (int int int int (_ BitVec 32) int)) ;; orig: $k2
+(var $k5 (int (_ BitVec 32) int int int int)) ;; orig: $k6
 
 (constraint
- (forall ((reftgen$modes$0 (BitVec Size32)))
+ (forall ((reftgen$modes$0 (_ BitVec 32)))
   (forall ((a0 int))
    (forall ((_$ int))
     (forall ((_$ int))

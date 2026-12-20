@@ -39,6 +39,8 @@ pub enum SortKind {
         /// The sort of the result.
         ret: Box<Sort>,
     },
+    /// `(_ BitVec n)`: bitvectors of `n` bits.
+    BitVec(u32),
     /// A named sort constructor applied to sorts, possibly none: a datatype, a declared sort or a theory sort such
     /// as `String`, `(Array Int Bool)` or `(Set Int)`. Its meaning is resolved later, not by the parser.
     App(Ident, Vec<Sort>),
@@ -71,6 +73,7 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| self.expected("a sort", e))?;
         let ctor = match self.symbol(head) {
             Some(sym::func) => return self.func_sort(e, args),
+            Some(sym::underscore) => return self.indexed_sort(e, args),
             Some(name) => self.name(head, name)?,
             None => return Err(self.expected("an identifier", head)),
         };
@@ -95,6 +98,20 @@ impl<'a> Parser<'a> {
                 Ok(builtin(name.name).unwrap_or(SortKind::App(name, Vec::new())))
             }
             _ => Err(self.expected("a sort", e)),
+        }
+    }
+
+    /// `(_ BitVec n)`, given the items after `_`.
+    fn indexed_sort(&self, e: &SExpr, items: &[SExpr]) -> Result<SortKind> {
+        let [name, width] = items else {
+            return Err(Error::new(e.span, "expected `(_ BitVec n)`"));
+        };
+        if self.symbol(name) != Some(sym::BitVec) {
+            return Err(Error::new(name.span, "expected `BitVec`"));
+        }
+        match self.u32(width)? {
+            0 => Err(Error::new(width.span, "a bitvector has at least one bit")),
+            n => Ok(SortKind::BitVec(n)),
         }
     }
 
@@ -126,6 +143,7 @@ impl Sort {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
             SortKind::Real => f.write_str("Real"),
+            SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
             SortKind::Var(n) => match params.get(*n as usize) {
                 Some(param) => write!(f, "{param}"),
                 None => write!(f, "@({n})"),

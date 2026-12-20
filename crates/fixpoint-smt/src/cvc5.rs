@@ -206,6 +206,15 @@ impl<'id> Cvc5Cx<'id> {
         ffi!(tm self, mk_term(kind, args.len(), args.as_ptr()))
     }
 
+    /// The operator `kind` with `indices`, applied to `t`.
+    fn indexed(&self, kind: Kind, indices: &[u32], t: Cvc5Term<'id>) -> Result<Cvc5Term<'id>> {
+        let op = ffi!(tm self, mk_op(kind, indices.len(), indices.as_ptr()))?;
+        Ok(Cvc5Term(
+            ffi!(tm self, mk_term_from_op(op, 1, &t.0))?,
+            PhantomData,
+        ))
+    }
+
     /// cvc5's text for `t`.
     fn show(&self, t: sys::Term) -> String {
         // SAFETY: cvc5 returns a NUL-terminated string, valid until the next call.
@@ -439,13 +448,39 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
             Op::And([]) | Op::Distinct([] | [_]) => return self.lit(Lit::bool(true)),
             Op::Or([]) => return self.lit(Lit::bool(false)),
             Op::And([t]) | Op::Or([t]) => return Ok(*t),
-            Op::Extract(hi, lo, t) => {
-                let op = ffi!(tm self, mk_op(Kind::BitvectorExtract, 2, [hi, lo].as_ptr()))?;
-                return Ok(Cvc5Term(
-                    ffi!(tm self, mk_term_from_op(op, 1, &t.0))?,
-                    PhantomData,
-                ));
-            }
+            Op::Extract(hi, lo, t) => return self.indexed(Kind::BitvectorExtract, &[hi, lo], t),
+            Op::IntToBv(n, t) => return self.indexed(Kind::IntToBitvector, &[n], t),
+            Op::ZeroExtend(n, t) => return self.indexed(Kind::BitvectorZeroExtend, &[n], t),
+            Op::SignExtend(n, t) => return self.indexed(Kind::BitvectorSignExtend, &[n], t),
+            Op::Repeat(n, t) => return self.indexed(Kind::BitvectorRepeat, &[n], t),
+            Op::RotateLeft(n, t) => return self.indexed(Kind::BitvectorRotateLeft, &[n], t),
+            Op::RotateRight(n, t) => return self.indexed(Kind::BitvectorRotateRight, &[n], t),
+            Op::BvNot(_) => Kind::BitvectorNot,
+            Op::BvNeg(_) => Kind::BitvectorNeg,
+            Op::BvToNat(_) => Kind::BitvectorToNat,
+            Op::Concat(..) => Kind::BitvectorConcat,
+            Op::BvAnd(..) => Kind::BitvectorAnd,
+            Op::BvOr(..) => Kind::BitvectorOr,
+            Op::BvXor(..) => Kind::BitvectorXor,
+            Op::BvAdd(..) => Kind::BitvectorAdd,
+            Op::BvSub(..) => Kind::BitvectorSub,
+            Op::BvMul(..) => Kind::BitvectorMult,
+            Op::BvUdiv(..) => Kind::BitvectorUdiv,
+            Op::BvUrem(..) => Kind::BitvectorUrem,
+            Op::BvSdiv(..) => Kind::BitvectorSdiv,
+            Op::BvSrem(..) => Kind::BitvectorSrem,
+            Op::BvSmod(..) => Kind::BitvectorSmod,
+            Op::BvShl(..) => Kind::BitvectorShl,
+            Op::BvLshr(..) => Kind::BitvectorLshr,
+            Op::BvAshr(..) => Kind::BitvectorAshr,
+            Op::BvUlt(..) => Kind::BitvectorUlt,
+            Op::BvUle(..) => Kind::BitvectorUle,
+            Op::BvUgt(..) => Kind::BitvectorUgt,
+            Op::BvUge(..) => Kind::BitvectorUge,
+            Op::BvSlt(..) => Kind::BitvectorSlt,
+            Op::BvSle(..) => Kind::BitvectorSle,
+            Op::BvSgt(..) => Kind::BitvectorSgt,
+            Op::BvSge(..) => Kind::BitvectorSge,
             Op::ConstArray(s, v) => {
                 return Ok(Cvc5Term(
                     ffi!(tm self, mk_const_array(s.0, v.0))?,

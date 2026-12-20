@@ -241,10 +241,7 @@ fn coercions() {
 fn literals() {
     let cases = [
         ("(= \"s\" \"t\")", "(= \"s\" \"t\")"),
-        (
-            "(lit \"#x01\" (BitVec Size8))",
-            "(lit \"#x01\" (BitVec Size8))",
-        ),
+        ("(= #x01 (_ bv1 8))", "(= #x01 #x01)"),
     ];
     check(&cases, &[]);
     assert_eq!(sort("\"s\"", None), "String");
@@ -295,4 +292,72 @@ fn theories() {
         ("(str.len i)", "1:10: cannot unify `Int` with `String`"),
     ];
     check(&cases, &errors);
+}
+
+/// The bitvector functions take bitvectors of any one width. An indexed function whose result width depends on its
+/// argument's needs that width known where it is applied.
+#[test]
+fn bitvectors() {
+    let cases = [
+        (
+            "(bvult (bvadd #x01 (_ bv2 8)) ((_ int_to_bv 8) i))",
+            "(bvult[(_ BitVec 8)] (bvadd[(_ BitVec 8)] #x01 #x02) ((_ int_to_bv 8) i))",
+        ),
+        (
+            "(= ((_ extract 7 4) #x0ff0) ((_ rotate_left 1) #x1))",
+            "(= ((_ extract 7 4) #x0ff0) ((_ rotate_left 1) #x1))",
+        ),
+        (
+            "(forall ((x (_ BitVec 8))) (= ((_ zero_extend 8) (bvnot x)) #x0000))",
+            "(forall ((x (_ BitVec 8))) (= ((_ zero_extend 8) (bvnot[(_ BitVec 8)] ^0)) #x0000))",
+        ),
+    ];
+    let errors = [
+        (
+            "(= ((_ sign_extend 4) #x1) ((_ repeat 2) #b111111))",
+            "1:1: cannot unify `(_ BitVec 8)` with `(_ BitVec 12)`",
+        ),
+        (
+            "(bvadd #x01 #x0001)",
+            "1:13: cannot unify `(_ BitVec 16)` with `(_ BitVec 8)`",
+        ),
+        ("(bvadd i i)", "1:8: expected a bitvector, found `Int`"),
+        (
+            "(= i (bvadd #x01 (+ 1 2)))",
+            "1:18: expected a number, found `(_ BitVec 8)`",
+        ),
+        (
+            "((_ zero_extend 1) zero)",
+            "1:20: cannot infer the width of the argument of `(_ zero_extend 1)`",
+        ),
+        (
+            "(= ((_ extract 8 0) #x00) #x0)",
+            "1:4: `(_ extract 8 0)` doesn't apply to a bitvector of 8 bits",
+        ),
+        (
+            "((_ int_to_bv 0) 1)",
+            "1:2: `(_ int_to_bv 0)` makes no bits",
+        ),
+        (
+            "((_ int_to_bv 8) 1 2)",
+            "1:1: `(_ int_to_bv 8)` takes 1 argument, found 2",
+        ),
+        (
+            "((_ foo 1) i)",
+            "1:2: there is no indexed function `(_ foo 1)`",
+        ),
+        (
+            "(_ extract 7 0)",
+            "1:1: an indexed function must be applied to its argument",
+        ),
+    ];
+    check(&cases, &errors);
+    assert_eq!(sort("(ubv_to_int ((_ zero_extend 8) #x01))", None), "Int");
+    assert_eq!(
+        sort(
+            "((_ zero_extend 8) (bvadd ((_ extract 3 0) #x00) #x0))",
+            None
+        ),
+        "(_ BitVec 12)"
+    );
 }

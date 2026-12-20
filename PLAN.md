@@ -503,7 +503,9 @@ encoder (L5):*
    `flux-no-anf-dup` and `issue-701` are proved.
 3. Strings: SMT-LIB's `Strings` without regular expressions. String literals are of sort `String`. **Done**:
    `str01` is proved.
-4. Bitvectors, with indexed identifiers, bitvector literals and bounded sort parameters.
+4. Bitvectors, with indexed identifiers, bitvector literals and bounded sort parameters. **Done**: `bitv8`,
+   `bitv128`, `bitvec-ii` and `scrape03` are proved, and `neg/bitv8` and `neg/bitv128` refuted; `bitv` is right
+   but its last query takes z3 27s and cvc5 6s, past the tests' timeout.
 
 **Names are SMT-LIB's**, one way to write each; LF's names are not accepted, and the suite is rewritten
 (`tests/horn/README.md`). SMT-LIB has no sets, so they use cvc5's `set.*` names. Bags are left out until a test
@@ -524,7 +526,8 @@ The `bv*` operations keep their names. `ubv_to_int` takes its width from its arg
 
 **Syntax.** `(as f sort)` gives the result sort of `f`, as in SMT-LIB: `((as const (Array Int Int)) 0)`, or
 `(as set.empty (Set Int))` where the context doesn't say. Indexed identifiers `(_ name n..)` are sorts
-(`(_ BitVec 32)`) and functions (`((_ extract 7 0) x)`). Bitvector literals are `#x..` and `#b..`; `lit` goes.
+(`(_ BitVec 32)`) and functions (`((_ extract 7 0) x)`). Bitvector literals are `#x..`, `#b..` and `(_ bvN w)`;
+`lit` goes, and `_` is a keyword.
 
 **Elaboration.** The theory sorts and functions are predeclared, from a table in the lang that also says how each
 is encoded. Bitvectors:
@@ -532,19 +535,23 @@ is encoded. Bitvectors:
 - `(_ BitVec n)` is a sort of its own, `SortKind::BitVec(n)`: no width appears as a sort argument.
 - An unbound inference variable has a class: any sort, numeric (`Int` or `Real`, as now) or bitvector (any
   `BitVec(n)`). Joining numeric with bitvector fails.
-- A `Scheme` says which of its parameters are bounded to bitvectors; instantiating one makes a bitvector variable.
-  So the same-width operations are ordinary globals: `bvadd : ∀ a: bitvector. (a a) → a`, `bvult : ∀ a: bitvector.
+- The theory table says which functions have their parameters bounded to bitvectors; instantiating one makes a
+  bitvector variable. (A user's scheme can't bound a parameter, so `Scheme` doesn't say.) So the same-width
+  operations are ordinary globals: `bvadd : ∀ a: bitvector. (a a) → a`, `bvult : ∀ a: bitvector.
   (a a) → Bool`, `ubv_to_int : ∀ a: bitvector. (a) → Int`. A rigid `@(n)` is not a bitvector, as it is not a
   number.
-- Indexed operators get their sort from their indices: `(_ int_to_bv n)` is `Int → BitVec(n)`, `(_ extract i j)`
-  gives `BitVec(i-j+1)`. `concat`, `zero_extend`, `sign_extend` and `repeat` need the widths of their operands to
-  be known where they are elaborated (an error otherwise); no test uses them.
+- Indexed operators get their sort from their indices: `(_ int_to_bv n)` is `Int → BitVec(n)`, and the rotations
+  keep the width. They are always applied, and in the IR a `NodeKind::Indexed` is the head of a call. `extract`,
+  `zero_extend`, `sign_extend` and `repeat` need the width of their operand to be known where they are applied (an
+  error otherwise), as in flux's uses. `concat` is left out: its width is the sum of two inferred ones, and neither
+  the suite nor flux uses it (the solver layer has it).
 - `#x0F` is a `BitVec(8)` and `#b101` a `BitVec(3)`.
 
 **The dialect table** maps each operation to its term per backend (process printer, z3 and cvc5 bindings), where
 the solvers differ: sets in z3 are `(Array T Bool)`, with `union`, `intersection`, `setminus`, `subset`,
-`select` for membership and `store` into a constant `false` array for singletons; z3's
-`int2bv`/`bv2nat` against `int_to_bv`/`ubv_to_int`. It lives here so external languages can use it too:
+`select` for membership and `store` into a constant `false` array for singletons. Both solvers read `int2bv` and
+`bv2nat`, and cvc5 1.2 doesn't read SMT-LIB 2.7's `int_to_bv` and `ubv_to_int`, so the solver layer prints the
+former for both, and the lang names the latter. It lives here so external languages can use it too:
 `SmtContext` builds theory operations in its backend's dialect. Each theory adds its `Op` and `SortDesc` (and
 `FieldSort`) variants. A `TermArena` is made for one dialect, and builds each operation as that solver has it, so
 printing needs no dialect; `ProcessSolver::new` makes the arena of its own.
@@ -857,8 +864,7 @@ Implement `Encoder` (and `Inspect`, once F5 is merged). Datatypes in dependency 
 - An opaque sort without arguments is an uninterpreted sort; an opaque sort applied to arguments is `Int`, as in
   LF, since SMT-LIB has no parametric uninterpreted sorts a datatype could use. Theory sorts and functions are the
   solver's (S3).
-- Function sorts, `lam`, applying a function-sorted value, and solver literals (`lit`) are `Unsupported` errors,
-  until L6 and S3.
+- Function sorts, `lam` and applying a function-sorted value are `Unsupported` errors, until L6.
 
 *Refs:* LF `Smt/Interface.hs` for the preamble, `sortSmtSort` in `Types/Theories.hs`.
 *Accept:* all suite files without kvars get their expected verdict, through C2.

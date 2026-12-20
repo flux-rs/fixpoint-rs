@@ -3,7 +3,7 @@
 use std::fmt;
 
 use super::{Binder, Expr, ExprKind, Lit};
-use crate::syntax::lexer::escape;
+use crate::syntax::lexer::{escape, fmt_bitvec};
 
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -24,6 +24,11 @@ impl fmt::Display for Expr {
             ExprKind::Let(x, es) => write!(f, "(let (({x} {})) {})", es[0], es[1]),
             ExprKind::Coerce(sorts, e) => write!(f, "(coerce {} {} {e})", sorts[0], sorts[1]),
             ExprKind::As(x, sort) => write!(f, "(as {x} {sort})"),
+            ExprKind::Indexed(x, indices) => {
+                write!(f, "(_ {x}")?;
+                indices.iter().try_for_each(|i| write!(f, " {i}"))?;
+                f.write_str(")")
+            }
         }
     }
 }
@@ -69,6 +74,6 @@ fn fmt_lit(f: &mut fmt::Formatter<'_>, lit: &Lit) -> fmt::Result {
         Lit::Bool(b) => write!(f, "{b}"),
         Lit::Int(text) | Lit::Real(text) => f.write_str(text),
         Lit::Str(s) => f.write_str(&escape(s)),
-        Lit::Raw(text, sort) => write!(f, "(lit {} {sort})", escape(text)),
+        Lit::BitVec(value, width) => fmt_bitvec(f, *value, *width),
     }
 }

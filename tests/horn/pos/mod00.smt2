@@ -18,7 +18,7 @@
     )
     (forall ((a2 int))
     ; sprinkle sprinkle
-      (forall ((_ int)) (=> ($k0 a2)
+      (forall ((_$ int)) (=> ($k0 a2)
         (tag ((= ((mod a2 2)) 0)) "0"))  ; lets stick a comment here too!
       )
     )

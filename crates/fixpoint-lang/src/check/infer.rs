@@ -11,7 +11,7 @@ use std::slice;
 use super::elab::{NodeSort, Var};
 use super::scope::Lookup;
 use super::{ItemCx, sanitize};
-use crate::ir::{Binder, Sort, SortKind};
+use crate::ir::{Binder, GlobalKind, Indexed, Sort, SortKind};
 use crate::symbol::{Symbol, sym};
 use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
 
@@ -43,6 +43,10 @@ impl ItemCx<'_> {
             ExprKind::Let(x, es) => self.check_let(x.name, &es[0], &es[1]),
             ExprKind::Coerce(sorts, a) => self.check_coerce(sorts, a),
             ExprKind::As(x, sort) => self.check_as(e.id, *x, sort, e.span),
+            ExprKind::Indexed(..) => Err(Error::new(
+                e.span,
+                "an indexed function must be applied to its argument",
+            )),
         }
     }
 
@@ -106,7 +110,12 @@ impl ItemCx<'_> {
             return Err(Error::new(span, format!("unbound variable `{x}`")));
         };
         let scheme = self.global(global).sort;
-        let inst = self.fresh_vars(scheme.params);
+        let inst = match self.global(global).kind {
+            GlobalKind::Theory(f) if f.over_bitvectors() => (0..scheme.params)
+                .map(|_| self.fresh_bitvec_var())
+                .collect(),
+            _ => self.fresh_vars(scheme.params),
+        };
         let sort = self.instantiate(scheme, &inst);
         self.node_vars.insert(id, Var::Global { global, inst });
         Ok(sort)
@@ -127,7 +136,7 @@ impl ItemCx<'_> {
                     (self.sort_ctor_id(sym::String)).expect("every context has the theory sorts");
                 self.app(ctor, &[]).map_err(|msg| Error::new(span, msg))
             }
-            syntax::Lit::Raw(_, sort) => self.lower_item_sort(sort),
+            syntax::Lit::BitVec(_, width) => Ok(self.mk(SortKind::BitVec(*width))),
         }
     }
 
@@ -136,6 +145,9 @@ impl ItemCx<'_> {
     /// applications of `f` to each argument. An application of `f` itself is unified at `f`'s span, the others
     /// at `span`.
     fn check_app(&mut self, id: NodeId, f: &Expr, args: &[Expr], span: Span) -> Result<Sort> {
+        if let ExprKind::Indexed(name, indices) = &f.kind {
+            return self.check_indexed(id, f, *name, indices, args, span);
+        }
         let f_sort = self.check(f)?;
         let params = self.call_params(f.id, f_sort, args.len());
         self.node_calls.insert(id, params.len());
@@ -149,6 +161,66 @@ impl ItemCx<'_> {
             at = span;
         }
         Ok(sort)
+    }
+
+    /// `((_ name indices..) args..)`, the node `id`, whose head is `f`: a call of an indexed function, which takes
+    /// one argument. Where the width of the result depends on the width of the argument, that width must be known
+    /// once the argument is checked.
+    fn check_indexed(
+        &mut self,
+        id: NodeId,
+        f: &Expr,
+        name: Symbol,
+        indices: &[u32],
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Sort> {
+        let op = Indexed::new(name.as_str(), indices).map_err(|msg| Error::new(f.span, msg))?;
+        let [arg] = args else {
+            let msg = format!("`{op}` takes 1 argument, found {}", args.len());
+            return Err(Error::new(span, msg));
+        };
+        let param = self.check(arg)?;
+        let ret = match op {
+            Indexed::IntToBv(0) => return Err(Error::new(f.span, format!("`{op}` makes no bits"))),
+            Indexed::IntToBv(n) => {
+                self.unify(param, Sort::INT, arg.span)?;
+                self.mk(SortKind::BitVec(n))
+            }
+            Indexed::RotateLeft(_) | Indexed::RotateRight(_) => {
+                let bitvec = self.fresh_bitvec_var();
+                self.unify(param, bitvec, arg.span)?;
+                param
+            }
+            Indexed::Extract(..)
+            | Indexed::ZeroExtend(_)
+            | Indexed::SignExtend(_)
+            | Indexed::Repeat(_) => {
+                let bitvec = self.fresh_bitvec_var();
+                self.unify(param, bitvec, arg.span)?;
+                let resolved = self.resolve(param);
+                let SortKind::BitVec(width) = self.sort_kind(resolved) else {
+                    let msg = format!("cannot infer the width of the argument of `{op}`");
+                    return Err(Error::new(arg.span, msg));
+                };
+                let ret = match op {
+                    Indexed::Extract(i, j) if j <= i && i < width => Some(i - j + 1),
+                    Indexed::Extract(..) => None,
+                    Indexed::Repeat(n) => width.checked_mul(n).filter(|&w| w > 0),
+                    _ => width.checked_add(indices[0]),
+                };
+                let Some(ret) = ret else {
+                    let msg = format!("`{op}` doesn't apply to a bitvector of {width} bits");
+                    return Err(Error::new(span, msg));
+                };
+                self.mk(SortKind::BitVec(ret))
+            }
+        };
+        let sort = self.func(&[param], ret);
+        self.node_sorts
+            .insert(f.id, NodeSort { sort, span: f.span });
+        self.node_calls.insert(id, 1);
+        Ok(ret)
     }
 
     /// The sorts of the parameters of a call of `f`, of `sort`, with `args` arguments: those `sort` takes if `f` is

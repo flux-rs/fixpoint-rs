@@ -3,7 +3,7 @@
 
 use super::ItemCx;
 use super::elab::Var;
-use crate::ir::{Arith, Cmp, ExprId, Lit, NodeKind};
+use crate::ir::{Arith, Cmp, ExprId, Indexed, Lit, NodeKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, BinOp, Expr, ExprKind, NodeId};
 
@@ -37,6 +37,10 @@ impl ItemCx<'_> {
             ExprKind::Lam(..) => NodeKind::Lam(self.node_binders[e.id][0]),
             ExprKind::Let(x, _) => NodeKind::Let(x.name),
             ExprKind::Coerce(..) => NodeKind::Coerce,
+            ExprKind::Indexed(name, indices) => NodeKind::Indexed(
+                Indexed::new(name.as_str(), indices)
+                    .expect("the check step checks indexed functions"),
+            ),
         }
     }
 
@@ -76,7 +80,11 @@ impl ItemCx<'_> {
 /// The operands of `e`, which isn't an application, in order.
 fn operands(e: &Expr) -> Vec<&Expr> {
     match &e.kind {
-        ExprKind::Var(_) | ExprKind::Lit(_) | ExprKind::App(..) | ExprKind::As(..) => Vec::new(),
+        ExprKind::Var(_)
+        | ExprKind::Lit(_)
+        | ExprKind::App(..)
+        | ExprKind::As(..)
+        | ExprKind::Indexed(..) => Vec::new(),
         ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::Coerce(_, a) => vec![a],
         ExprKind::Quant(_, _, body) | ExprKind::Lam(_, body) => vec![body],
         ExprKind::And(es) | ExprKind::Or(es) => es.iter().collect(),
@@ -92,7 +100,7 @@ fn ir_lit(lit: &syntax::Lit) -> Lit {
         syntax::Lit::Int(text) => Lit::Int(Symbol::intern(text)),
         syntax::Lit::Real(text) => Lit::Real(Symbol::intern(text)),
         syntax::Lit::Str(text) => Lit::Str(Symbol::intern(text)),
-        syntax::Lit::Raw(text, _) => Lit::Raw(Symbol::intern(text)),
+        syntax::Lit::BitVec(value, width) => Lit::BitVec(*value, *width),
     }
 }
 

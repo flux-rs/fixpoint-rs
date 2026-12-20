@@ -63,6 +63,8 @@ pub enum ExprKind {
     Coerce(Box<[Sort; 2]>, Box<Expr>),
     /// `(as f sort)`: the variable, constant or function `f`, whose result is of `sort`, as in SMT-LIB.
     As(Symbol, Box<Sort>),
+    /// `(_ f n..)`: the function `f` of a theory, indexed by numbers, as in `(_ extract 7 0)`.
+    Indexed(Symbol, Vec<u32>),
 }
 
 /// Literals.
@@ -76,8 +78,8 @@ pub enum Lit {
     Real(Box<str>),
     /// A string literal, unescaped.
     Str(Box<str>),
-    /// `(lit "text" sort)`: a literal of the solver's, such as `#x0001` of sort `(BitVec Size16)`, unescaped.
-    Raw(Box<str>, Sort),
+    /// A bitvector, with its value and its width in bits: `#x0f`, `#b1111` or `(_ bv15 8)`.
+    BitVec(u128, u32),
 }
 
 /// The binary operators.

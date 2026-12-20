@@ -121,7 +121,8 @@ macro_rules! ops {
     ($($op:ident($($ty:ident),*) $name:literal ($($arg:ident),*),)* ; $($nary:ident $nname:literal,)*) => {
         /// The operators of the SMT-LIB theories, with their arguments: `Core`, `Ints` and `Reals` (`IntDiv` is
         /// `div` and `Div` is `/`), `ArraysEx` (`select`, `store` and constant arrays), `Strings` without regular
-        /// expressions, and `extract`. Sets, which
+        /// expressions, and `FixedSizeBitVectors` with the conversions `bv2nat` and `int2bv`, which both solvers
+        /// read (cvc5 1.2 doesn't read SMT-LIB 2.7's `ubv_to_int` and `int_to_bv`). Sets, which
         /// SMT-LIB lacks, have cvc5's names; a backend for z3 builds them on arrays.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         #[allow(missing_docs)]
@@ -130,6 +131,18 @@ macro_rules! ops {
             $($nary(&'a [T]),)*
             /// `((_ extract hi lo) t)`: bits `hi` down to `lo` of a bitvector.
             Extract(u32, u32, T),
+            /// `((_ int2bv n) t)`: the integer `t` modulo `2^n`, as a bitvector of `n` bits.
+            IntToBv(u32, T),
+            /// `((_ zero_extend n) t)`: `t` with `n` zero bits in front.
+            ZeroExtend(u32, T),
+            /// `((_ sign_extend n) t)`: `t` with `n` copies of its sign bit in front.
+            SignExtend(u32, T),
+            /// `((_ repeat n) t)`: `n` copies of `t`, concatenated.
+            Repeat(u32, T),
+            /// `((_ rotate_left n) t)`.
+            RotateLeft(u32, T),
+            /// `((_ rotate_right n) t)`.
+            RotateRight(u32, T),
             /// `((as const s) v)`: the array of sort `s` that maps every index to `v`.
             ConstArray(S, T),
             /// `(as set.empty s)`: the empty set of sort `s`.
@@ -144,6 +157,12 @@ macro_rules! ops {
                 match self {
                     $(Op::$op(..) => $name,)* $(Op::$nary(_) => $nname,)*
                     Op::Extract(..) => "extract",
+                    Op::IntToBv(..) => "int2bv",
+                    Op::ZeroExtend(..) => "zero_extend",
+                    Op::SignExtend(..) => "sign_extend",
+                    Op::Repeat(..) => "repeat",
+                    Op::RotateLeft(..) => "rotate_left",
+                    Op::RotateRight(..) => "rotate_right",
                     Op::ConstArray(..) => "const",
                     Op::SetEmpty(_) => "set.empty",
                     Op::SetSingleton(..) => "set.singleton",
@@ -155,6 +174,12 @@ macro_rules! ops {
                 match *self {
                     $(Op::$op($($arg),*) => vec![$($arg),*],)* $(Op::$nary(ts) => ts.to_vec(),)*
                     Op::Extract(_, _, t) | Op::ConstArray(_, t) | Op::SetSingleton(_, t) => vec![t],
+                    Op::IntToBv(_, t)
+                    | Op::ZeroExtend(_, t)
+                    | Op::SignExtend(_, t)
+                    | Op::Repeat(_, t)
+                    | Op::RotateLeft(_, t)
+                    | Op::RotateRight(_, t) => vec![t],
                     Op::SetEmpty(_) => vec![],
                 }
             }
@@ -176,7 +201,15 @@ ops! {
     StrSuffixOf(T, T) "str.suffixof" (s, t), StrContains(T, T) "str.contains" (s, t),
     StrIndexOf(T, T, T) "str.indexof" (s, t, i), StrReplace(T, T, T) "str.replace" (s, t, u),
     StrLt(T, T) "str.<" (s, t), StrLe(T, T) "str.<=" (s, t), StrToInt(T) "str.to_int" (s),
-    StrFromInt(T) "str.from_int" (n),;
+    StrFromInt(T) "str.from_int" (n),
+    BvNot(T) "bvnot" (a), BvNeg(T) "bvneg" (a), BvToNat(T) "bv2nat" (a), Concat(T, T) "concat" (a, b),
+    BvAnd(T, T) "bvand" (a, b), BvOr(T, T) "bvor" (a, b), BvXor(T, T) "bvxor" (a, b), BvAdd(T, T) "bvadd" (a, b),
+    BvSub(T, T) "bvsub" (a, b), BvMul(T, T) "bvmul" (a, b), BvUdiv(T, T) "bvudiv" (a, b),
+    BvUrem(T, T) "bvurem" (a, b), BvSdiv(T, T) "bvsdiv" (a, b), BvSrem(T, T) "bvsrem" (a, b),
+    BvSmod(T, T) "bvsmod" (a, b), BvShl(T, T) "bvshl" (a, b), BvLshr(T, T) "bvlshr" (a, b),
+    BvAshr(T, T) "bvashr" (a, b), BvUlt(T, T) "bvult" (a, b), BvUle(T, T) "bvule" (a, b),
+    BvUgt(T, T) "bvugt" (a, b), BvUge(T, T) "bvuge" (a, b), BvSlt(T, T) "bvslt" (a, b), BvSle(T, T) "bvsle" (a, b),
+    BvSgt(T, T) "bvsgt" (a, b), BvSge(T, T) "bvsge" (a, b),;
     And "and", Or "or", Distinct "distinct",
 }
 

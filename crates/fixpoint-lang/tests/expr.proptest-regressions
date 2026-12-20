@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c31aaa06085ff37c85e3ca6f6861af96ef12508cdb83760648cb5684724c6408 # shrinks to e = (if (let ((x x)) (+ x 357688353617751841)) (coerce (Set_Set (func 1 (Int Real (func 1 ((_ BitVec 49) Int) mk$0)) @(0))) (func 0 () (Size32 Real (Size32 (_ BitVec 101)) Real)) (coerce (a1# (func 2 (@(2) Int (_ BitVec 77)) @(1)) (a1# Int (List (_ BitVec 93)) x')) (mk$0 (mk$0 (func 2 (Real (_ BitVec 18) Bool) Int) Bool (func 2 () Int)) (Size32 (func 1 () (_ BitVec 26)) @(2)) (Set_Set Bool (func 2 (Bool Real a1#) Int))) 91081602980035271467838269203975675526)) ((_ extract 3273313497 1280678245) (as _ (func 2 (Bool) (List (a1# (func 2 () @(0)) Real) (_ BitVec 104) (func 2 (Int Real Int) @(2))))) (as Set_cup (Main.List (func 1 ((List @(2) a1#)) (a1# Bool Set_Set))))))

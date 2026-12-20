@@ -319,3 +319,15 @@ pub fn escape(s: &str) -> String {
     out.push('"');
     out
 }
+
+/// Writes the bitvector of `value` and `width` bits: in hexadecimal if `width` is a multiple of 4, else in binary.
+pub(crate) fn fmt_bitvec(
+    f: &mut std::fmt::Formatter<'_>,
+    value: u128,
+    width: u32,
+) -> std::fmt::Result {
+    match width % 4 {
+        0 => write!(f, "#x{value:0digits$x}", digits = (width / 4) as usize),
+        _ => write!(f, "#b{value:0width$b}", width = width as usize),
+    }
+}

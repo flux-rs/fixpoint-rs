@@ -9,7 +9,7 @@ use std::fmt;
 use fixpoint_data_structures::Slice;
 
 use super::{Arena, Arith, Binder, Cmp, ExprId, GlobalId, Lit, NodeKind, Sort};
-use crate::syntax::lexer::escape;
+use crate::syntax::lexer::{escape, fmt_bitvec};
 
 impl Arena {
     /// `id` written in the syntax of the source, with what elaboration resolved (see the module docs).
@@ -57,8 +57,9 @@ impl<'a> Printer<'a> {
             NodeKind::Bound(n) => write!(f, "^{n}"),
             NodeKind::Var(var) => write!(f, "{}", self.arena.var(var).name),
             NodeKind::Global { global, inst } => self.fmt_global(f, global, inst),
-            NodeKind::Lit(lit) => self.fmt_lit(f, id, lit),
+            NodeKind::Lit(lit) => self.fmt_lit(f, lit),
             NodeKind::Call => list(f, "", self.operands(id)),
+            NodeKind::Indexed(op) => write!(f, "{op}"),
             NodeKind::Coerce => {
                 let from = self.arena.sort(self.arena.operands(id)[0]);
                 let from = self.arena.display_sort(from);
@@ -106,16 +107,13 @@ impl<'a> Printer<'a> {
         f.write_str("]")
     }
 
-    /// Writes the literal `lit`, the node `id`.
-    fn fmt_lit(self, f: &mut fmt::Formatter<'_>, id: ExprId, lit: Lit) -> fmt::Result {
+    /// Writes the literal `lit`.
+    fn fmt_lit(self, f: &mut fmt::Formatter<'_>, lit: Lit) -> fmt::Result {
         match lit {
             Lit::Bool(b) => write!(f, "{b}"),
             Lit::Int(text) | Lit::Real(text) => f.write_str(text.as_str()),
             Lit::Str(text) => f.write_str(&escape(text.as_str())),
-            Lit::Raw(text) => {
-                let sort = self.arena.display_sort(self.arena.sort(id));
-                write!(f, "(lit {} {sort})", escape(text.as_str()))
-            }
+            Lit::BitVec(value, width) => fmt_bitvec(f, value, width),
         }
     }
 }

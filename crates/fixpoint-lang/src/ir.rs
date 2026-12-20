@@ -43,7 +43,7 @@ pub use sort::{
     Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst, SortVar,
 };
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
-pub use theory::{TheoryFun, TheorySort};
+pub use theory::{Indexed, TheoryFun, TheorySort};
 
 use std::fmt;
 
@@ -174,8 +174,8 @@ pub enum Lit {
     Real(Symbol),
     /// A string, unescaped, of the sort `String`.
     Str(Symbol),
-    /// A literal of the solver's, such as `#x0001`, of the node's sort.
-    Raw(Symbol),
+    /// A bitvector, with its value and its width in bits.
+    BitVec(u128, u32),
 }
 
 /// What a node is. The operands, in [`Arena::operands`], are listed for each kind; all other kinds have none.
@@ -217,9 +217,11 @@ pub enum NodeKind {
     Iff,
     /// `(if c e1 e2)`, of three operands.
     Ite,
-    /// A call of the declared function, a [`NodeKind::Global`], that is its first operand, with all the arguments
-    /// its declared sort takes, the other operands.
+    /// A call of the declared function, a [`NodeKind::Global`] or [`NodeKind::Indexed`], that is its first operand,
+    /// with all the arguments its declared sort takes, the other operands.
     Call,
+    /// An indexed function of a theory, of no operands: the first operand of a [`NodeKind::Call`].
+    Indexed(Indexed),
     /// The application of its first operand, a function-sorted value, to its second.
     Apply,
     /// A quantifier over the binders ([`Arena::binders`]) of its one operand, the body.

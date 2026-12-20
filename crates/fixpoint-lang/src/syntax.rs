@@ -34,17 +34,20 @@
 //!        | name | '(' name ')'                      a sort with no arguments
 //!        | '(' name sort+ ')'                       a sort constructor applied to sorts
 //!        | '(' 'func' numeral '(' sort* ')' sort ')' a function, polymorphic in @(0)..@(numeral - 1)
+//!        | '(' '_' 'BitVec' numeral ')'             bitvectors of numeral bits, at least one
 //! name ::= symbol                                   except the keywords (below)
 //! ```
 //!
-//! `Int`, `Bool` and `Real` (also `int`, `bool`, `real`) are built in. Every other name, such as `String`, `Array`,
-//! `Set`, `list` or a datatype, is a sort constructor resolved after parsing.
+//! `Int`, `Bool` and `Real` (also `int`, `bool`, `real`) are built in, and so are bitvectors. Every other name, such
+//! as `String`, `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing.
 //!
 //! # Expressions
 //!
 //! ```text
 //! expr   ::= name                                   a variable, constant or function
 //!          | 'true' | 'false' | numeral | decimal | string
+//!          | '#x' hexdigit+ | '#b' bindigit+         a bitvector of 4 bits a hexadecimal digit, 1 a binary one
+//!          | '(' '_' 'bv' digit+ numeral ')'        the bitvector of the digits' value, of numeral bits
 //!          | '(' expr ')'
 //!          | '(' '-' expr ')' | '(' 'not' expr ')'
 //!          | '(' binop expr expr ')'
@@ -55,7 +58,7 @@
 //!          | '(' 'let' '(' '(' name expr ')' ')' expr ')'
 //!          | '(' 'coerce' sort sort expr ')'
 //!          | '(' 'as' name sort ')'                 `name`, whose result is of `sort`, as in SMT-LIB
-//!          | '(' 'lit' string sort ')'              a solver literal, such as (lit "#x01" (BitVec Size8))
+//!          | '(' '(' '_' name numeral+ ')' expr ')' an indexed function, such as ((_ extract 7 0) x)
 //!          | '(' expr expr+ ')'                     an application
 //! binder ::= '(' name sort ')'
 //! binop  ::= '+' | '-' | '*' | '/' | 'mod'
@@ -126,7 +129,7 @@
 //!
 //! # Keywords
 //!
-//! The words with a meaning in the grammar of expressions can't be names: `true false if let lit coerce not and or
+//! The words with a meaning in the grammar of expressions can't be names: `true false if let coerce as _ not and or
 //! forall exists lam mod func`, and the operators `+ - * / = != < <= > >= => <=>`. Nor can `!`, which marks the
 //! patterns of an axiom. The words that start items, and `tag`, can.
 

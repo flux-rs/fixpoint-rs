@@ -52,6 +52,10 @@ fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
 
 /// The safe files of the suite that aren't proved safe yet, with what they wait for.
 const NOT_PROVED_YET: &[(&str, &str)] = &[
+    (
+        "pos/bitv.smt2",
+        "its last query takes z3 27s and cvc5 6s, past the timeout",
+    ),
     ("pos/hof_qual.smt2", "function sorts (L6)"),
     ("pos/scrape00.smt2", "scraping (F5)"),
     ("pos/scrape01.smt2", "scraping (F5)"),

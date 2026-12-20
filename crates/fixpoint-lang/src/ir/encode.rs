@@ -14,6 +14,7 @@
 //!   parameters that a datatype could use.
 
 use std::fmt;
+use std::num::NonZeroU32;
 
 use fixpoint_core::{self as core, Env};
 use fixpoint_smt::{
@@ -24,8 +25,8 @@ use indexmap::IndexMap;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::{
-    Arena, Arith, Axiom, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Lit, NodeKind, Qualifier,
-    Sort, SortCtor, SortCtorKind, SortKind, Task, TheoryFun, TheorySort, VarId,
+    Arena, Arith, Axiom, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Indexed, Lit, NodeKind,
+    Qualifier, Sort, SortCtor, SortCtorKind, SortKind, Task, TheoryFun, TheorySort, VarId,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{Quantifier, Span};
@@ -298,6 +299,9 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         Ok(match arena.sort_kind(s) {
             SortKind::Int => FieldSort::Int,
             SortKind::Bool => FieldSort::Bool,
+            SortKind::BitVec(n) => FieldSort::BitVec(
+                NonZeroU32::new(n).expect("elaboration makes bitvectors of at least one bit"),
+            ),
             SortKind::Real => FieldSort::Real,
             SortKind::Param(n) => match params {
                 Params::Datatype => FieldSort::Param(n),
@@ -414,7 +418,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                     Lit::Int(n) => smt::Lit::int_decimal(n.as_str())?,
                     Lit::Real(n) => smt::Lit::real_decimal(n.as_str())?,
                     Lit::Str(s) => smt::Lit::string(s.as_str())?,
-                    Lit::Raw(_) => return unsupported("a literal of the solver's", span),
+                    Lit::BitVec(value, width) => smt::Lit::bitvec(value, width)?,
                 };
                 cx.lit(lit)?
             }
@@ -472,12 +476,16 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 cx.op(Op::Ite(c, a, b))?
             }
             NodeKind::Call => {
-                let NodeKind::Global { global, inst } = arena.kind(ops[0]) else {
-                    unreachable!("a call is of a global")
-                };
                 let args = self.encode_exprs(&ops[1..], scope, cx)?;
-                self.global(e, global, inst, &args, scope, cx)?
+                match arena.kind(ops[0]) {
+                    NodeKind::Global { global, inst } => {
+                        self.global(e, global, inst, &args, scope, cx)?
+                    }
+                    NodeKind::Indexed(op) => cx.op(indexed(op, args[0]))?,
+                    _ => unreachable!("a call is of a global or an indexed function"),
+                }
             }
+            NodeKind::Indexed(op) => unreachable!("elaboration calls `{op}`"),
             // `((f x) y)`: a call of `f` if it is a global that takes these arguments, as in LF (`splitEApp`).
             NodeKind::Apply => {
                 let (head, spine) = arena.split_apply(e);
@@ -626,9 +634,47 @@ impl<C: SmtContext> ArenaEncoder<'_, C> {
             (TheoryFun::StrLe, &[s, t]) => Op::StrLe(s, t),
             (TheoryFun::StrToInt, &[s]) => Op::StrToInt(s),
             (TheoryFun::StrFromInt, &[n]) => Op::StrFromInt(n),
+            (TheoryFun::BvNot, &[a]) => Op::BvNot(a),
+            (TheoryFun::BvNeg, &[a]) => Op::BvNeg(a),
+            (TheoryFun::UbvToInt, &[a]) => Op::BvToNat(a),
+            (TheoryFun::BvAnd, &[a, b]) => Op::BvAnd(a, b),
+            (TheoryFun::BvOr, &[a, b]) => Op::BvOr(a, b),
+            (TheoryFun::BvXor, &[a, b]) => Op::BvXor(a, b),
+            (TheoryFun::BvAdd, &[a, b]) => Op::BvAdd(a, b),
+            (TheoryFun::BvSub, &[a, b]) => Op::BvSub(a, b),
+            (TheoryFun::BvMul, &[a, b]) => Op::BvMul(a, b),
+            (TheoryFun::BvUdiv, &[a, b]) => Op::BvUdiv(a, b),
+            (TheoryFun::BvUrem, &[a, b]) => Op::BvUrem(a, b),
+            (TheoryFun::BvSdiv, &[a, b]) => Op::BvSdiv(a, b),
+            (TheoryFun::BvSrem, &[a, b]) => Op::BvSrem(a, b),
+            (TheoryFun::BvSmod, &[a, b]) => Op::BvSmod(a, b),
+            (TheoryFun::BvShl, &[a, b]) => Op::BvShl(a, b),
+            (TheoryFun::BvLshr, &[a, b]) => Op::BvLshr(a, b),
+            (TheoryFun::BvAshr, &[a, b]) => Op::BvAshr(a, b),
+            (TheoryFun::BvUlt, &[a, b]) => Op::BvUlt(a, b),
+            (TheoryFun::BvUle, &[a, b]) => Op::BvUle(a, b),
+            (TheoryFun::BvUgt, &[a, b]) => Op::BvUgt(a, b),
+            (TheoryFun::BvUge, &[a, b]) => Op::BvUge(a, b),
+            (TheoryFun::BvSlt, &[a, b]) => Op::BvSlt(a, b),
+            (TheoryFun::BvSle, &[a, b]) => Op::BvSle(a, b),
+            (TheoryFun::BvSgt, &[a, b]) => Op::BvSgt(a, b),
+            (TheoryFun::BvSge, &[a, b]) => Op::BvSge(a, b),
             _ => unreachable!("elaboration gives `{}` all its arguments", f.name()),
         };
         Ok(cx.op(op)?)
+    }
+}
+
+/// The operation of the indexed function `op`, applied to `t`.
+fn indexed<'a, S, T>(op: Indexed, t: T) -> Op<'a, S, T> {
+    match op {
+        Indexed::IntToBv(n) => Op::IntToBv(n, t),
+        Indexed::Extract(i, j) => Op::Extract(i, j, t),
+        Indexed::ZeroExtend(n) => Op::ZeroExtend(n, t),
+        Indexed::SignExtend(n) => Op::SignExtend(n, t),
+        Indexed::Repeat(n) => Op::Repeat(n, t),
+        Indexed::RotateLeft(n) => Op::RotateLeft(n, t),
+        Indexed::RotateRight(n) => Op::RotateRight(n, t),
     }
 }
 
@@ -815,6 +861,7 @@ impl Arena {
             SortKind::Int
             | SortKind::Bool
             | SortKind::Real
+            | SortKind::BitVec(_)
             | SortKind::Param(_)
             | SortKind::Var(_) => {}
         }

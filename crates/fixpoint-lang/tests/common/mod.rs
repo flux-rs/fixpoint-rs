@@ -201,6 +201,7 @@ pub fn sort() -> impl Strategy<Value = Sort> {
         Just(()).prop_map(|()| mk_sort(SortKind::Bool)),
         Just(()).prop_map(|()| mk_sort(SortKind::Real)),
         (0..3u32).prop_map(|n| mk_sort(SortKind::Var(n))),
+        (1..=128u32).prop_map(|n| mk_sort(SortKind::BitVec(n))),
         ctor().prop_map(|c| mk_sort(SortKind::App(c, Vec::new()))),
     ];
     leaf.prop_recursive(5, 64, 3, |inner| {
@@ -229,7 +230,7 @@ pub fn mk_expr(kind: ExprKind) -> Expr {
 /// Names of variables; keywords aren't names, but built-in sort names are.
 pub fn var() -> impl Strategy<Value = Ident> {
     const NAMES: &[&str] = &[
-        "x", "y'", "a1#", "Set_cup", "mkadt0$1", "is$VNil", "_", "f.g", "Int", "x-1", "<=.", "@x",
+        "x", "y'", "a1#", "Set_cup", "mkadt0$1", "is$VNil", "_$", "f.g", "Int", "x-1", "<=.", "@x",
     ];
     prop::sample::select(NAMES).prop_map(|name| Ident {
         name: Symbol::intern(name),
@@ -247,7 +248,7 @@ pub fn lit() -> impl Strategy<Value = Lit> {
         any::<u128>().prop_map(|n| Lit::Int(n.to_string().into())),
         (any::<u32>(), "[0-9]{1,3}").prop_map(|(n, frac)| Lit::Real(format!("{n}.{frac}").into())),
         "[a-z\"\\\\ ;()é]{0,6}".prop_map(|s| Lit::Str(s.into())),
-        ("#x[0-9a-f]{1,4}", sort()).prop_map(|(text, sort)| Lit::Raw(text.into(), sort)),
+        (1..=128u32, any::<u128>()).prop_map(|(width, v)| Lit::BitVec(v >> (128 - width), width)),
     ]
 }
 
@@ -261,6 +262,11 @@ pub fn expr() -> impl Strategy<Value = Expr> {
         var().prop_map(|x| mk_expr(ExprKind::Var(x.name))),
         lit().prop_map(|lit| mk_expr(ExprKind::Lit(lit))),
         (var(), sort()).prop_map(|(x, sort)| mk_expr(ExprKind::As(x.name, Box::new(sort)))),
+        (
+            prop::sample::select(&["extract", "zero_extend"][..]),
+            prop::collection::vec(any::<u32>(), 1..=2)
+        )
+            .prop_map(|(x, indices)| mk_expr(ExprKind::Indexed(Symbol::intern(x), indices))),
     ];
     leaf.prop_recursive(6, 128, 4, |e| {
         let es = |n| prop::collection::vec(e.clone(), n);

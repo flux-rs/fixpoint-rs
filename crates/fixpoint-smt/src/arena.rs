@@ -419,6 +419,12 @@ impl SmtContext for TermArena {
             Op::And([]) | Op::Distinct([] | [_]) => TermKind::Lit(LitKind::Bool(true)),
             Op::Or([]) => TermKind::Lit(LitKind::Bool(false)),
             Op::Extract(hi, lo, t) => TermKind::App(builtin(&[hi, lo], None), [t].into()),
+            Op::IntToBv(n, t)
+            | Op::ZeroExtend(n, t)
+            | Op::SignExtend(n, t)
+            | Op::Repeat(n, t)
+            | Op::RotateLeft(n, t)
+            | Op::RotateRight(n, t) => TermKind::App(builtin(&[n], None), [t].into()),
             Op::ConstArray(s, v) => TermKind::App(builtin(&[], Some(s)), [v].into()),
             Op::SetEmpty(s) => TermKind::App(builtin(&[], Some(s)), [].into()),
             _ => TermKind::Op(op.name(), op.args().into()),

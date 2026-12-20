@@ -37,6 +37,8 @@ pub enum SortKind {
     Bool,
     /// `Real`.
     Real,
+    /// `(_ BitVec n)`: bitvectors of `n` bits, at least one.
+    BitVec(u32),
     /// The parameter `@(n)` of the enclosing [`Scheme`], qualifier or datatype. It is rigid: it unifies only with
     /// itself and inference variables.
     Param(u32),
@@ -150,6 +152,7 @@ impl Arena {
             (SortKind::Int, SortKind::Int)
             | (SortKind::Bool, SortKind::Bool)
             | (SortKind::Real, SortKind::Real) => true,
+            (SortKind::BitVec(n), SortKind::BitVec(m)) => n == m,
             (SortKind::App { ctor: c, args: ps }, SortKind::App { ctor: d, args: ss }) => {
                 // The same constructor takes the same number of arguments.
                 c == d
@@ -245,6 +248,7 @@ impl Arena {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
             SortKind::Real => f.write_str("Real"),
+            SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
             SortKind::Param(n) => write!(f, "@({n})"),
             SortKind::Var(SortVar(n)) => write!(f, "?{n}"),
             SortKind::App { ctor, args } => self.fmt_app(f, ctor, args),

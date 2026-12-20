@@ -254,6 +254,61 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let minus = a.op(Op::Neg(three))?;
     let s = a.op(Op::StrFromInt(minus))?;
     goals.push((a.eq(s, s_3)?, "unsat"));
+    // Bitvectors: each operation once in a valid goal, and once in an invalid one, on `x` and `y`.
+    let (x, y) = (a.lit(Lit::bitvec(197, 8)?)?, a.lit(Lit::bitvec(3, 8)?)?);
+    let n = a.lit(Lit::int(453))?;
+    let bv_goals = vec![
+        (a.op(Op::IntToBv(8, n))?, 197, 8),
+        (a.op(Op::BvAnd(x, y))?, 1, 8),
+        (a.op(Op::BvOr(x, y))?, 199, 8),
+        (a.op(Op::BvXor(x, y))?, 198, 8),
+        (a.op(Op::BvAdd(x, y))?, 200, 8),
+        (a.op(Op::BvSub(x, y))?, 194, 8),
+        (a.op(Op::BvMul(x, y))?, 79, 8),
+        (a.op(Op::BvUdiv(x, y))?, 65, 8),
+        (a.op(Op::BvUrem(x, y))?, 2, 8),
+        (a.op(Op::BvSdiv(x, y))?, 237, 8),
+        (a.op(Op::BvSrem(x, y))?, 254, 8),
+        (a.op(Op::BvSmod(x, y))?, 1, 8),
+        (a.op(Op::BvShl(x, y))?, 40, 8),
+        (a.op(Op::BvLshr(x, y))?, 24, 8),
+        (a.op(Op::BvAshr(x, y))?, 248, 8),
+        (a.op(Op::BvNot(x))?, 58, 8),
+        (a.op(Op::BvNeg(x))?, 59, 8),
+        (a.op(Op::ZeroExtend(4, x))?, 197, 12),
+        (a.op(Op::SignExtend(4, x))?, 4037, 12),
+        (a.op(Op::Repeat(2, x))?, 50629, 16),
+        (a.op(Op::RotateLeft(1, x))?, 139, 8),
+        (a.op(Op::RotateRight(1, x))?, 226, 8),
+        (a.op(Op::Concat(x, y))?, 50435, 16),
+        (a.op(Op::IntToBv(8, n))?, 197, 8),
+    ];
+    for (t, v, w) in bv_goals {
+        let right = a.lit(Lit::bitvec(v, w)?)?;
+        let wrong = a.lit(Lit::bitvec((v + 1) % (1 << w), w)?)?;
+        goals.push((a.eq(t, right)?, "valid"));
+        goals.push((a.eq(t, wrong)?, "unsat"));
+    }
+    goals.push((a.op(Op::BvUlt(y, x))?, "valid"));
+    goals.push((a.op(Op::BvUlt(x, y))?, "unsat"));
+    goals.push((a.op(Op::BvUle(y, x))?, "valid"));
+    goals.push((a.op(Op::BvUle(x, y))?, "unsat"));
+    goals.push((a.op(Op::BvUgt(x, y))?, "valid"));
+    goals.push((a.op(Op::BvUgt(y, x))?, "unsat"));
+    goals.push((a.op(Op::BvUge(x, y))?, "valid"));
+    goals.push((a.op(Op::BvUge(y, x))?, "unsat"));
+    goals.push((a.op(Op::BvSlt(x, y))?, "valid"));
+    goals.push((a.op(Op::BvSlt(y, x))?, "unsat"));
+    goals.push((a.op(Op::BvSle(x, y))?, "valid"));
+    goals.push((a.op(Op::BvSle(y, x))?, "unsat"));
+    goals.push((a.op(Op::BvSgt(y, x))?, "valid"));
+    goals.push((a.op(Op::BvSgt(x, y))?, "unsat"));
+    goals.push((a.op(Op::BvSge(y, x))?, "valid"));
+    goals.push((a.op(Op::BvSge(x, y))?, "unsat"));
+    let nat = a.op(Op::BvToNat(x))?;
+    let (right, wrong) = (a.lit(Lit::int(197))?, a.lit(Lit::int(-59))?);
+    goals.push((a.eq(nat, right)?, "valid"));
+    goals.push((a.eq(nat, wrong)?, "unsat"));
     // Degenerate operators.
     let p = a.declare_const("p", boolean)?;
     goals.push((a.and(&[])?, "valid"));

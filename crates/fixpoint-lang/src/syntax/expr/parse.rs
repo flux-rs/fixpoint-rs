@@ -21,7 +21,7 @@ const USAGE: &[(Symbol, &str)] = &[
     (sym::r#let, "(let ((x e)) e)"),
     (sym::coerce, "(coerce sort sort e)"),
     (sym::r#as, "(as f sort)"),
-    (sym::lit, "(lit \"text\" sort)"),
+    (sym::underscore, "(_ f n..)"),
 ];
 
 impl<'a> Parser<'a> {
@@ -64,6 +64,7 @@ impl<'a> Parser<'a> {
     fn expr_atom(&self, e: &SExpr) -> Result<Expr> {
         let lit = ExprKind::Lit;
         let kind = match self.atom(e) {
+            Some((AtomKind::Symbol, text)) if text.starts_with('#') => lit(self.bitvec(e, text)?),
             Some((AtomKind::Symbol, text)) => match Symbol::intern(text) {
                 sym::r#true => lit(Lit::Bool(true)),
                 sym::r#false => lit(Lit::Bool(false)),
@@ -144,11 +145,13 @@ impl<'a> Parser<'a> {
     /// parsed before the expression.
     fn sort_form(&self, word: Symbol, args: &'a [SExpr]) -> Result<Option<ExprKind>> {
         let kind = match (word, args) {
+            (sym::underscore, [f, indices @ ..]) if !indices.is_empty() => {
+                self.indexed(f, indices)?
+            }
             (sym::coerce, [from, to, e]) => {
                 let sorts = Box::new([self.sort(from)?, self.sort(to)?]);
                 ExprKind::Coerce(sorts, self.boxed(e)?)
             }
-            (sym::lit, [text, sort]) => ExprKind::Lit(self.raw_lit(text, sort)?),
             (sym::r#as, [f, sort]) => ExprKind::As(self.ident(f)?.name, Box::new(self.sort(sort)?)),
             _ => return Ok(None),
         };
@@ -185,12 +188,66 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The parts of `(lit "text" sort)`.
-    fn raw_lit(&self, text: &SExpr, sort: &'a SExpr) -> Result<Lit> {
-        match self.atom(text) {
-            Some((AtomKind::Str, text)) => Ok(Lit::Raw(unescape(text).into(), self.sort(sort)?)),
-            _ => Err(self.expected("a string", text)),
+    /// `(_ f indices..)`: an indexed function, or the bitvector literal `(_ bvN w)`, of value `N` and width `w`.
+    fn indexed(&self, f: &SExpr, indices: &[SExpr]) -> Result<ExprKind> {
+        let name = self.ident(f)?.name;
+        let indices = indices
+            .iter()
+            .map(|i| self.u32(i))
+            .collect::<Result<Vec<_>>>()?;
+        let value = name
+            .as_str()
+            .strip_prefix("bv")
+            .filter(|v| v.bytes().all(|b| b.is_ascii_digit()));
+        let (Some(value), [width]) = (value.filter(|v| !v.is_empty()), &indices[..]) else {
+            return Ok(ExprKind::Indexed(name, indices));
+        };
+        let error = |msg: &str| Error::new(f.span, format!("`{name}` {msg}"));
+        let value = value.parse().map_err(|_| error("is too large"))?;
+        Ok(ExprKind::Lit(
+            bitvec_lit(value, *width).map_err(|msg| error(&msg))?,
+        ))
+    }
+
+    /// The bitvector literal `text`, `#x` and hexadecimal digits, or `#b` and binary digits, of 4 bits a hexadecimal
+    /// digit and 1 bit a binary one.
+    fn bitvec(&self, e: &SExpr, text: &str) -> Result<Lit> {
+        let error = |msg: &str| Error::new(e.span, format!("`{text}` {msg}"));
+        let (radix, bits, digits) = match text.split_at_checked(2) {
+            Some(("#x", digits)) => (16, 4, digits),
+            Some(("#b", digits)) => (2, 1, digits),
+            _ => {
+                return Err(error(
+                    "is not a bitvector literal: expected `#x..` or `#b..`",
+                ));
+            }
+        };
+        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+            return Err(error(
+                "is not a bitvector literal: expected `#x..` or `#b..`",
+            ));
         }
+        let width = u32::try_from(digits.len())
+            .ok()
+            .and_then(|n| n.checked_mul(bits));
+        let width = width.ok_or_else(|| error("is too wide"))?;
+        let value = match digits.trim_start_matches('0') {
+            "" => 0,
+            significant => u128::from_str_radix(significant, radix)
+                .map_err(|_| error("is wider than 128 bits"))?,
+        };
+        bitvec_lit(value, width).map_err(|msg| error(&msg))
+    }
+}
+
+/// The bitvector of `value` and `width`: an error if it is wider than 128 bits, has no bits, or the value doesn't fit.
+fn bitvec_lit(value: u128, width: u32) -> std::result::Result<Lit, String> {
+    match width {
+        0 => Err("has no bits".into()),
+        129.. => Err("is wider than 128 bits".into()),
+        128 => Ok(Lit::BitVec(value, width)),
+        _ if value >> width != 0 => Err(format!("doesn't fit in {width} bits")),
+        _ => Ok(Lit::BitVec(value, width)),
     }
 }
 

@@ -84,11 +84,61 @@ pub enum TheoryFun {
     StrToInt,
     /// `(str.from_int n)`: `n` in decimal digits, or the empty string if it is negative.
     StrFromInt,
+    /// `(bvnot a)`: bitwise negation.
+    BvNot,
+    /// `(bvneg a)`: two's complement negation.
+    BvNeg,
+    /// `(bvand a b)`: bitwise and.
+    BvAnd,
+    /// `(bvor a b)`: bitwise or.
+    BvOr,
+    /// `(bvxor a b)`: bitwise exclusive or.
+    BvXor,
+    /// `(bvadd a b)`: addition, modulo `2^n`.
+    BvAdd,
+    /// `(bvsub a b)`: subtraction, modulo `2^n`.
+    BvSub,
+    /// `(bvmul a b)`: multiplication, modulo `2^n`.
+    BvMul,
+    /// `(bvudiv a b)`: unsigned division.
+    BvUdiv,
+    /// `(bvurem a b)`: unsigned remainder.
+    BvUrem,
+    /// `(bvsdiv a b)`: signed division, rounding towards zero.
+    BvSdiv,
+    /// `(bvsrem a b)`: signed remainder, of the sign of the dividend.
+    BvSrem,
+    /// `(bvsmod a b)`: signed remainder, of the sign of the divisor.
+    BvSmod,
+    /// `(bvshl a b)`: shift left.
+    BvShl,
+    /// `(bvlshr a b)`: logical shift right.
+    BvLshr,
+    /// `(bvashr a b)`: arithmetic shift right.
+    BvAshr,
+    /// `(bvult a b)`: unsigned `<`.
+    BvUlt,
+    /// `(bvule a b)`: unsigned `<=`.
+    BvUle,
+    /// `(bvugt a b)`: unsigned `>`.
+    BvUgt,
+    /// `(bvuge a b)`: unsigned `>=`.
+    BvUge,
+    /// `(bvslt a b)`: signed `<`.
+    BvSlt,
+    /// `(bvsle a b)`: signed `<=`.
+    BvSle,
+    /// `(bvsgt a b)`: signed `>`.
+    BvSgt,
+    /// `(bvsge a b)`: signed `>=`.
+    BvSge,
+    /// `(ubv_to_int a)`: the unsigned value of a bitvector.
+    UbvToInt,
 }
 
 impl TheoryFun {
     /// Every function of the theories.
-    pub const ALL: [TheoryFun; 23] = [
+    pub const ALL: [TheoryFun; 48] = [
         TheoryFun::Select,
         TheoryFun::Store,
         TheoryFun::Const,
@@ -112,6 +162,31 @@ impl TheoryFun {
         TheoryFun::StrLe,
         TheoryFun::StrToInt,
         TheoryFun::StrFromInt,
+        TheoryFun::BvNot,
+        TheoryFun::BvNeg,
+        TheoryFun::BvAnd,
+        TheoryFun::BvOr,
+        TheoryFun::BvXor,
+        TheoryFun::BvAdd,
+        TheoryFun::BvSub,
+        TheoryFun::BvMul,
+        TheoryFun::BvUdiv,
+        TheoryFun::BvUrem,
+        TheoryFun::BvSdiv,
+        TheoryFun::BvSrem,
+        TheoryFun::BvSmod,
+        TheoryFun::BvShl,
+        TheoryFun::BvLshr,
+        TheoryFun::BvAshr,
+        TheoryFun::BvUlt,
+        TheoryFun::BvUle,
+        TheoryFun::BvUgt,
+        TheoryFun::BvUge,
+        TheoryFun::BvSlt,
+        TheoryFun::BvSle,
+        TheoryFun::BvSgt,
+        TheoryFun::BvSge,
+        TheoryFun::UbvToInt,
     ];
 
     /// Returns its SMT-LIB name.
@@ -140,7 +215,64 @@ impl TheoryFun {
             TheoryFun::StrLe => "str.<=",
             TheoryFun::StrToInt => "str.to_int",
             TheoryFun::StrFromInt => "str.from_int",
+            TheoryFun::BvNot => "bvnot",
+            TheoryFun::BvNeg => "bvneg",
+            TheoryFun::BvAnd => "bvand",
+            TheoryFun::BvOr => "bvor",
+            TheoryFun::BvXor => "bvxor",
+            TheoryFun::BvAdd => "bvadd",
+            TheoryFun::BvSub => "bvsub",
+            TheoryFun::BvMul => "bvmul",
+            TheoryFun::BvUdiv => "bvudiv",
+            TheoryFun::BvUrem => "bvurem",
+            TheoryFun::BvSdiv => "bvsdiv",
+            TheoryFun::BvSrem => "bvsrem",
+            TheoryFun::BvSmod => "bvsmod",
+            TheoryFun::BvShl => "bvshl",
+            TheoryFun::BvLshr => "bvlshr",
+            TheoryFun::BvAshr => "bvashr",
+            TheoryFun::BvUlt => "bvult",
+            TheoryFun::BvUle => "bvule",
+            TheoryFun::BvUgt => "bvugt",
+            TheoryFun::BvUge => "bvuge",
+            TheoryFun::BvSlt => "bvslt",
+            TheoryFun::BvSle => "bvsle",
+            TheoryFun::BvSgt => "bvsgt",
+            TheoryFun::BvSge => "bvsge",
+            TheoryFun::UbvToInt => "ubv_to_int",
         }
+    }
+
+    /// Returns whether its sort parameters are bounded to bitvectors: only a `(_ BitVec n)` instantiates them.
+    pub fn over_bitvectors(self) -> bool {
+        matches!(
+            self,
+            TheoryFun::BvNot
+                | TheoryFun::BvNeg
+                | TheoryFun::BvAnd
+                | TheoryFun::BvOr
+                | TheoryFun::BvXor
+                | TheoryFun::BvAdd
+                | TheoryFun::BvSub
+                | TheoryFun::BvMul
+                | TheoryFun::BvUdiv
+                | TheoryFun::BvUrem
+                | TheoryFun::BvSdiv
+                | TheoryFun::BvSrem
+                | TheoryFun::BvSmod
+                | TheoryFun::BvShl
+                | TheoryFun::BvLshr
+                | TheoryFun::BvAshr
+                | TheoryFun::BvUlt
+                | TheoryFun::BvUle
+                | TheoryFun::BvUgt
+                | TheoryFun::BvUge
+                | TheoryFun::BvSlt
+                | TheoryFun::BvSle
+                | TheoryFun::BvSgt
+                | TheoryFun::BvSge
+                | TheoryFun::UbvToInt
+        )
     }
 
     /// Returns its sort, written as in a task.
@@ -169,6 +301,106 @@ impl TheoryFun {
             TheoryFun::StrLe => "(func 0 (String String) Bool)",
             TheoryFun::StrToInt => "(func 0 (String) Int)",
             TheoryFun::StrFromInt => "(func 0 (Int) String)",
+            TheoryFun::BvNot | TheoryFun::BvNeg => "(func 1 (@(0)) @(0))",
+            TheoryFun::BvAnd
+            | TheoryFun::BvOr
+            | TheoryFun::BvXor
+            | TheoryFun::BvAdd
+            | TheoryFun::BvSub
+            | TheoryFun::BvMul
+            | TheoryFun::BvUdiv
+            | TheoryFun::BvUrem
+            | TheoryFun::BvSdiv
+            | TheoryFun::BvSrem
+            | TheoryFun::BvSmod
+            | TheoryFun::BvShl
+            | TheoryFun::BvLshr
+            | TheoryFun::BvAshr => "(func 1 (@(0) @(0)) @(0))",
+            TheoryFun::BvUlt
+            | TheoryFun::BvUle
+            | TheoryFun::BvUgt
+            | TheoryFun::BvUge
+            | TheoryFun::BvSlt
+            | TheoryFun::BvSle
+            | TheoryFun::BvSgt
+            | TheoryFun::BvSge => "(func 1 (@(0) @(0)) Bool)",
+            TheoryFun::UbvToInt => "(func 1 (@(0)) Int)",
         }
+    }
+}
+
+/// A function of a theory indexed by numbers, `(_ name indices..)`, always called with its one argument. Its sort
+/// depends on its indices, and for some, on the width of its argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Indexed {
+    /// `(_ int_to_bv n)`: an integer modulo `2^n`, as a bitvector of `n` bits.
+    IntToBv(u32),
+    /// `(_ extract i j)`: the bits `i` down to `j` of a bitvector.
+    Extract(u32, u32),
+    /// `(_ zero_extend n)`: a bitvector with `n` zero bits in front.
+    ZeroExtend(u32),
+    /// `(_ sign_extend n)`: a bitvector with `n` copies of its sign bit in front.
+    SignExtend(u32),
+    /// `(_ repeat n)`: `n` copies of a bitvector, concatenated.
+    Repeat(u32),
+    /// `(_ rotate_left n)`.
+    RotateLeft(u32),
+    /// `(_ rotate_right n)`.
+    RotateRight(u32),
+}
+
+impl Indexed {
+    /// Returns the function `(_ name indices..)`. An error if there is no such function.
+    pub fn new(name: &str, indices: &[u32]) -> Result<Indexed, String> {
+        let f = match (name, indices) {
+            ("int_to_bv", &[n]) => Indexed::IntToBv(n),
+            ("extract", &[i, j]) => Indexed::Extract(i, j),
+            ("zero_extend", &[n]) => Indexed::ZeroExtend(n),
+            ("sign_extend", &[n]) => Indexed::SignExtend(n),
+            ("repeat", &[n]) => Indexed::Repeat(n),
+            ("rotate_left", &[n]) => Indexed::RotateLeft(n),
+            ("rotate_right", &[n]) => Indexed::RotateRight(n),
+            _ => {
+                let indices: String = indices.iter().map(|i| format!(" {i}")).collect();
+                return Err(format!(
+                    "there is no indexed function `(_ {name}{indices})`"
+                ));
+            }
+        };
+        Ok(f)
+    }
+
+    /// Returns its SMT-LIB name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Indexed::IntToBv(_) => "int_to_bv",
+            Indexed::Extract(..) => "extract",
+            Indexed::ZeroExtend(_) => "zero_extend",
+            Indexed::SignExtend(_) => "sign_extend",
+            Indexed::Repeat(_) => "repeat",
+            Indexed::RotateLeft(_) => "rotate_left",
+            Indexed::RotateRight(_) => "rotate_right",
+        }
+    }
+
+    /// Returns its indices.
+    pub fn indices(self) -> Vec<u32> {
+        match self {
+            Indexed::Extract(i, j) => vec![i, j],
+            Indexed::IntToBv(n)
+            | Indexed::ZeroExtend(n)
+            | Indexed::SignExtend(n)
+            | Indexed::Repeat(n)
+            | Indexed::RotateLeft(n)
+            | Indexed::RotateRight(n) => vec![n],
+        }
+    }
+}
+
+impl std::fmt::Display for Indexed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "(_ {}", self.name())?;
+        self.indices().iter().try_for_each(|i| write!(f, " {i}"))?;
+        f.write_str(")")
     }
 }

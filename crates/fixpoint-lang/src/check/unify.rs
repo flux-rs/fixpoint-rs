@@ -7,7 +7,9 @@
 //! (`pos/qual-poly-constant`).
 //!
 //! Numbers follow flux (`SortVarVal` in `flux-middle/src/rty/mod.rs`), not LF: an unbound class may be numeric, and
-//! then only `Int` or `Real` binds it. `Int` never unifies with `Real`, so numbers never mix.
+//! then only `Int` or `Real` binds it. `Int` never unifies with `Real`, so numbers never mix. Likewise an unbound
+//! class may be of bitvectors, and then only a `(_ BitVec n)` binds it: the bitvector functions of the theories are
+//! polymorphic in the width this way.
 
 use ena::unify::{UnifyKey, UnifyValue};
 
@@ -22,8 +24,41 @@ pub enum Failure {
     Mismatch([Sort; 2]),
     /// The variable occurs in the sort.
     Occurs([Sort; 2]),
-    /// A numeric variable meets this sort, which isn't `Int` or `Real`.
-    NotNumeric(Sort),
+    /// A variable of this class meets this sort, which isn't of the class.
+    NotIn(Class, Sort),
+    /// Two variables of these classes, which have no sort in common.
+    Classes([Class; 2]),
+}
+
+/// The sorts that may bind an unbound inference variable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// Any sort.
+    Any,
+    /// `Int` or `Real`.
+    Numeric,
+    /// A `(_ BitVec n)`.
+    BitVec,
+}
+
+impl Class {
+    /// Returns the class of the sorts of both `self` and `other`. `None` if no sort is of both.
+    fn meet(self, other: Class) -> Option<Class> {
+        match (self, other) {
+            (Class::Any, c) | (c, Class::Any) => Some(c),
+            (a, b) if a == b => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Returns what a sort of the class is, for errors.
+    fn noun(self) -> &'static str {
+        match self {
+            Class::Any => "a sort",
+            Class::Numeric => "a number",
+            Class::BitVec => "a bitvector",
+        }
+    }
 }
 
 /// What the class of an inference variable is bound to, never a variable: two unbound variables are joined instead.
@@ -31,8 +66,8 @@ pub enum Failure {
 pub enum VarValue {
     /// Unbound.
     Unknown {
-        /// Whether only `Int` or `Real` may bind it.
-        numeric: bool,
+        /// The sorts that may bind it.
+        class: Class,
     },
     /// Bound to this sort.
     Known(Sort),
@@ -57,20 +92,17 @@ impl UnifyKey for SortVar {
 impl UnifyValue for VarValue {
     type Error = Failure;
 
-    /// Joins the values of two classes, as flux does: two unbound classes give one that is numeric if either is, a
-    /// numeric class binds only to `Int` or `Real`, and two bound classes must be bound to the same sort.
+    /// Joins the values of two classes, as flux does: two unbound classes give one whose sorts are of both, and two
+    /// bound classes must be bound to the same sort. An unbound class is bound only by [`ItemCx::unify`], which
+    /// checks that the sort is of the class first, since that needs the arena.
     fn unify_values(a: &VarValue, b: &VarValue) -> Result<VarValue, Failure> {
         match (*a, *b) {
-            (VarValue::Unknown { numeric: x }, VarValue::Unknown { numeric: y }) => {
-                Ok(VarValue::Unknown { numeric: x || y })
-            }
-            (VarValue::Unknown { numeric }, VarValue::Known(sort))
-            | (VarValue::Known(sort), VarValue::Unknown { numeric }) => {
-                if numeric && sort != Sort::INT && sort != Sort::REAL {
-                    return Err(Failure::NotNumeric(sort));
-                }
-                Ok(VarValue::Known(sort))
-            }
+            (VarValue::Unknown { class: x }, VarValue::Unknown { class: y }) => match x.meet(y) {
+                Some(class) => Ok(VarValue::Unknown { class }),
+                None => Err(Failure::Classes([x, y])),
+            },
+            (VarValue::Unknown { .. }, VarValue::Known(sort))
+            | (VarValue::Known(sort), VarValue::Unknown { .. }) => Ok(VarValue::Known(sort)),
             (VarValue::Known(x), VarValue::Known(y)) if x == y => Ok(VarValue::Known(x)),
             (VarValue::Known(x), VarValue::Known(y)) => Err(Failure::Mismatch([x, y])),
         }
@@ -102,17 +134,22 @@ impl Context {
 impl ItemCx<'_> {
     /// A fresh unbound inference variable.
     pub fn fresh_var(&mut self) -> Sort {
-        self.new_var(false)
+        self.new_var(Class::Any)
     }
 
     /// A fresh unbound inference variable that only `Int` or `Real` may bind.
     pub fn fresh_numeric_var(&mut self) -> Sort {
-        self.new_var(true)
+        self.new_var(Class::Numeric)
     }
 
-    /// A fresh unbound inference variable, numeric or not.
-    fn new_var(&mut self, numeric: bool) -> Sort {
-        let var = self.vars.new_key(VarValue::Unknown { numeric });
+    /// A fresh unbound inference variable that only a `(_ BitVec n)` may bind.
+    pub fn fresh_bitvec_var(&mut self) -> Sort {
+        self.new_var(Class::BitVec)
+    }
+
+    /// A fresh unbound inference variable of `class`.
+    fn new_var(&mut self, class: Class) -> Sort {
+        let var = self.vars.new_key(VarValue::Unknown { class });
         self.mk(SortKind::Var(var))
     }
 
@@ -151,8 +188,8 @@ impl ItemCx<'_> {
     /// Unifies `a` and `b`, binding inference variables, by LF's rules (`unify1` in `SortCheck.hs`) except for
     /// numbers:
     ///
-    /// - an unbound variable unifies with any sort it doesn't occur in, and is bound to it, but a numeric one only
-    ///   with `Int` or `Real`; two unbound variables join, numeric if either is;
+    /// - an unbound variable unifies with any sort of its class it doesn't occur in, and is bound to it; two unbound
+    ///   variables join, if some sort is of both their classes;
     /// - applications unify if they apply the same constructor to as many arguments and their arguments unify, and
     ///   functions if their arguments and results do;
     /// - otherwise the sorts must be equal. Unlike in LF, `Int` and `Real` don't unify.
@@ -195,8 +232,19 @@ impl ItemCx<'_> {
     }
 
     /// Binds the class of `var`, the unbound representative `pair[0]`, to `pair[1]`, which isn't a variable,
-    /// unless `var` occurs there.
+    /// unless `var` occurs there or `pair[1]` isn't of its class.
     fn bind(&mut self, var: SortVar, pair: [Sort; 2]) -> Result<(), Failure> {
+        let VarValue::Unknown { class } = self.vars.probe_value(var) else {
+            unreachable!("only an unbound representative is bound")
+        };
+        let of_class = match class {
+            Class::Any => true,
+            Class::Numeric => pair[1] == Sort::INT || pair[1] == Sort::REAL,
+            Class::BitVec => matches!(self.sort_kind(pair[1]), SortKind::BitVec(_)),
+        };
+        if !of_class {
+            return Err(Failure::NotIn(class, pair[1]));
+        }
         if self.occurs(var, pair[1]) {
             return Err(Failure::Occurs(pair));
         }
@@ -213,15 +261,18 @@ impl ItemCx<'_> {
     }
 
     /// The error of unifying `pair`, which failed with `failure`: "expected a number" if `pair` itself is a numeric
-    /// variable and a sort that isn't a number.
+    /// variable and a sort that isn't a number, and likewise for bitvectors.
     fn unify_error(&mut self, pair: [Sort; 2], failure: Failure, span: Span) -> Error {
         let probed = pair.map(|sort| self.probe(sort));
         let detail = match failure {
-            Failure::NotNumeric(sort) if probed.contains(&sort) => {
-                let msg = format!("expected a number, found `{}`", self.show(sort));
+            Failure::NotIn(class, sort) if probed.contains(&sort) => {
+                let msg = format!("expected {}, found `{}`", class.noun(), self.show(sort));
                 return Error::new(span, msg);
             }
-            Failure::NotNumeric(sort) => format!(": `{}` is not a number", self.show(sort)),
+            Failure::NotIn(class, sort) => {
+                format!(": `{}` is not {}", self.show(sort), class.noun())
+            }
+            Failure::Classes([a, b]) => format!(": {} is never {}", a.noun(), b.noun()),
             Failure::Mismatch(inner) if inner != probed => {
                 let [x, y] = inner.map(|sort| self.show(sort));
                 format!(": `{x}` and `{y}` differ")

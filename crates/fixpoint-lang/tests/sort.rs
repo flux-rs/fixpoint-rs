@@ -30,7 +30,7 @@ fn parses_and_prints() {
         ("Str", "Str"),
         ("(Adt0)", "Adt0"),
         ("(list a##a29r)", "(list a##a29r)"),
-        ("(BitVec Size32)", "(BitVec Size32)"),
+        ("(_ BitVec 32)", "(_ BitVec 32)"),
         ("(Map_t @(0) (Set_Set int))", "(Map_t @(0) (Set_Set Int))"),
         (
             "(func 1 (@(0) (list @(0))) (list @(0)))",
@@ -38,8 +38,8 @@ fn parses_and_prints() {
         ),
         ("(func 1 () (list @(0)))", "(func 1 () (list @(0)))"),
         (
-            "(func 0 ((BitVec Size32) int ) (Adt0))",
-            "(func 0 ((BitVec Size32) Int) Adt0)",
+            "(func 0 ((_ BitVec 32) int ) (Adt0))",
+            "(func 0 ((_ BitVec 32) Int) Adt0)",
         ),
     ];
     for (src, printed) in cases {
@@ -69,6 +69,9 @@ fn spans() {
 fn errors() {
     let cases = [
         ("()", "1:1: expected a sort, found `()`"),
+        ("(_ BitVec 0)", "1:11: a bitvector has at least one bit"),
+        ("(_ BitVec)", "1:1: expected `(_ BitVec n)`"),
+        ("(_ Bits 8)", "1:4: expected `BitVec`"),
         ("42", "1:1: expected a sort, found `42`"),
         ("(Set_Set\n  :k)", "2:3: expected a sort, found `:k`"),
         (

@@ -55,6 +55,7 @@ impl<'a> Printer<'a> {
         let sort = self.arena.display_sort(self.arena.sort(id));
         match kind {
             NodeKind::Bound(n) => write!(f, "^{n}"),
+            NodeKind::Var(var) => write!(f, "{}", self.arena.var(var).name),
             NodeKind::Global { global, inst } => self.fmt_global(f, global, inst),
             NodeKind::Lit(lit) => self.fmt_lit(f, id, lit),
             NodeKind::Call => list(f, "", self.operands(id)),

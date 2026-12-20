@@ -12,7 +12,7 @@ use std::collections::BinaryHeap;
 
 use fixpoint_data_structures::{Idx, IndexVec};
 
-use crate::{Constraint, Dep, HeadId, KVarId, ToSmt};
+use crate::{Constraint, Dep, HeadId, KVarId, Lang};
 
 /// Which kvars are cut, and the order in which to eliminate the others.
 #[derive(Debug)]
@@ -24,7 +24,7 @@ pub struct Partition {
 impl Partition {
     /// The partition of the kvars of `cstr`, whose dependencies are `dep`. If `eliminate_non_cut` is false, every
     /// kvar is cut.
-    pub fn new<L: ToSmt>(cstr: &Constraint<L>, dep: &Dep, eliminate_non_cut: bool) -> Partition {
+    pub fn new<L: Lang>(cstr: &Constraint<L>, dep: &Dep, eliminate_non_cut: bool) -> Partition {
         let n = cstr.kvars().len();
         if !eliminate_non_cut {
             let cut = IndexVec::from_elem_n(true, n);

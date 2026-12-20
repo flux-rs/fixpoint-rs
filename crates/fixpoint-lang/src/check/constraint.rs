@@ -1,11 +1,12 @@
 //! Elaborating constraints. A constraint item is one item (see [`super::elab`]): it is checked whole, resolved, and
 //! built whole, by two walks that mirror each other. A `forall` binds its variable while its body is checked, so the
-//! binders of constraints scope down the tree like those of expressions.
+//! binders of constraints scope down the tree like those of expressions; the variable is a free variable of the
+//! arena, which the check step makes and the build step takes in the same order.
 
 use super::{Context, ItemCx};
 use fixpoint_core as core;
 
-use crate::ir::{Lang, Sort};
+use crate::ir::{Arena, Binder, Sort};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Constraint, ConstraintKind, Error, Ident, KVarApp, Result};
 
@@ -23,7 +24,14 @@ impl ItemCx<'_> {
             ConstraintKind::Head { preds, .. } => self.check_preds(preds),
             ConstraintKind::And(cs) => cs.iter().try_for_each(|c| self.check_constraint(c)),
             ConstraintKind::Forall { binder, body } => {
-                self.bind_local(binder)?;
+                let sort = self.lower_item_sort(&binder.sort)?;
+                let binder = Binder {
+                    name: binder.name.name,
+                    sort,
+                };
+                let var = self.cx.arena.push_var(binder);
+                self.scope.push_free(binder, var);
+                self.forall_vars.push_back(var);
                 self.check_constraint(body)?;
                 self.scope.pop(1);
                 Ok(())
@@ -56,11 +64,14 @@ impl ItemCx<'_> {
                 let cs = cs.collect::<Result<_>>()?;
                 self.cstr.and(cs).map_err(err)
             }
-            ConstraintKind::Forall { binder, body } => {
-                let sort = self.lower_item_sort(&binder.sort)?;
+            ConstraintKind::Forall { body, .. } => {
+                let var = self
+                    .forall_vars
+                    .pop_front()
+                    .expect("the check step binds each forall");
                 let binder = core::Binder {
-                    var: binder.name.name,
-                    sort,
+                    var,
+                    sort: self.var(var).sort,
                 };
                 let body = self.build_constraint(body)?;
                 self.cstr.forall(binder, body).map_err(err)
@@ -82,7 +93,7 @@ impl ItemCx<'_> {
     }
 
     /// The build step for predicates.
-    fn build_preds(&mut self, preds: &[syntax::Pred]) -> Result<Vec<core::Pred<Lang>>> {
+    fn build_preds(&mut self, preds: &[syntax::Pred]) -> Result<Vec<core::Pred<Arena>>> {
         let preds = preds.iter().map(|p| match p {
             syntax::Pred::Expr(e) => Ok(core::Pred::Expr(self.build(e))),
             syntax::Pred::KVar(app) => self.build_kvar_app(app),
@@ -108,7 +119,7 @@ impl ItemCx<'_> {
     }
 
     /// The build step for a kvar application.
-    fn build_kvar_app(&mut self, app: &KVarApp) -> Result<core::Pred<Lang>> {
+    fn build_kvar_app(&mut self, app: &KVarApp) -> Result<core::Pred<Arena>> {
         let kvar = self.resolve_kvar(app.kvar)?;
         let args = app.args.iter().map(|e| self.build(e)).collect();
         Ok(core::Pred::KVar(core::KVarApp { kvar, args }))

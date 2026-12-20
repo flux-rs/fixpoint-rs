@@ -16,7 +16,7 @@ use std::ops::{Index, Range};
 use fixpoint_data_structures::Idx;
 
 use super::{Context, ItemCx};
-use crate::ir::{ExprId, GlobalId, Sort, SortKind};
+use crate::ir::{ExprId, GlobalId, Sort, SortKind, VarId};
 use crate::syntax::{Error, Expr, NodeId, Result, Span};
 
 /// A table with an entry for some of the nodes of an item, indexed by [`NodeId`].
@@ -101,8 +101,10 @@ pub(crate) struct NodeSort {
 /// What a variable refers to.
 #[derive(Clone, Debug)]
 pub(crate) enum Var {
-    /// The variable bound by the `n`th innermost enclosing binder.
+    /// The variable bound by the `n`th innermost enclosing local binder.
     Local(u32),
+    /// The variable of a constraint's `forall`.
+    Free(VarId),
     /// The global `global`, at the instance whose parameters are `inst`.
     Global {
         /// The global.

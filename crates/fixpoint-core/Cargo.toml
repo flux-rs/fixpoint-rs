@@ -13,6 +13,7 @@ workspace = true
 fixpoint-smt.workspace = true
 fixpoint-data-structures.workspace = true
 thiserror.workspace = true
+rustc-hash.workspace = true
 
 [dev-dependencies]
 fixpoint-data-structures.workspace = true

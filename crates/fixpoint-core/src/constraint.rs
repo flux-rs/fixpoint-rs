@@ -10,11 +10,13 @@
 //! walking a path allocates nothing. A head's environment is its path to the root: the binders of the `forall`s and
 //! the guards of the implications above it.
 
+use std::collections::hash_map::Entry;
 use std::fmt;
 
 use fixpoint_data_structures::{Idx, IndexVec, newtype_index};
+use rustc_hash::FxHashMap;
 
-use crate::{Result, ToSmt};
+use crate::{Lang, Result};
 
 newtype_index! {
     /// A node of a [`Constraint`].
@@ -61,11 +63,14 @@ pub enum Error {
     /// A node that the root doesn't reach.
     #[error("node {0:?} is not reachable from the root")]
     Unreachable(CstrId),
+    /// A binder whose variable another binder binds too: the variables of the `forall`s must be distinct.
+    #[error("binder {0:?} binds a variable that another binder binds too")]
+    DuplicateVar(BinderId),
 }
 
 /// What a node is.
 #[derive(Debug)]
-pub enum NodeKind<L: ToSmt> {
+pub enum NodeKind<L: Lang> {
     /// A head, which must hold.
     Head(HeadId),
     /// The conjunction of the children.
@@ -88,7 +93,7 @@ pub enum NodeKind<L: ToSmt> {
 
 /// A predicate: a guard, or what a head requires.
 #[derive(Debug)]
-pub enum Pred<L: ToSmt> {
+pub enum Pred<L: Lang> {
     /// A Boolean expression.
     Expr(L::Expr),
     /// A kvar applied to arguments.
@@ -97,7 +102,7 @@ pub enum Pred<L: ToSmt> {
 
 /// A kvar applied to arguments, at the sorts of its declaration.
 #[derive(Debug)]
-pub struct KVarApp<L: ToSmt> {
+pub struct KVarApp<L: Lang> {
     /// The kvar.
     pub kvar: KVarId,
     /// The arguments, one per sort of the kvar.
@@ -106,7 +111,7 @@ pub struct KVarApp<L: ToSmt> {
 
 /// A variable bound by a `forall`, and its sort.
 #[derive(Debug)]
-pub struct Binder<L: ToSmt> {
+pub struct Binder<L: Lang> {
     /// The variable.
     pub var: L::Var,
     /// Its sort.
@@ -115,7 +120,7 @@ pub struct Binder<L: ToSmt> {
 
 /// The declaration of a kvar.
 #[derive(Debug)]
-pub struct KVarDecl<L: ToSmt> {
+pub struct KVarDecl<L: Lang> {
     /// Its name.
     pub name: L::KVar,
     /// The sorts of its arguments.
@@ -128,7 +133,7 @@ pub struct KVarDecl<L: ToSmt> {
 
 /// A head: the predicate that must hold at a leaf of the tree.
 #[derive(Debug)]
-pub struct Head<L: ToSmt> {
+pub struct Head<L: Lang> {
     /// The leaf.
     pub node: CstrId,
     /// What must hold.
@@ -148,7 +153,7 @@ pub struct GuardId {
 
 /// A node and where it is in the tree.
 #[derive(Debug)]
-struct Node<L: ToSmt> {
+struct Node<L: Lang> {
     kind: NodeKind<L>,
     parent: Option<CstrId>,
     depth: u32,
@@ -158,15 +163,17 @@ struct Node<L: ToSmt> {
 
 /// A constraint tree. See the module docs.
 #[derive(Debug)]
-pub struct Constraint<L: ToSmt> {
+pub struct Constraint<L: Lang> {
     root: CstrId,
     nodes: IndexVec<CstrId, Node<L>>,
     binders: IndexVec<BinderId, (Binder<L>, CstrId)>,
+    /// The binder of each variable.
+    vars: FxHashMap<L::Var, BinderId>,
     kvars: IndexVec<KVarId, KVarDecl<L>>,
     heads: IndexVec<HeadId, Head<L>>,
 }
 
-impl<L: ToSmt> Constraint<L> {
+impl<L: Lang> Constraint<L> {
     /// The root.
     pub fn root(&self) -> CstrId {
         self.root
@@ -196,6 +203,19 @@ impl<L: ToSmt> Constraint<L> {
     /// `node` and the nodes above it, up to the root.
     pub fn ancestors(&self, node: CstrId) -> impl Iterator<Item = CstrId> + '_ {
         std::iter::successors(Some(node), |&n| self.parent(n))
+    }
+
+    /// Finds the binder of `var`. Returns `None` if no `forall` at or above `node` binds `var`.
+    pub fn resolve_var(&self, node: CstrId, var: &L::Var) -> Option<BinderId> {
+        let &binder = self.vars.get(var)?;
+        self.is_ancestor(self.binder_node(binder), node)
+            .then_some(binder)
+    }
+
+    /// Checks whether the expression `e` is a variable bound by a `forall` at or above `node`. If it is, returns
+    /// that variable's binder.
+    pub fn as_binder(&self, lang: &L, node: CstrId, e: &L::Expr) -> Option<BinderId> {
+        self.resolve_var(node, &lang.as_var(e)?)
     }
 
     /// The nodes, in no particular order.
@@ -254,20 +274,20 @@ impl<L: ToSmt> Constraint<L> {
 /// A builder of a [`Constraint`], bottom-up: children are made before their parents. It also declares the kvars, so
 /// a client can look up a kvar while it builds the tree.
 #[derive(Debug)]
-pub struct Builder<L: ToSmt> {
+pub struct Builder<L: Lang> {
     nodes: IndexVec<CstrId, NodeKind<L>>,
     binders: IndexVec<BinderId, Binder<L>>,
     kvars: IndexVec<KVarId, KVarDecl<L>>,
     heads: Vec<(CstrId, Pred<L>, L::Tag)>,
 }
 
-impl<L: ToSmt> Default for Builder<L> {
+impl<L: Lang> Default for Builder<L> {
     fn default() -> Self {
         Builder::new()
     }
 }
 
-impl<L: ToSmt> Builder<L> {
+impl<L: Lang> Builder<L> {
     /// A builder with no kvars and no nodes.
     pub fn new() -> Self {
         Builder {
@@ -401,15 +421,23 @@ impl<L: ToSmt> Builder<L> {
                 post,
             }
         });
-        let binders = self
+        let binders: IndexVec<_, _> = self
             .binders
             .into_iter()
             .zip(binder_nodes.iter().copied())
             .collect();
+        let mut vars = FxHashMap::default();
+        for (b, (binder, _)) in binders.iter_enumerated() {
+            match vars.entry(binder.var.clone()) {
+                Entry::Occupied(_) => return Err(Error::DuplicateVar(b)),
+                Entry::Vacant(entry) => entry.insert(b),
+            };
+        }
         Ok(Constraint {
             root,
             nodes: nodes.collect(),
             binders,
+            vars,
             kvars: self.kvars,
             heads,
         })
@@ -441,7 +469,7 @@ impl<L: ToSmt> Builder<L> {
 }
 
 /// How [`Constraint::display`] prints what the core doesn't look inside. By default, with `Debug`.
-pub trait Printer<L: ToSmt> {
+pub trait Printer<L: Lang> {
     /// Prints a variable.
     fn var(&self, v: &L::Var, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{v:?}")
@@ -464,13 +492,13 @@ pub trait Printer<L: ToSmt> {
     }
 }
 
-struct Display<'a, L: ToSmt, P> {
+struct Display<'a, L: Lang, P> {
     cstr: &'a Constraint<L>,
     node: CstrId,
     p: &'a P,
 }
 
-impl<L: ToSmt, P: Printer<L>> fmt::Display for Display<'_, L, P> {
+impl<L: Lang, P: Printer<L>> fmt::Display for Display<'_, L, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Display { cstr, node, p } = *self;
         let sub = |node| Display { cstr, node, p };
@@ -516,7 +544,7 @@ impl<L: ToSmt, P: Printer<L>> fmt::Display for Display<'_, L, P> {
     }
 }
 
-fn pred<L: ToSmt, P: Printer<L>>(
+fn pred<L: Lang, P: Printer<L>>(
     cstr: &Constraint<L>,
     p: &P,
     pred: &Pred<L>,

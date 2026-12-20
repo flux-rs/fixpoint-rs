@@ -1,6 +1,7 @@
 //! The elaborated IR of a task: an [`Arena`], with every table that something refers to by a handle, and a
 //! [`Task`], with the items of the task, which refer into its arena. The constraint and its kvars are a
-//! [`fixpoint_core::Constraint`] over the language [`Lang`], whose expressions are nodes of the arena.
+//! [`fixpoint_core::Constraint`] over the arena, which implements [`fixpoint_core::Lang`]: its expressions are
+//! nodes of the arena, and its variables are the arena's free variables.
 //!
 //! The arena has the sorts, hash-consed, and the declarations: sort constructors, globals and the constructors of
 //! datatypes, each indexed by its handle and knowing its own name. It has the expressions, whose names and sorts are
@@ -12,11 +13,12 @@
 //! post-order: an operand has a smaller id than the node that uses it. The arena only grows: a node is final when
 //! it is pushed, and its sorts have no inference variables.
 //!
-//! Variables are locally nameless. A variable bound by an enclosing binder (a quantifier, `let`, `lam`, a parameter
-//! of a qualifier or definition, or a binder of a constraint) is a de Bruijn index, [`NodeKind::Bound`]: `0` is the
-//! innermost binder, and a binder of several variables binds the last one innermost. Any other variable is a
-//! [`NodeKind::Global`]. A consumer keeps a stack of the binders it descends through, so opening a binder never
-//! rewrites a node.
+//! Variables are locally nameless. A variable bound by a binder local to an item (a quantifier, `let`, `lam`, or a
+//! parameter of a qualifier, definition or axiom) is a de Bruijn index, [`NodeKind::Bound`]: `0` is the innermost
+//! binder, and a binder of several variables binds the last one innermost. A consumer keeps a stack of the binders
+//! it descends through, so opening a binder never rewrites a node. The variable of a constraint's `forall` is not
+//! local to an expression: it is a free variable of the arena, [`NodeKind::Var`], with an identity of its own
+//! ([`VarId`]). Any other variable is a [`NodeKind::Global`].
 //!
 //! Elaboration resolves, besides sorts:
 //!
@@ -39,7 +41,7 @@ pub use task::{Axiom, DefineFun, QualParam, Qualifier, Task};
 
 use std::fmt;
 
-use fixpoint_core::ToSmt;
+use fixpoint_core as core;
 use fixpoint_data_structures::{IndexVec, Pool, Slice, newtype_index};
 use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -52,23 +54,32 @@ newtype_index! {
     pub struct ExprId;
 }
 
-/// The built-in language, as [`fixpoint_core`] sees it: constraints over the expressions of an [`Arena`]. The
-/// variables of a constraint are named only as hints: in expressions, they are de Bruijn indices like any binder.
-#[derive(Debug)]
-pub struct Lang;
+newtype_index! {
+    /// A free variable of an [`Arena`]: the variable of a constraint's `forall`.
+    pub struct VarId;
+}
 
-impl ToSmt for Lang {
-    type Var = Symbol;
+/// The built-in language, as [`fixpoint_core`] sees it: constraints over the expressions of the arena, whose
+/// variables are the arena's free variables.
+impl core::Lang for Arena {
+    type Var = VarId;
     type KVar = Symbol;
     type Sort = Sort;
     type Expr = ExprId;
     type Tag = Option<Box<str>>;
+
+    fn as_var(&self, e: &ExprId) -> Option<VarId> {
+        match self.kind(*e) {
+            NodeKind::Var(var) => Some(var),
+            _ => None,
+        }
+    }
 }
 
 /// Prints the expressions and sorts of constraints over the arena.
-impl fixpoint_core::Printer<Lang> for Arena {
-    fn var(&self, v: &Symbol, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{v}")
+impl core::Printer<Arena> for Arena {
+    fn var(&self, v: &VarId, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.var(*v).name)
     }
     fn kvar(&self, k: &Symbol, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{k}")
@@ -87,10 +98,10 @@ impl fixpoint_core::Printer<Lang> for Arena {
     }
 }
 
-/// A variable bound by a quantifier, `let`, `lam` or declaration.
+/// A variable bound by a quantifier, `let`, `lam`, declaration or `forall`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binder {
-    /// Its name, as written; only a hint, since uses are de Bruijn indices.
+    /// Its name, as written; only a hint, since uses are de Bruijn indices or [`VarId`]s.
     pub name: Symbol,
     /// Its sort.
     pub sort: Sort,
@@ -142,8 +153,10 @@ pub enum Lit {
 /// What a node is. The operands, in [`Arena::operands`], are listed for each kind; all other kinds have none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
-    /// The variable bound by the `n`th innermost enclosing binder.
+    /// The variable bound by the `n`th innermost enclosing local binder.
     Bound(u32),
+    /// The variable of a constraint's `forall` ([`Arena::var`]).
+    Var(VarId),
     /// A global ([`Arena::global`]), at the instance of its sort given by `inst`, the sorts of its parameters
     /// ([`Arena::sorts`]).
     Global {
@@ -223,6 +236,8 @@ pub struct Arena {
     binders: Pool<Binder>,
     /// The sorts of instances of globals.
     inst_sorts: Pool<Sort>,
+    /// The free variables: the variables of the constraint's `forall`s.
+    vars: IndexVec<VarId, Binder>,
 }
 
 impl Default for Arena {
@@ -246,6 +261,7 @@ impl Arena {
             operands: Pool::new(),
             binders: Pool::new(),
             inst_sorts: Pool::new(),
+            vars: IndexVec::new(),
         };
         for (sort, kind) in [
             (Sort::INT, SortKind::Int),
@@ -286,6 +302,16 @@ impl Arena {
     /// The sorts of an instance of a [`NodeKind::Global`].
     pub fn sorts(&self, slice: Slice<Sort>) -> &[Sort] {
         &self.inst_sorts[slice]
+    }
+
+    /// The free variable `var`: its name and sort.
+    pub fn var(&self, var: VarId) -> Binder {
+        self.vars[var]
+    }
+
+    /// Adds a free variable.
+    pub(crate) fn push_var(&mut self, binder: Binder) -> VarId {
+        self.vars.push(binder)
     }
 
     /// Pushes a node of `kind` with `operands`.

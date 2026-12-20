@@ -1,55 +1,88 @@
-//! The variables in scope while elaborating: those of the enclosing binders, innermost last.
+//! The variables in scope while elaborating: those of the enclosing binders, innermost last. A binder of an
+//! expression, qualifier, definition or axiom is local, and its uses are de Bruijn indices that count local binders
+//! only; the variable of a constraint's `forall` is a free variable of the arena ([`VarId`]).
 
 use rustc_hash::FxHashMap;
 
-use crate::ir::{Binder, Sort};
+use crate::ir::{Binder, Sort, VarId};
 use crate::symbol::Symbol;
 
 /// The variables bound around what is being elaborated.
 #[derive(Debug, Default)]
 pub(crate) struct Scope {
     /// The binders, innermost last.
-    binders: Vec<Binder>,
-    /// The positions in `binders` of each name, innermost last.
+    entries: Vec<Entry>,
+    /// The positions in `entries` of each name, innermost last.
     by_name: FxHashMap<Symbol, Vec<usize>>,
+    /// The number of local binders in `entries`.
+    locals: usize,
 }
 
-/// A variable in scope.
-pub(crate) struct Local {
-    /// Its de Bruijn index: 0 for the innermost binder.
-    pub(crate) index: u32,
-    /// Its sort.
-    pub(crate) sort: Sort,
+#[derive(Debug)]
+struct Entry {
+    binder: Binder,
+    /// The free variable, for the variable of a `forall`; none for a local binder.
+    var: Option<VarId>,
+    /// The number of local binders before this one.
+    locals_before: usize,
+}
+
+/// What a name in scope refers to.
+pub(crate) enum Lookup {
+    /// A local binder, by its de Bruijn index: 0 for the innermost local binder.
+    Local(u32, Sort),
+    /// The variable of a constraint's `forall`.
+    Free(VarId, Sort),
 }
 
 impl Scope {
-    /// Binds `binder` innermost.
+    /// Binds the local `binder` innermost.
     pub(crate) fn push(&mut self, binder: Binder) {
-        self.by_name
-            .entry(binder.name)
-            .or_default()
-            .push(self.binders.len());
-        self.binders.push(binder);
+        self.push_entry(binder, None);
+        self.locals += 1;
+    }
+
+    /// Binds `binder`, the variable of a constraint's `forall`, innermost, as the free variable `var`.
+    pub(crate) fn push_free(&mut self, binder: Binder, var: VarId) {
+        self.push_entry(binder, Some(var));
+    }
+
+    fn push_entry(&mut self, binder: Binder, var: Option<VarId>) {
+        let position = self.entries.len();
+        self.by_name.entry(binder.name).or_default().push(position);
+        let locals_before = self.locals;
+        self.entries.push(Entry {
+            binder,
+            var,
+            locals_before,
+        });
     }
 
     /// Unbinds the `n` innermost binders, and returns them, innermost last.
     pub(crate) fn pop(&mut self, n: usize) -> Vec<Binder> {
-        let binders = self.binders.split_off(self.binders.len() - n);
-        for binder in &binders {
-            if let Some(positions) = self.by_name.get_mut(&binder.name) {
+        let entries = self.entries.split_off(self.entries.len() - n);
+        for entry in &entries {
+            if let Some(positions) = self.by_name.get_mut(&entry.binder.name) {
                 positions.pop();
             }
+            if entry.var.is_none() {
+                self.locals -= 1;
+            }
         }
-        binders
+        entries.into_iter().map(|e| e.binder).collect()
     }
 
-    /// The innermost variable named `name`, if any.
-    pub(crate) fn lookup(&self, name: Symbol) -> Option<Local> {
+    /// What the innermost binder named `name` binds, if any.
+    pub(crate) fn lookup(&self, name: Symbol) -> Option<Lookup> {
         let &position = self.by_name.get(&name)?.last()?;
-        let index = self.binders.len() - 1 - position;
-        Some(Local {
-            index: u32::try_from(index).expect("fewer than 2^32 binders"),
-            sort: self.binders[position].sort,
+        let entry = &self.entries[position];
+        let sort = entry.binder.sort;
+        Some(match entry.var {
+            Some(var) => Lookup::Free(var, sort),
+            None => {
+                let index = self.locals - 1 - entry.locals_before;
+                Lookup::Local(u32::try_from(index).expect("fewer than 2^32 binders"), sort)
+            }
         })
     }
 }

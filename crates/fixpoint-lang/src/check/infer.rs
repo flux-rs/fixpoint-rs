@@ -9,6 +9,7 @@
 use std::slice;
 
 use super::elab::{NodeSort, Var};
+use super::scope::Lookup;
 use super::{ItemCx, sanitize};
 use crate::ir::{Binder, Sort, SortKind};
 use crate::symbol::{Symbol, sym};
@@ -89,9 +90,16 @@ impl ItemCx<'_> {
 
     /// The variable `x`, the node `id`: bound if in scope, else global, instantiated with fresh variables.
     fn check_var(&mut self, id: NodeId, x: Symbol, span: Span) -> Result<Sort> {
-        if let Some(local) = self.scope.lookup(x) {
-            self.node_vars.insert(id, Var::Local(local.index));
-            return Ok(local.sort);
+        match self.scope.lookup(x) {
+            Some(Lookup::Local(index, sort)) => {
+                self.node_vars.insert(id, Var::Local(index));
+                return Ok(sort);
+            }
+            Some(Lookup::Free(var, sort)) => {
+                self.node_vars.insert(id, Var::Free(var));
+                return Ok(sort);
+            }
+            None => {}
         }
         let Some(global) = self.global_id(x) else {
             return Err(Error::new(span, format!("unbound variable `{x}`")));

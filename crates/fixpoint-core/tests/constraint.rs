@@ -8,19 +8,24 @@ use fixpoint_data_structures::Idx;
 
 use fixpoint_core::{
     Binder, Builder, Constraint, CstrId, Dep, Error, GuardId, HeadId, KVarApp, KVarDecl, KVarId,
-    NodeKind, Pred, Printer, ToSmt,
+    Lang, NodeKind, Pred, Printer,
 };
 
 /// Constraints whose names, sorts, expressions and tags are strings.
 #[derive(Debug)]
 struct S;
 
-impl ToSmt for S {
+impl Lang for S {
     type Var = &'static str;
     type KVar = &'static str;
     type Sort = &'static str;
     type Expr = &'static str;
     type Tag = &'static str;
+
+    /// An expression that is a single word is a variable.
+    fn as_var(&self, e: &&'static str) -> Option<&'static str> {
+        e.chars().all(|c| c.is_ascii_alphanumeric()).then_some(*e)
+    }
 }
 
 /// Prints the strings as they are.
@@ -121,6 +126,30 @@ fn tree() {
     };
     assert_eq!(c.binder(*binder).var, "y");
     assert_eq!(c.binder_node(*binder), fy);
+}
+
+#[test]
+fn variables() {
+    let (c, [fx, _, _, _, fy, _, hb], _) = example();
+    assert_eq!(c.resolve_var(hb, &"x"), Some(binder_of(&c, fx)));
+    assert_eq!(c.resolve_var(hb, &"y"), Some(binder_of(&c, fy)));
+    assert_eq!(c.resolve_var(fx, &"y"), None);
+    assert_eq!(c.as_binder(&S, hb, &"y"), Some(binder_of(&c, fy)));
+    assert_eq!(c.as_binder(&S, hb, &"(= y x)"), None);
+
+    // The variables of the `forall`s are distinct.
+    let mut b = Builder::<S>::new();
+    let h = b.head(Pred::Expr("x"), "").unwrap();
+    let inner = forall(&mut b, "x", h);
+    let outer = forall(&mut b, "x", inner);
+    assert!(matches!(b.finish(outer), Err(Error::DuplicateVar(_))));
+}
+
+fn binder_of(c: &Constraint<S>, n: CstrId) -> fixpoint_core::BinderId {
+    match c.kind(n) {
+        NodeKind::Forall { binder, .. } => *binder,
+        _ => panic!("{n:?} is not a forall"),
+    }
 }
 
 #[test]

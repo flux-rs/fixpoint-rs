@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use fixpoint_core::{Builder, Constraint, Dep, KVarApp, KVarDecl, KVarId, Partition, Pred, ToSmt};
+use fixpoint_core::{Builder, Constraint, Dep, KVarApp, KVarDecl, KVarId, Lang, Partition, Pred};
 use fixpoint_data_structures::Idx;
 use proptest::prelude::*;
 
@@ -10,12 +10,17 @@ use proptest::prelude::*;
 #[derive(Debug)]
 struct S;
 
-impl ToSmt for S {
+impl Lang for S {
     type Var = &'static str;
     type KVar = &'static str;
     type Sort = &'static str;
     type Expr = &'static str;
     type Tag = &'static str;
+
+    /// An expression that is a single word is a variable.
+    fn as_var(&self, e: &&'static str) -> Option<&'static str> {
+        e.chars().all(|c| c.is_ascii_alphanumeric()).then_some(*e)
+    }
 }
 
 /// A head, in tree order: the kvars applied in its hypotheses, and its kvar, if it isn't concrete.

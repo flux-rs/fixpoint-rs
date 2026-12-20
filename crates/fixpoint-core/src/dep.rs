@@ -5,7 +5,7 @@
 
 use fixpoint_data_structures::IndexVec;
 
-use crate::{Constraint, GuardId, HeadId, KVarId, NodeKind, Pred, ToSmt};
+use crate::{Constraint, GuardId, HeadId, KVarId, Lang, NodeKind, Pred};
 
 /// The kvar dependencies of a [`Constraint`]: where each kvar is used, and which kvars flow into which.
 #[derive(Debug)]
@@ -22,7 +22,7 @@ pub struct Dep {
 
 impl Dep {
     /// The dependencies of `cstr`.
-    pub fn new<L: ToSmt>(cstr: &Constraint<L>) -> Dep {
+    pub fn new<L: Lang>(cstr: &Constraint<L>) -> Dep {
         let nkvars = cstr.kvars().len();
         let mut heads = IndexVec::from_elem_n(Vec::new(), nkvars);
         let mut uses = IndexVec::from_elem_n(Vec::new(), nkvars);
@@ -123,7 +123,7 @@ impl Dep {
 }
 
 /// The kvars appearing in `guards`, with their positions.
-fn guard_kvars<L: ToSmt>(guards: &[Pred<L>]) -> impl Iterator<Item = (u32, KVarId)> + '_ {
+fn guard_kvars<L: Lang>(guards: &[Pred<L>]) -> impl Iterator<Item = (u32, KVarId)> + '_ {
     guards.iter().enumerate().filter_map(|(i, g)| match g {
         Pred::KVar(app) => Some((u32::try_from(i).expect("fewer than 2^32 guards"), app.kvar)),
         Pred::Expr(_) => None,

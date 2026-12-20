@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 
 use super::GlobalId;
-use super::{Arena, Binder, ExprId, Lang};
+use super::{Arena, Binder, ExprId};
 use crate::symbol::Symbol;
 
 /// An elaborated task: its arena, and its items, which refer into the arena. Nothing in the arena refers to the
@@ -23,7 +23,7 @@ pub struct Task {
     pub axioms: Vec<Axiom>,
     /// The constraint, with the kvars: the conjunction of the task's `constraint` items, `(and)` if there are none.
     /// A head of several conjuncts is an `and` of heads, one per conjunct, with the same tag.
-    pub constraint: Constraint<Lang>,
+    pub constraint: Constraint<Arena>,
 }
 
 /// A qualifier. Its parameters are bound in the body, the last innermost.

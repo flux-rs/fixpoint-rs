@@ -39,6 +39,7 @@ mod scope;
 mod task;
 mod unify;
 
+use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::ops::{Deref, DerefMut, Range};
 
@@ -66,7 +67,7 @@ pub struct Context {
     /// The kvars, by name.
     kvar_names: FxHashMap<Symbol, core::KVarId>,
     /// The constraint being built, which also declares the kvars.
-    cstr: core::Builder<ir::Lang>,
+    cstr: core::Builder<ir::Arena>,
 }
 
 /// The state of elaborating one item (a definition, qualifier, axiom or constraint): inference, the scope, and what
@@ -94,6 +95,8 @@ pub struct ItemCx<'a> {
     node_binders: NodeMap<Vec<Binder>>,
     /// The integer literals, whose sorts default to `Int`.
     int_lits: Vec<NodeId>,
+    /// The variables of the constraint's `forall`s, in the order the check step binds them, for the build step.
+    forall_vars: VecDeque<ir::VarId>,
 }
 
 impl Default for Context {
@@ -196,6 +199,7 @@ impl<'a> ItemCx<'a> {
             node_calls: NodeMap::new(nodes.clone()),
             node_binders: NodeMap::new(nodes),
             int_lits: Vec::new(),
+            forall_vars: VecDeque::new(),
         }
     }
 }

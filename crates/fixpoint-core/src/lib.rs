@@ -1,7 +1,8 @@
-//! Horn constraint solving: the [`ToSmt`] trait, the constraint tree ([`Constraint`]), the dependencies between
+//! Horn constraint solving: the [`Lang`] trait, the constraint tree ([`Constraint`]), the dependencies between
 //! kvars ([`Dep`]), and their partition into cut and acyclic kvars ([`Partition`]).
 
 use std::fmt::Debug;
+use std::hash::Hash;
 
 mod constraint;
 mod dep;
@@ -14,11 +15,14 @@ pub use constraint::{
 pub use dep::Dep;
 pub use partition::Partition;
 
-/// A client's language: the types of what a [`Constraint`] holds without looking inside. Methods to encode them
-/// into SMT come with the algorithms that need them.
-pub trait ToSmt {
-    /// The name of a variable bound by a `forall` of the constraint.
-    type Var: Debug;
+/// A client's language: the types of what a [`Constraint`] holds, and the little the core needs to know about them.
+/// It is implemented by whatever the client needs to look inside its expressions (such as the arena they live in):
+/// the core's algorithms take a value of it alongside the constraint. Methods to encode into SMT come with the
+/// algorithms that need them.
+pub trait Lang {
+    /// A variable, as bound by a `forall` of the constraint. The `forall`s of a constraint bind distinct
+    /// variables, so a variable names its `forall` wherever it is used.
+    type Var: Clone + Eq + Hash + Debug;
     /// The name of a kvar.
     type KVar: Debug;
     /// A sort, of binders and of the arguments of kvars.
@@ -27,6 +31,9 @@ pub trait ToSmt {
     type Expr: Debug;
     /// What names a head in reports.
     type Tag: Debug;
+
+    /// Checks whether the expression `e` is a variable. If it is, returns it.
+    fn as_var(&self, e: &Self::Expr) -> Option<Self::Var>;
 }
 
 /// Result type of this crate.

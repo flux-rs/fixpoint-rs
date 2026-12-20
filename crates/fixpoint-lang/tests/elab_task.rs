@@ -6,7 +6,7 @@ mod common;
 
 use fixpoint_core::{Constraint, CstrId, Dep, NodeKind, Partition, Pred};
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{Lang, Task};
+use fixpoint_lang::ir::{Arena, Task};
 use fixpoint_lang::syntax::parse;
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
@@ -41,7 +41,7 @@ fn push_preds(task: &Task, node: CstrId, out: &mut Vec<String>) {
 }
 
 /// The predicate `p`, printed.
-fn pred(task: &Task, p: &Pred<Lang>) -> String {
+fn pred(task: &Task, p: &Pred<Arena>) -> String {
     let arena = &task.arena;
     match p {
         Pred::Expr(e) => arena.display(*e).to_string(),
@@ -87,7 +87,7 @@ fn corpus() {
 
 /// The dependencies of `c` agree with its heads: a kvar in the hypotheses of a head of `k` flows into `k`, and the
 /// heads and uses of each kvar apply it. Every kvar is cut or acyclic.
-fn check_dep(c: &Constraint<Lang>) {
+fn check_dep(c: &Constraint<Arena>) {
     let dep = Dep::new(c);
     for k in c.kvars() {
         for &h in dep.heads(k) {
@@ -112,9 +112,9 @@ fn constraint_tree() {
     let task = elaborate(src).unwrap();
     let c = &task.constraint;
     let printed = c.display(c.root(), &task.arena).to_string();
-    // Bound variables are printed as de Bruijn indices.
+    // The variables of `forall`s are free variables of the arena, printed by name.
     let expected = concat!(
-        "(and (forall ((x Int)) (=> ($k ^0) (and (tag (> ^0 0) \"t\") (tag ($k ^0) \"t\")))) ",
+        "(and (forall ((x Int)) (=> ($k x) (and (tag (> x 0) \"t\") (tag ($k x) \"t\")))) ",
         "(tag ($k 1) _))",
     );
     assert_eq!(printed, expected);
@@ -146,22 +146,57 @@ fn corpus_errors() {
     }
 }
 
-/// The variable of a `forall` is bound in its body, guards included, its de Bruijn index counting the binders of
-/// constraints and expressions alike.
+/// The variable of a `forall` is bound in its body, guards included, as a free variable of the arena: de Bruijn
+/// indices count only the binders local to an expression.
 #[test]
 fn constraint_binders() {
     let src = "(constraint (forall ((x Int)) (=> ((> x 0))
         (and (forall ((y Int)) (=> ((= y x)) ((exists ((z Int)) (< (+ x y) z)))))
              ((> x 1))))))";
     let printed = [
-        "(> ^0 0)",
-        "(= ^0 ^1)",
-        "(exists ((z Int)) (< (+ ^2 ^1) ^0))",
-        "(> ^0 1)",
+        "(> x 0)",
+        "(= y x)",
+        "(exists ((z Int)) (< (+ x y) ^0))",
+        "(> x 1)",
     ];
     assert_eq!(preds(src), printed);
     let src = "(constraint (and (forall ((x Int)) ((> x 0))) ((> x 1))))";
     assert_eq!(error(src), "1:51: unbound variable `x`");
+}
+
+/// Each `forall` has a variable of its own, even when its name shadows another, and an argument that is just a
+/// variable resolves, in the core, to the `forall` that binds it.
+#[test]
+fn constraint_vars() {
+    let src = "(var $k (Int Int))
+        (constraint (forall ((x Int)) (forall ((x Int)) ($k x 1))))";
+    let task = elaborate(src).unwrap();
+    let c = &task.constraint;
+    let head = c.head(c.heads().next().unwrap());
+    // The foralls above the head, innermost first.
+    let binders: Vec<_> = c
+        .ancestors(head.node)
+        .filter_map(|n| match c.kind(n) {
+            NodeKind::Forall { binder, .. } => Some(*binder),
+            _ => None,
+        })
+        .collect();
+    let [inner, outer] = binders[..] else {
+        panic!("two foralls")
+    };
+    assert_ne!(c.binder(inner).var, c.binder(outer).var);
+    let Pred::KVar(app) = &head.pred else {
+        panic!("a kvar head")
+    };
+    assert_eq!(
+        c.as_binder(&task.arena, head.node, &app.args[0]),
+        Some(inner)
+    );
+    assert_eq!(c.as_binder(&task.arena, head.node, &app.args[1]), None);
+    assert_eq!(
+        c.resolve_var(c.binder_node(outer), &c.binder(inner).var),
+        None
+    );
 }
 
 /// Guards and heads are Booleans; the arguments of a kvar are at the sorts of its declaration.
@@ -169,7 +204,7 @@ fn constraint_binders() {
 fn constraint_preds() {
     let src = "(var $k (Int Real))
         (constraint (forall ((x Int)) (=> ($k x 1) ($k 1 1.5))))";
-    assert_eq!(preds(src), ["($k ^0 1)", "($k 1 1.5)"]);
+    assert_eq!(preds(src), ["($k x 1)", "($k 1 1.5)"]);
     let src = "(var $k (Int Real))\n(constraint (forall ((x Int)) ($k 1 x)))";
     assert_eq!(error(src), "2:37: cannot unify `Int` with `Real`");
     let src = "(constraint (forall ((x Int)) (=> (x) ((> x 0)))))";

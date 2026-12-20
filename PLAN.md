@@ -580,7 +580,10 @@ Kvars with no remaining heads are solved to `false`.
 - `ρ(κ)` for both paddings (1.5): the LCA of the occurrences, then for `Explicit` the walk down from the root that
   stops at the first binder that isn't passed. Linear in the arguments of the occurrences and the depth of the LCA.
   **Done** (`Scope`).
-- `Padding`, and `Solutions`: cubes as node ids plus `ρ(κ)`. No expressions are copied.
+- `Padding`, and `AcyclicSolutions`: the solution of an acyclic kvar is one cube per head, read off the path from
+  the head up to `ρ(κ)`, borrowed from the constraint. Its free variables are the binders above `ρ(κ)`. Guards that
+  apply other kvars stay applications. No expressions are copied. **Done.** Clients will be able to fold a solution
+  into their own language (not implemented yet).
 - A reference encoder that expands solutions naively. Slow, but simple enough to be obviously right; kept for tests.
 
 *Refs:* paper `Scope`, `Sol`, `Elim`; LF `Horn/Transformations.hs`, `Solver/Eliminate.hs`.

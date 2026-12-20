@@ -4,7 +4,10 @@
 
 mod common;
 
-use fixpoint_core::{Constraint, CstrId, Dep, Lang, NodeKind, Padding, Partition, Pred, Scope};
+use fixpoint_core::{
+    AcyclicSolutions, Constraint, CstrId, Dep, KVarId, Lang, NodeKind, Padding, Partition, Pred,
+    Scope,
+};
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{Arena, Task};
 use fixpoint_lang::syntax::parse;
@@ -131,12 +134,41 @@ fn check_scope(task: &Task) {
                 app.args.iter().map(|a| task.arena.as_var(a)).collect()
             })
             .collect();
+        check_solution(c, &dep, &explicit, k);
+        check_solution(c, &dep, &scope, k);
         for b in explicit.shared(c, k) {
             let arity = occurrences[0].len();
             let var = Some(c.binder(b).var);
             let agreed = (0..arity).any(|i| occurrences.iter().all(|args| args[i] == var));
             assert!(agreed);
         }
+    }
+}
+
+/// The solution of the acyclic kvar `k` has a cube for each of its heads, which binds only variables bound on the
+/// head's path, and none of the solution's free variables.
+fn check_solution(c: &Constraint<Arena>, dep: &Dep, scope: &Scope, k: KVarId) {
+    let partition = Partition::new(c, dep, true);
+    let solutions = AcyclicSolutions::new(c, dep, &partition, scope);
+    let Some(solution) = solutions.solution(k) else {
+        assert!(partition.is_cut(k));
+        return;
+    };
+    assert_eq!(solution.cubes.len(), dep.heads(k).len());
+    let shared: Vec<_> = solutions.shared(k).map(|b| c.binder(b).var).collect();
+    for cube in &solution.cubes {
+        let node = c.head(cube.head).node;
+        let on_path: Vec<_> = c
+            .ancestors(node)
+            .filter_map(|n| match c.kind(n) {
+                NodeKind::Forall { binder, .. } => Some(c.binder(*binder).var),
+                _ => None,
+            })
+            .collect();
+        for b in &cube.exists {
+            assert!(on_path.contains(&b.var) && !shared.contains(&b.var));
+        }
+        assert_eq!(cube.exists.len() + shared.len(), on_path.len());
     }
 }
 

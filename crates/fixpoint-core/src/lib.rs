@@ -1,12 +1,13 @@
 //! Horn constraint solving: the [`Lang`] trait, the constraint tree ([`Constraint`]), the dependencies between
-//! kvars ([`Dep`]), their partition into cut and acyclic kvars ([`Partition`]), and the scope of each kvar
-//! ([`Scope`]).
+//! kvars ([`Dep`]), their partition into cut and acyclic kvars ([`Partition`]), the scope of each kvar
+//! ([`Scope`]), and the solutions of the acyclic kvars ([`AcyclicSolutions`]).
 
 use std::fmt::Debug;
 use std::hash::Hash;
 
 mod constraint;
 mod dep;
+mod elim;
 mod partition;
 mod scope;
 
@@ -15,6 +16,7 @@ pub use constraint::{
     KVarId, NodeKind, Pred, Printer,
 };
 pub use dep::Dep;
+pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
 pub use partition::Partition;
 pub use scope::{Padding, Scope};
 

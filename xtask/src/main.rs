@@ -73,11 +73,11 @@ fn main() -> Result<()> {
     let mut features = Vec::new();
     if !flags.no_z3 {
         z3(root)?;
-        features.push("fixpoint-smt/z3-bindings");
+        features.push("fixpoint-cli/z3-api");
     }
     if !flags.no_cvc5 {
         cvc5(root)?;
-        features.push("fixpoint-smt/cvc5-bindings");
+        features.push("fixpoint-cli/cvc5-api");
     }
 
     let mut cargo = Command::new("cargo");

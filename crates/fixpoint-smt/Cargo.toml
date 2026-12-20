@@ -11,9 +11,9 @@ workspace = true
 
 [features]
 # The z3 bindings backend; see `src/z3.rs` for how libz3 is found.
-z3-bindings = ["dep:z3-sys"]
+z3-api = ["dep:z3-sys"]
 # The cvc5 bindings backend; see `src/cvc5.rs` for how libcvc5 is found.
-cvc5-bindings = ["dep:cvc5-sys"]
+cvc5-api = ["dep:cvc5-sys"]
 
 [dependencies]
 indexmap.workspace = true

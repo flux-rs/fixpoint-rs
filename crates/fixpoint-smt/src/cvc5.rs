@@ -3,7 +3,7 @@
 //!
 //! # Building
 //!
-//! The `cvc5-bindings` feature links cvc5 statically (cvc5-sys's `static` feature), from the libraries and headers
+//! The `cvc5-api` feature links cvc5 statically (cvc5-sys's `static` feature), from the libraries and headers
 //! of a cvc5 release archive: `CVC5_LIB_DIR` names its `lib` directory. Without it, cvc5-sys clones cvc5 and builds
 //! it from source, which takes long. Building the bindings also needs libclang.
 //!

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
 use fixpoint_core::verify;
 use fixpoint_data_structures::Idx;
@@ -43,6 +43,10 @@ struct Args {
     /// A file that gets every command sent to the solver, and its answers.
     #[arg(long, value_name = "PATH")]
     transcript: Option<PathBuf>,
+    /// Runs the solver through its library API, inside this process, rather than as a separate process. The
+    /// solver's API must be built in, with the feature `z3-api` or `cvc5-api`.
+    #[arg(long, conflicts_with_all = ["solver_path", "transcript"])]
+    api: bool,
 }
 
 /// A solver the tool can run.
@@ -86,17 +90,43 @@ fn run(args: Args) -> Result<bool> {
     for o in overrides.into_iter().flatten() {
         task.options.set(o);
     }
-    let dialect = match args.solver {
-        SolverName::Z3 => Dialect::Z3,
-        SolverName::Cvc5 => Dialect::Cvc5,
+    let timeout = args.timeout.map(Duration::from_secs);
+    let failed = match (args.solver, args.api) {
+        (solver, false) => {
+            let dialect = match solver {
+                SolverName::Z3 => Dialect::Z3,
+                SolverName::Cvc5 => Dialect::Cvc5,
+            };
+            let config = ProcessConfig {
+                path: args.solver_path,
+                timeout,
+                transcript: args.transcript,
+                ..ProcessConfig::new(dialect)
+            };
+            ProcessSolver::new(TermArena::new(), &config)
+                .map_err(EncodeError::from)
+                .and_then(|mut s| verify_task(&task, &mut s))
+        }
+        #[cfg(feature = "z3-api")]
+        (SolverName::Z3, true) => fixpoint_smt::Z3Cx::with(|cx| {
+            let mut s = fixpoint_smt::Z3Solver::new(cx, timeout)?;
+            verify_task(&task, &mut s)
+        }),
+        #[cfg(feature = "cvc5-api")]
+        (SolverName::Cvc5, true) => fixpoint_smt::Cvc5Cx::with(|cx| {
+            let mut s = fixpoint_smt::Cvc5Solver::new(cx, timeout)?;
+            verify_task(&task, &mut s)
+        }),
+        #[allow(unreachable_patterns)]
+        (solver, true) => {
+            let name = solver.to_possible_value().expect("no value is skipped");
+            let name = name.get_name();
+            bail!(
+                "this build can't run {name} through its API; build fixpoint-cli with the feature `{name}-api`"
+            )
+        }
     };
-    let config = ProcessConfig {
-        path: args.solver_path,
-        timeout: args.timeout.map(Duration::from_secs),
-        transcript: args.transcript,
-        ..ProcessConfig::new(dialect)
-    };
-    let failed = verify_task(&task, &config).map_err(|err| match err {
+    let failed = failed.map_err(|err| match err {
         EncodeError::Unsupported {
             span: Some(span), ..
         } => at(syntax::Error::new(span, err.to_string())),
@@ -113,10 +143,9 @@ fn run(args: Args) -> Result<bool> {
     Ok(false)
 }
 
-/// Solves `task` in a solver process started with `config`. Returns how each head that doesn't hold is named: by its
+/// Solves `task` in `solver`, which has nothing declared yet. Returns how each head that doesn't hold is named: by its
 /// tag, or by its position among the heads if it has none.
-fn verify_task(task: &Task, config: &ProcessConfig) -> Result<Vec<String>, EncodeError> {
-    let mut solver = ProcessSolver::new(TermArena::new(), config)?;
+fn verify_task<S: Solver>(task: &Task, solver: &mut S) -> Result<Vec<String>, EncodeError> {
     let (mut to_smt, assertions) = ArenaToSmt::new(task, solver.cx())?;
     for a in assertions {
         solver.assert(a)?;
@@ -127,7 +156,7 @@ fn verify_task(task: &Task, config: &ProcessConfig) -> Result<Vec<String>, Encod
         c,
         &task.qualifiers,
         &task.options.config(),
-        &mut solver,
+        solver,
         &mut to_smt,
     )?;
     let names = outcome.failed.iter().map(|&h| match &c.head(h).tag {

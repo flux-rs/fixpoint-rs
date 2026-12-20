@@ -9,7 +9,7 @@
 //! theory sorts and operators contain neither `$` nor `!`, so no symbols clash.
 
 mod arena;
-#[cfg(feature = "cvc5-bindings")]
+#[cfg(feature = "cvc5-api")]
 #[allow(unsafe_code)]
 mod cvc5;
 mod cx;
@@ -18,12 +18,12 @@ mod process;
 mod solver;
 #[cfg(test)]
 mod test_util;
-#[cfg(feature = "z3-bindings")]
+#[cfg(feature = "z3-api")]
 #[allow(unsafe_code)]
 mod z3;
 
 pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
-#[cfg(feature = "cvc5-bindings")]
+#[cfg(feature = "cvc5-api")]
 pub use cvc5::{Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
 pub use cx::{
     DataCtor, DataCtorDef, DatatypeDef, EncodeCx, FieldSort, Lit, Op, Quantifier, SortDesc,
@@ -31,7 +31,7 @@ pub use cx::{
 pub use print::Names;
 pub use process::{Dialect, ProcessConfig, ProcessSolver};
 pub use solver::{SatResult, Solver, Term};
-#[cfg(feature = "z3-bindings")]
+#[cfg(feature = "z3-api")]
 pub use z3::{Z3Cx, Z3Fun, Z3Solver, Z3Sort, Z3SortCtor, Z3Term};
 
 /// Errors of this crate.
@@ -68,11 +68,11 @@ pub enum Error {
     #[error("variable `{0}` is used outside its binder")]
     Unbound(String),
     /// z3 rejected a term or declaration.
-    #[cfg(feature = "z3-bindings")]
+    #[cfg(feature = "z3-api")]
     #[error("z3: {0}")]
     Z3(String),
     /// cvc5 rejected a term or declaration, or would wrongly accept it.
-    #[cfg(feature = "cvc5-bindings")]
+    #[cfg(feature = "cvc5-api")]
     #[error("cvc5: {0}")]
     Cvc5(String),
     /// [`Solver::pop`] with no open scope.

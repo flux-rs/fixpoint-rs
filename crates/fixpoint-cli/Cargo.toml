@@ -9,6 +9,12 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Run z3 through its API, with `--api` (the z3 bindings of fixpoint-smt).
+z3-api = ["fixpoint-smt/z3-api"]
+# Run cvc5 through its API, with `--api` (the cvc5 bindings of fixpoint-smt).
+cvc5-api = ["fixpoint-smt/cvc5-api"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true

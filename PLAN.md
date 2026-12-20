@@ -413,7 +413,7 @@ times is printed once; z3 and cvc5 accept the output.
 
 Done right after S1, to check that `EncodeCx` works on a backend with its own terms before anything builds on it.
 
-- Cargo feature `z3-bindings` of `fixpoint-smt`, off by default, using `z3-sys`. Implements `EncodeCx` by building z3
+- Cargo feature `z3-api` of `fixpoint-smt`, off by default, using `z3-sys`. Implements `EncodeCx` by building z3
   ASTs directly, with no arena and no translation: a term is a `Z3_ast` pointer, which z3's hash-consing makes equal
   for equal terms. The context isn't reference counted (`Z3_mk_context`): every AST lives until the context is
   deleted (1.4, lifetime), so a pointer is never reused while handles to it exist. Solvers, params and models are
@@ -442,7 +442,7 @@ not worked around.
 
 The same as S4 for cvc5, so that both solvers can be used without a process.
 
-- Cargo feature `cvc5-bindings` of `fixpoint-smt`, off by default, using `cvc5-sys` (cvc5's official crate, whose
+- Cargo feature `cvc5-api` of `fixpoint-smt`, off by default, using `cvc5-sys` (cvc5's official crate, whose
   bindings are generated from cvc5's C API header). Implements `EncodeCx` by building cvc5 terms directly: a term
   is a `Cvc5Term`, hash-consed by cvc5's term manager. Terms are never released before the term manager is dropped.
 - As in S4: `SortDesc` and `Op` variants mapped to cvc5's kinds and sorts, handles tied to their term manager by a
@@ -850,9 +850,11 @@ them before handing the solver to the core. **Done** with L5.
   The file's `set-option`s (L2) apply too, and the command line overrides them. Exit codes: 0 safe, 1 unsafe, 2 error.
 - Elimination of the kvars that aren't cut is on by default (`:eliminate-non-cut`); off, every kvar is solved by
   predicate abstraction.
-- **The CLI is done**, with clap, on the process backend: `--solver z3|cvc5`, `--solver-path`, `--timeout` (seconds),
+- **The CLI is done**, with clap: `--solver z3|cvc5`, `--solver-path`, `--timeout` (seconds),
   `--eliminate-non-cut`, `--padding`, `--higher-order-qualifiers` (values as in `set-option`, parsed by
-  `TaskOption::parse`) and `--transcript`. It prints `safe`, or `unsafe` and the failing heads by tag. Tested in
+  `TaskOption::parse`) and `--transcript`. `--api` runs the solver through its library API instead, if the CLI
+  is built with the feature `z3-api` or `cvc5-api` (the bindings of S4, S5); it conflicts with `--solver-path` and
+  `--transcript`. It prints `safe`, or `unsafe` and the failing heads by tag. Tested in
   `crates/fixpoint-cli/tests/cli.rs`. The harness is not done yet.
 - The harness runs every test file on z3 and cvc5 and compares the **outcome kind**. It passes no options: files set
   their own. Files that need an unmerged task (F5, F6, L6, L7) go in `tests/horn/pending/`, and the harness fails if

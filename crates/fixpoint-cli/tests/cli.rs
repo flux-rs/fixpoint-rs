@@ -59,3 +59,39 @@ fn errors() {
         "{out}"
     );
 }
+
+/// `--api` runs a solver through its API, if it is built in.
+#[test]
+fn api() {
+    for (solver, built_in) in [
+        ("z3", cfg!(feature = "z3-api")),
+        ("cvc5", cfg!(feature = "cvc5-api")),
+    ] {
+        let (code, out) = fixpoint(&["--api", "--solver", solver, "pos/icfp17-ex1.smt2"]);
+        if !built_in {
+            let msg = format!(
+                "fixpoint: this build can't run {solver} through its API; build fixpoint-cli with the feature \
+                 `{solver}-api`\n"
+            );
+            assert_eq!((code, out), (2, msg));
+            continue;
+        }
+        assert_eq!((code, out.as_str()), (0, "safe\n"), "{solver}");
+        let (code, out) = fixpoint(&["--api", "--solver", solver, "neg/axiom00.smt2"]);
+        assert_eq!(code, 1, "{solver}");
+        assert!(out.starts_with("unsafe\n"), "{solver}: {out}");
+    }
+}
+
+/// A solver run through its API has no binary and no transcript.
+#[test]
+fn api_conflicts() {
+    for flag in ["--solver-path", "--transcript"] {
+        let (code, out) = fixpoint(&["--api", flag, "x", "pos/icfp17-ex1.smt2"]);
+        assert_eq!(code, 2);
+        assert!(
+            out.starts_with("error: the argument '--api' cannot be used with"),
+            "{out}"
+        );
+    }
+}

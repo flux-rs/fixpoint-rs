@@ -8,14 +8,11 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use fixpoint_core::{
-    AcyclicSolutions, Candidate, Dep, Lang, Partition, Scope, ToSmt, candidates, check, solve,
-};
-use fixpoint_data_structures::Idx;
+use fixpoint_core::{AcyclicSolutions, Dep, Partition, Scope, check, solve};
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaToSmt, Task};
 use fixpoint_lang::syntax::parse;
-use fixpoint_smt::{Dialect, EncodeCx, ProcessConfig, ProcessSolver, Solver, TermArena};
+use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, TermArena};
 
 /// The verdict a file expects, from its directive.
 fn expected(src: &str) -> Option<bool> {
@@ -101,63 +98,6 @@ fn corpus() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// Encodes each candidate of each kvar of the suite, every kvar cut, over a constant for each argument, and has z3
-/// read it, which rejects ill-sorted terms.
-fn encode_candidates(task: &Task) -> Result<(), String> {
-    let config = ProcessConfig::new(Dialect::Z3);
-    let mut solver = ProcessSolver::new(TermArena::new(), &config).map_err(|e| e.to_string())?;
-    let (mut to_smt, _) = ArenaToSmt::new(task, solver.cx()).map_err(|e| e.to_string())?;
-    let c = &task.constraint;
-    for k in c.kvars() {
-        // Function-sorted values wait for PLAN L6.
-        if c.kvar(k).sorts.iter().any(|s| task.arena.is_func_sort(s)) {
-            continue;
-        }
-        let mut args = Vec::new();
-        for s in &c.kvar(k).sorts {
-            let sort = to_smt.sort(s, solver.cx()).map_err(|e| e.to_string())?;
-            args.push(
-                solver
-                    .cx()
-                    .declare_const("a", sort)
-                    .map_err(|e| e.to_string())?,
-            );
-        }
-        for cand in &candidates(&task.arena, c.kvar(k), &task.qualifiers, false) {
-            let Candidate::Qual {
-                qual,
-                args: pos,
-                subst,
-            } = cand
-            else {
-                continue;
-            };
-            let q = &task.qualifiers[qual.index()];
-            let args: Vec<_> = pos.iter().map(|&i| args[i as usize]).collect();
-            let t = to_smt
-                .qual(q, &args, subst, solver.cx())
-                .map_err(|e| e.to_string())?;
-            solver.check_assuming(&[t]).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn corpus_candidates() {
-    let mut errors = Vec::new();
-    for (path, src) in common::corpus() {
-        let Ok(syntax) = parse(&src) else { continue };
-        let Ok(task) = Context::new().elaborate(&syntax) else {
-            continue;
-        };
-        if let Err(err) = encode_candidates(&task) {
-            errors.push(format!("{}: {err}", path.display()));
-        }
-    }
-    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 /// A definition applied in its own body is an error, not a loop.

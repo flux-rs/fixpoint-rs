@@ -31,8 +31,8 @@ certificates.
 crates/
   fixpoint-smt/    EncodeCx trait, term arena and printer, solver trait, z3/cvc5 process backends, z3 and cvc5
                    bindings (features)
-  fixpoint-core/   Embedding trait, constraint tree, graph, zap (fusion), fix (predicate abstraction), driver
-  fixpoint-lang/   built-in language: .smt2 parser, sorts, sort checking/elaboration, impl of Embedding
+  fixpoint-core/   Lang trait, constraint tree, graph, zap (fusion), fix (predicate abstraction), driver
+  fixpoint-lang/   built-in language: .smt2 parser, sorts, sort checking/elaboration, impl of Lang
   fixpoint-cli/    the `fixpoint` binary and the regression harness
 ```
 
@@ -62,23 +62,29 @@ crates/
 c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. c | guards → c        guard ::= p | κ(e..)
 ```
 
-- `Constraint<E: Embedding>` owns flat vectors indexed by `NodeId`, `BinderId`, `KVarId`, `HeadId`. Nodes store their
+- `Constraint<L: Lang>` owns flat vectors indexed by `CstrId`, `BinderId`, `KVarId`, `HeadId`. Nodes store their
   parent, depth and pre/post-order numbers, so ancestor tests are O(1) and paths need no allocation.
 - It is **immutable once built**. Passes return side tables indexed by id (sets, assignments, solutions), not
   modified copies. "Eliminated" and "sliced away" are bitsets.
-- Construction goes through a builder that maps client variables to `BinderId`s and rejects unbound variables,
-  wrong kvar arity and argument sort mismatches.
+- Construction goes through a builder. `finish` rejects a node with two parents, a node the root doesn't reach, an
+  undeclared kvar, wrong kvar arity, and two `forall`s that bind the same variable.
+- **The variables of the `forall`s are distinct.** A variable then names its binder wherever it is used, so
+  `Constraint::resolve_var` is a hash lookup plus an ancestor test, with no walk up the path. Without this, computing
+  `ρ(κ)` (1.5) would be quadratic in the depth. The lang meets it by giving each `forall` a fresh variable (L4); a
+  client like flux must name its binders apart.
 - Kvar declaration: name, argument sorts, and `self_args: usize`, with `0 <= self_args <= arity`.
 
 ## 1.4 Abstracting over expressions and names
 
-This is the most important interface. An `Embedding` describes the client's expression language and how to encode
-it into SMT; an `EncodeCx` is what it encodes into, provided by the solver backend (S1, S4, S5). Sketch; C1 settles the
-exact form of `Embedding`, S1 that of `EncodeCx`:
+This is the most important interface. A `Lang` describes the client's expression language and how to encode it into
+SMT; an `EncodeCx` is what it encodes into, provided by the solver backend (S1, S4, S5). `Lang` is implemented by
+whatever the client needs to look inside its expressions (the lang implements it on its `Arena`), and the core's
+algorithms take a `&L` alongside the `Constraint<L>`. Its methods are added as the algorithms that need them are
+written; so far it has the associated types and `as_var`. The rest is a sketch, and S1 settles the form of `EncodeCx`:
 
 ```rust
-trait Embedding {
-    type Var:  Clone + Eq + Hash;   // free variables: constraint binders, qualifier parameters, globals
+trait Lang {
+    type Var:  Clone + Eq + Hash;   // the variable of a constraint `forall`; distinct per `forall` (1.3)
     type Local: Clone + Eq;         // variables bound inside an expression; () with de Bruijn indices
     type KVar: Clone + Eq + Hash;
     type Sort: Clone + Eq + Hash;
@@ -91,13 +97,14 @@ trait Embedding {
     fn preamble<C: EncodeCx>(&self, cx: &mut C) -> Result<Vec<C::Term>>;
     fn encode_sort<C: EncodeCx>(&self, s: &Self::Sort, cx: &mut C) -> Result<C::Sort>;
     fn encode_expr<C: EncodeCx>(&self, e: &Self::Expr, env: &mut Env<Self, C>, cx: &mut C) -> Result<C::Term>;
-    fn free_vars(&self, e: &Self::Expr, f: &mut dyn FnMut(&Self::Var));
+    /// Checks whether the expression `e` is a variable. If it is, returns it. Used to compute `ρ(κ)` (1.5).
+    fn as_var(&self, e: &Self::Expr) -> Option<Self::Var>;
     /// One-way matching of a qualifier parameter sort against an actual sort.
     fn match_sort(&self, pat: &Self::Sort, s: &Self::Sort, su: &mut Self::SortSubst) -> bool;
 }
 
 /// Only needed for scraping and for wildcard (literal) qualifier parameters.
-trait Inspect: Embedding { /* conjuncts(e), literals(e), build a qualifier body from an expression */ }
+trait Inspect: Lang { /* conjuncts(e), literals(e), build a qualifier body from an expression */ }
 
 /// Implemented by each solver backend (in fixpoint-smt): building terms and sorts, declarations, theory operations in
 /// the backend's dialect.
@@ -159,7 +166,7 @@ Rules that follow:
 7. **Every `EncodeCx` method returns `Result`.** A backend that checks sorts as it builds (S4, S5) returns an
    ill-sorted term as an error where it is built, and so do failed calls into a solver's API. The process backends
    check less: an ill-sorted term fails when the solver reads it (S2). Ill-sorted terms are a bug in the
-   `Embedding`.
+   `Lang`.
 8. **Binders take closures.** `quant` and `apply_def` make terms for the bound positions and call a closure that
    builds the body over them, so each backend chooses to bind or to inline: the process backends print a quantifier
    and, the first time a definition is applied, a `define-fun`; the z3 bindings expand a definition by calling the
@@ -167,7 +174,7 @@ Rules that follow:
 
 `EncodeCx` is a trait rather than a struct so that each backend builds terms in its own representation, with no
 translation step: the process backends (S2) use a hash-consed arena (`TermId`) that they print, and the z3 and cvc5
-bindings (S4, S5) build the solver's own terms directly, relying on its hash-consing. `Embedding` itself is not
+bindings (S4, S5) build the solver's own terms directly, relying on its hash-consing. `Lang` itself is not
 generic; its encoding methods are, so the core is monomorphized once per backend.
 
 `EncodeCx` contains no solver operations (those are S2's `Solver`) and no core state (that goes in `Env`, which the
@@ -183,17 +190,37 @@ is left out until profiling asks for it.
 
 ## 1.5 Fusion and padding
 
-For an acyclic kvar `κ`, the solution has one **cube** for each head `κ(t1..tn)`: the binders and guards on that
-head's path, plus `z_i = t_i`. Cubes refer to tree nodes by id; nothing is copied.
+For an acyclic kvar `κ`, the solution has one **cube** for each head `κ(t1..tn)`. Both paddings build cubes the same
+way, from a node `ρ(κ)` on the path from the root to the lowest common ancestor (LCA) of `κ`'s occurrences (a guard
+occurrence is at its implication node). Given `ρ(κ)`, the cube of a head is the paper's `Sol(κ, c↓ρ)`:
 
-Padding decides which of those binders are *shared* with a use site instead of being existentially quantified:
+- **Binders above `ρ(κ)` are shared** with the use site, and their guards are left out. Every use is below `ρ(κ)`, so
+  those guards already hold there.
+- **Binders between `ρ(κ)` and the head are existential**, and their guards are kept.
+- **Each argument gives `z_i = t_i`.** The encoder skips the equality when both sides are the same term (1.4, rule 5).
 
-- **`Padding::Explicit` (default).** Every binder in the cube is existential. `κ` carries information only through
-  its declared arguments. This is the standard CHC meaning.
-- **`Padding::Scope`.** Binders in `Scope(κ)`, the longest path prefix common to all occurrences of `κ`, keep their
-  identity. This is equivalent to adding them all as arguments, and is what LF does.
+Cubes refer to tree nodes by id; nothing is copied. Padding only decides `ρ(κ)`:
 
-The difference is observable. This is *safe* in LF and must be *unsafe* with `Explicit`:
+- **`Padding::Explicit` (default).** Walk down from the root towards the LCA, one `forall` at a time. Stop at the
+  first binder that some occurrence of `κ` doesn't pass in the right position. `ρ(κ)` is where the walk stops.
+  The right position is: the binders above `ρ(κ)`, innermost first, are exactly the last arguments. Arguments are
+  recognised with `Lang::as_var` and `Constraint::resolve_var`.
+
+  Every shared binder is passed as itself at every occurrence. Sharing it is then the same as equating it, so this
+  is the standard CHC meaning: `κ` carries information only through its declared arguments. A binder that some
+  occurrence doesn't pass ends up below `ρ(κ)` and is existential. The result is correct for any input; input that
+  isn't well-scoped only costs more.
+- **`Padding::Scope`.** `ρ(κ)` is the LCA. The binders above it are shared whether they are passed or not. This is
+  equivalent to adding them all as arguments, and is what LF does (`kvScopes` in `Solver/Eliminate.hs`, `cubePred`
+  in `Solver/Solution.hs`).
+
+**Well-scoped input**, as in the paper, is input on which every occurrence of `κ` ends in exactly the binders above
+the LCA. There the two paddings coincide, in meaning and in cost, and the trailing equalities are all skipped, which
+gives the paper's `rank(κ)` for free. flux produces well-scoped constraints. Off well-scoped input, `Scope` can prove
+more than `Explicit`: it shares binders the arguments don't pass.
+
+The difference is observable. This is *safe* in LF and must be *unsafe* with `Explicit`, because `x` is above the
+LCA but not passed:
 
 ```
 (var $k (Int))
@@ -207,7 +234,8 @@ ran LF on the result (`experiments/02-padding`). Exactly two verdicts changed: `
 `pos/icfp17-ex2.smt2`. Those two need `Padding::Scope`, which they set with `(set-option :padding scope)` (L2); every
 other test should pass with the default.
 
-Padding applies only to eliminated kvars. Cut kvars always range over their declared arguments.
+Padding applies only to eliminated kvars. Cut kvars always range over their declared arguments, in both paddings
+and in LF, so on input that isn't well-scoped LF's verdict can depend on whether a kvar is cut.
 
 ## 1.6 Encoding eliminated kvars
 
@@ -241,8 +269,8 @@ binders, and the assertion `g ⇒ (cube_1 ∨ .. ∨ cube_m)`. Inside a cube, a 
     (forall ((x Int)) (=> ($k x) (forall ((y Int)) (=> ($k y) ((= x y))))))))
   ```
 
-- With `Padding::Scope`, an instance also captures constants for the shared binders, and may be shared only by uses
-  that agree on them.
+- An instance also captures the constants it uses for the binders above `ρ(κ)`, and may be shared only by uses that
+  agree on them. They differ only when a use is inside another kvar's cube, where those binders may be fresh copies.
 
 Constraints that repeatedly use a kvar twice in one cube still need exponentially many instances. Above a
 configurable limit, fall back to the `define-fun` encoding, which loses no precision.
@@ -336,8 +364,8 @@ P1 ─┬─ S1 ── S4 ── S5 ── S2 ──┐
 The diagram is an overview; each task's *Depends on* line is authoritative.
 
 Three tracks run in parallel after P1, S1, S4, S5 and C1: **solver** (S), **algorithms** (C, Z, F, D) and
-**language** (L). L1 needs only P1. The algorithm track doesn't wait for the language track: it uses a toy language
-from C1.
+**language** (L). L1 needs only P1. There is no toy language: the algorithms are tested on the built-in language and
+on small stub implementations of `Lang`.
 
 > **Review checkpoint.** S1 and C1 fix the interfaces everything else uses, and S4 and S5 check that `EncodeCx` can
 > be implemented without an arena. Review and merge all four before starting anything that depends on them.
@@ -499,13 +527,13 @@ them: LF's table appears to give them widths 32 and 64.
 
 ## Algorithm track (`fixpoint-core`)
 
-### C1. `Embedding` trait and constraint tree — M
+### C1. `Lang` trait and constraint tree — M
 *Depends on: S1. Commits:*
 
-1. `Embedding`, `Env` (with locals, 1.4 rule 4), and a toy language for tests (integers, `+`, comparisons,
-   Booleans, `let`), written against any `C: EncodeCx` and tested on S1's arena, available to the other modules'
-   tests.
+1. `Lang` with its associated types only; methods come with the algorithms that need them (1.4). `Env` (with
+   locals, 1.4 rule 4) comes with the first algorithm that encodes. **Done** for the types.
 2. `Constraint`, its builder and validation, traversal and ancestor queries, and a debug printer (1.3).
+   Elaboration (L4) builds it directly. **Done.**
 
 *Accept:* builder error tests; a compile-only test with a structured variable type, a hash-consed expression type and
 no `Clone` on `Expr`.
@@ -517,15 +545,19 @@ Walk the tree, opening a solver scope per binder, and check each concrete head. 
 the whole solve (1.7). Return every failing head with its tag. This is the smallest end-to-end path, and the base for
 later tasks.
 
-*Accept:* valid and invalid toy constraints on both solvers; the transcript shows that siblings share one prefix.
+*Accept:* valid and invalid small constraints on both solvers; the transcript shows that siblings share one prefix.
 
 ### C3. Dependency graph and partition — M
 *Depends on: C1.*
 
-- `Dep`: for each kvar, its heads and guard uses, and the edges from guards on the path to a head. Iterative SCC.
+**Done.**
+
+- `Dep`: for each kvar, its heads and guard uses; for each head, the kvars in its hypotheses; the edges between kvars.
 - `Partition`: kvars split into *cut* and *acyclic*, with acyclic ones in topological order. User-declared `cut` kvars
-  are always cut. Follow LF's choice in each cyclic SCC (the kvar on a left-hand side with the smallest constraint id,
-  then repeat on what remains): different cut sets are all sound but can change the verdict.
+  are always cut. In each cyclic SCC (iterative Tarjan), cut the kvar with the smallest rank, the id of the first head
+  in tree order that has it among its hypotheses, then repeat on what remains. Different cut sets are all sound but
+  can change the verdict. This is meant to follow LF's choice, but was written from memory of `Graph/Deps.hs`:
+  check it against the source before B2.
 
 *Refs:* paper `Dep`, `Partition`; LF `Graph/Deps.hs`.
 *Accept:* unit tests; a property test that removing the cut set always leaves an acyclic graph.
@@ -542,12 +574,14 @@ Kvars with no remaining heads are solved to `false`.
 ### Z1. Solutions of eliminated kvars — M
 *Depends on: C2, C3.*
 
-- `Scope(κ)` in near-linear time, from lowest common ancestors. It stops where the paper's definition stops.
-- `Padding`, and `Solutions`: cubes as node ids plus the set of shared binders. No expressions are copied.
+- `ρ(κ)` for both paddings (1.5): the LCA of the occurrences, then for `Explicit` the walk down from the root that
+  matches binders against trailing arguments. Linear in the occurrences and the depth of the LCA.
+- `Padding`, and `Solutions`: cubes as node ids plus `ρ(κ)`. No expressions are copied.
 - A reference encoder that expands solutions naively. Slow, but simple enough to be obviously right; kept for tests.
 
 *Refs:* paper `Scope`, `Sol`, `Elim`; LF `Horn/Transformations.hs`, `Solver/Eliminate.hs`.
-*Accept:* the examples in 1.5 and 1.6 under both paddings; kvars with zero arguments; nested eliminated kvars.
+*Accept:* the examples in 1.5 and 1.6 under both paddings; on well-scoped input both paddings give the same `ρ(κ)`;
+kvars with zero arguments; nested eliminated kvars.
 
 ### Z2. Shared-instance encoding — L
 *Depends on: Z1. This is the hardest task to get right; reviewers should read 1.6 first. Commits:*
@@ -559,7 +593,7 @@ Kvars with no remaining heads are solved to `false`.
 4. Differential tests.
 
 *Accept:*
-- A property test on random acyclic toy constraints: naive, shared and `define-fun` encoders give the same verdict,
+- A property test on random acyclic small constraints: naive, shared and `define-fun` encoders give the same verdict,
   under both paddings.
 - The chain of 1.6 with n=64 takes under a second on both solvers.
 - The two-uses example in 1.6 is unsafe.
@@ -576,10 +610,10 @@ eliminated, the residual can be checked directly. Fail cleanly if the requested 
 ### Z4. Drop redundant hypotheses from cubes — S
 *Depends on: Z2. Optimization.*
 
-With `Padding::Explicit` a cube repeats the guards of the path prefix it shares with its use. A group of those guards
-can be dropped if it shares no variables with the kvar's arguments or with the rest of the cube, because the use site
-already assumes the same facts. A group containing kvar guards can only be dropped if those guards are on the shared
-prefix too.
+When `ρ(κ)` is above the LCA (`Padding::Explicit` on input that isn't well-scoped), a cube copies the binders and
+guards between `ρ(κ)` and the LCA. A group of those guards can be dropped if it shares no variables with the kvar's
+arguments or with the rest of the cube: it is satisfiable on its own. This needs a `Lang` method listing the
+variables of an expression. A group containing kvar guards can't be dropped this way.
 
 *Accept:* Z2's property tests pass with this on and off; a test shows the query getting smaller.
 
@@ -602,7 +636,7 @@ treating every kvar as cut. Hypotheses from already eliminated kvars come in thr
 not depend on `zap`.
 
 *Refs:* paper `PredAbs`, `Weaken`; LF `Solver/Solve.hs`, `Solver/Worklist.hs`.
-*Accept:* toy versions of `pos/self01-04` and `neg/self01-04`; the result is checked to be inductive by an
+*Accept:* small versions of `pos/self01-04` and `neg/self01-04`; the result is checked to be inductive by an
 independent pass in tests.
 
 ### F3. Batched weakening — M
@@ -621,7 +655,7 @@ leave a candidate undecided under quantifiers), use one query per candidate, so 
 Adds reading Boolean values from a model to `Solver` (S2 leaves it out). The process backends print `get-value`
 terms without introducing names: cvc5 rejects `:named` there.
 
-*Accept:* same solutions as F2, with the option on and off, on random toy constraints; a test with a quantified
+*Accept:* same solutions as F2, with the option on and off, on random small constraints; a test with a quantified
 hypothesis that takes the `unknown` path; query counts in the statistics. B1 measures it against F2 (queries, solver
 time, total time, per solver) and sets the default from the result.
 
@@ -642,14 +676,14 @@ bytes sent.
 most 3 parameters, as in LF. Deduplicate up to renaming of parameters.
 
 *Refs:* LF `Horn/Info.hs`. The paper describes additional levels; leave room in the option type but don't build them.
-*Accept:* toy versions of `scrape00` to `scrape03`.
+*Accept:* small versions of `scrape00` to `scrape03`.
 
 ### F6. Wildcard parameters — S
 *Depends on: F5.*
 
 Wildcard parameters range over the constraint's literals of matching sort.
 
-*Accept:* toy versions of `wild_lits00` and `wild_lits01`.
+*Accept:* small versions of `wild_lits00` and `wild_lits01`.
 
 ### D1. Driver — M
 *Depends on: Z2, C4, F2.*
@@ -658,7 +692,7 @@ Wildcard parameters range over the constraint's literals of matching sort.
 elimination on or off, and limits; F5 adds scraping. `Outcome` has statistics and the solutions for both kinds of kvars.
 A solver and its `EncodeCx` serve one call (1.4, lifetime).
 
-*Accept:* toy constraints mixing cut and eliminated kvars, in particular a cut kvar whose readers see it only through
+*Accept:* small constraints mixing cut and eliminated kvars, in particular a cut kvar whose readers see it only through
 an eliminated one; with elimination on or off, a verdict never goes from safe to unsafe by turning it on.
 
 ### D2. Independent parts in parallel — M
@@ -728,7 +762,9 @@ context's; an undeclared sort name is an opaque constructor, as in LF.
 
 1. Inference for expressions, producing an elaborated IR with resolved variables, instantiated polymorphic
    applications, and calls told from applications of function-sorted values.
-2. Qualifiers, whose sort variables stay abstract, and constraints.
+2. Qualifiers, whose sort variables stay abstract, and constraints. The variable of a constraint `forall` is a free
+   variable of the arena (`VarId`), fresh for each `forall`, so the variables are distinct as 1.3 requires; de Bruijn
+   indices count only the binders local to an expression.
 3. Global checks: unbound variables, duplicate names, irregular datatypes.
 
 The expressions of each item go through three steps: *check* walks each once, unifying, and records each node's sort
@@ -744,10 +780,11 @@ then, files that use them are in `tests/horn/pending/`.
 ### L5. Encoding the built-in language — M
 *Depends on: L4, C2.*
 
-Implement `Embedding` (and `Inspect`, once F5 is merged). Datatypes in dependency order, constants, definitions
-(`declare_def`, applied with `apply_def`; reject recursive ones, which the z3 bindings would expand forever), `let`
-through `Env`, `distinct`, string literals. z3 rejects mutually recursive datatypes in which one is used at another
-instantiation (like `List Tree` inside a `List`/`Tree` definition), so such nested uses are defined separately.
+Implement the encoding methods of `Lang` (and `Inspect`, once F5 is merged). Datatypes in dependency order,
+constants, definitions (`declare_def`, applied with `apply_def`; reject recursive ones, which the z3 bindings would
+expand forever), `let` through `Env`, `distinct`, string literals. z3 rejects mutually recursive datatypes in which
+one is used at another instantiation (like `List Tree` inside a `List`/`Tree` definition), so such nested uses are
+defined separately.
 
 *Refs:* LF `Smt/Interface.hs` for the preamble, `sortSmtSort` in `Types/Theories.hs`.
 *Accept:* all suite files without kvars get their expected verdict, through C2.
@@ -790,7 +827,7 @@ Quantified axioms with `:pattern`, and unquantified ones. `preamble` returns the
 ### T2. Printing solutions, and JSON — M
 *Depends on: T1.*
 
-Print cut and eliminated solutions as readable formulas, through an optional printing trait on the `Embedding`. JSON
+Print cut and eliminated solutions as readable formulas, through `Printer`, the core's printing trait. JSON
 output with status, failing tags, solutions and statistics, close to what flux reads today (`VerificationResult` in
 its `lib/liquid-fixpoint/src/lib.rs`).
 
@@ -799,10 +836,10 @@ its `lib/liquid-fixpoint/src/lib.rs`).
 ### T3. An external language, modelled on flux — M
 *Depends on: D1.*
 
-An example crate implementing `Embedding` for a cut-down version of flux's expressions: structured variables (local,
+An example crate implementing `Lang` for a cut-down version of flux's expressions: structured variables (local,
 global, constructor), application with sort arguments, quantifiers. No string names and no use of `fixpoint-lang`.
 
-This is the real test of 1.4, so do it right after D1. Changes it forces in `Embedding` go in separate PRs.
+This is the real test of 1.4, so do it right after D1. Changes it forces in `Lang` go in separate PRs.
 
 *Accept:* it solves a task with cut and eliminated kvars; the PR lists every place where the trait was awkward.
 
@@ -838,3 +875,5 @@ Work can start with these defaults. Each is cheap to change before the task in b
    sound and prove slightly more, but `pos/self02` documents the current behaviour as intended. [F1]
 4. **Cut sets follow LF's heuristic**, so verdicts stay comparable, even where a smaller cut set exists. [C3]
 5. **Exit code 2 for errors.** LF uses 1 for ill-sorted input, the same as for unsafe. [T1]
+6. **The variables of the `forall`s must be distinct** (1.3). Shadowing would make resolving a variable, and so
+   computing `ρ(κ)`, quadratic in the depth. [Z1]

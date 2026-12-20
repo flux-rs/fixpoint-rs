@@ -1,0 +1,145 @@
+//! Qualifiers and the candidates they give each cut kvar (PLAN 1.8).
+//!
+//! A qualifier is a predicate over positional parameters. The core only knows how many parameters it has, and asks
+//! the client whether a parameter can take an argument of a given sort ([`Qualifier::match_param`]). What matching
+//! binds, such as the sort parameters of a polymorphic qualifier, is the client's: the core starts it with
+//! [`Qualifier::empty_subst`], threads it from one parameter to the next, and stores it in the candidate.
+//!
+//! The candidates of a cut kvar follow LF (`instK` and `instKSig` in `Solver/Solution.hs`):
+//!
+//! - A kvar with no self arguments has the single candidate [`Candidate::False`].
+//! - Otherwise, the first parameter of a qualifier ranges over the self arguments, and every other parameter over
+//!   every argument but the one the first parameter took. The other parameters may take the same argument.
+//! - Function-sorted arguments are skipped unless `higher_order` is set.
+//!
+//! Unlike LF, parameters range only over the kvar's arguments, not over globals.
+
+use std::fmt::Debug;
+
+use fixpoint_data_structures::{Idx, newtype_index};
+
+use crate::{KVarDecl, Lang};
+
+newtype_index! {
+    /// A qualifier, by its position among the qualifiers given to the solver.
+    pub struct QualId;
+}
+
+/// A qualifier: a predicate over positional parameters.
+pub trait Qualifier<L: Lang + ?Sized>: Debug {
+    /// What matching the parameters binds, such as the sort parameters of a polymorphic qualifier.
+    type Subst: Clone + Debug;
+
+    /// Returns the number of parameters.
+    fn arity(&self) -> usize;
+
+    /// Returns a substitution that binds nothing, to start matching the parameters.
+    fn empty_subst(&self) -> Self::Subst;
+
+    /// Checks whether parameter `i` can take an argument of sort `s`, given what earlier parameters bound in `su`.
+    /// If it can, records what it binds in `su`.
+    fn match_param(&self, lang: &L, i: usize, s: &L::Sort, su: &mut Self::Subst) -> bool;
+}
+
+/// What matching the parameters of `L`'s qualifiers binds.
+pub type Subst<L> = <<L as Lang>::Qual as Qualifier<L>>::Subst;
+
+/// A candidate of a cut kvar: a conjunct its solution may have.
+#[derive(Debug)]
+pub enum Candidate<L: Lang> {
+    /// `false`: the only candidate of a kvar with no self arguments.
+    False,
+    /// A qualifier applied to some of the kvar's arguments.
+    Qual {
+        /// The qualifier.
+        qual: QualId,
+        /// For each parameter, the position of the argument it takes.
+        args: Vec<u32>,
+        /// What matching the parameters bound.
+        subst: Subst<L>,
+    },
+}
+
+/// Returns the candidates of a cut kvar declared as `decl`, from `quals`. Function-sorted arguments are skipped
+/// unless `higher_order` is set.
+pub(crate) fn candidates<L: Lang>(
+    lang: &L,
+    decl: &KVarDecl<L>,
+    quals: &[L::Qual],
+    higher_order: bool,
+) -> Vec<Candidate<L>> {
+    if decl.self_args == 0 {
+        return vec![Candidate::False];
+    }
+    // The positions of the arguments a parameter may take.
+    let usable: Vec<usize> = (0..decl.sorts.len())
+        .filter(|&i| higher_order || !lang.is_func_sort(&decl.sorts[i]))
+        .collect();
+    let mut out = Vec::new();
+    for (q, qual) in quals.iter().enumerate() {
+        if qual.arity() == 0 {
+            continue;
+        }
+        let mut search = Search {
+            lang,
+            decl,
+            qual,
+            usable: &usable,
+            args: Vec::new(),
+        };
+        for &first in usable.iter().filter(|&&i| i < decl.self_args) {
+            let mut su = qual.empty_subst();
+            if !qual.match_param(lang, 0, &decl.sorts[first], &mut su) {
+                continue;
+            }
+            search.args.push(first as u32);
+            search.rest(1, first, su, &mut |args, subst| {
+                out.push(Candidate::Qual {
+                    qual: QualId::new(q),
+                    args: args.to_vec(),
+                    subst,
+                });
+            });
+            search.args.pop();
+        }
+    }
+    out
+}
+
+/// The search for the arguments of one qualifier's parameters.
+struct Search<'a, L: Lang> {
+    lang: &'a L,
+    decl: &'a KVarDecl<L>,
+    qual: &'a L::Qual,
+    /// The positions of the arguments a parameter may take.
+    usable: &'a [usize],
+    /// The positions taken by the parameters so far.
+    args: Vec<u32>,
+}
+
+impl<L: Lang> Search<'_, L> {
+    /// Chooses an argument for parameter `i` and the ones after it, any but the argument `first` took, and calls
+    /// `emit` with each complete choice.
+    fn rest(
+        &mut self,
+        i: usize,
+        first: usize,
+        su: Subst<L>,
+        emit: &mut impl FnMut(&[u32], Subst<L>),
+    ) {
+        if i == self.qual.arity() {
+            return emit(&self.args, su);
+        }
+        for &j in self.usable.iter().filter(|&&j| j != first) {
+            let mut su = su.clone();
+            if self
+                .qual
+                .match_param(self.lang, i, &self.decl.sorts[j], &mut su)
+            {
+                self.args.push(j as u32);
+                self.rest(i + 1, first, su, emit);
+                self.args.pop();
+            }
+        }
+    }
+}

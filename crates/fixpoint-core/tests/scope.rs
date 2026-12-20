@@ -2,26 +2,13 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use fixpoint_core::{
-    Binder, Builder, Constraint, CstrId, Dep, KVarApp, KVarDecl, KVarId, Lang, Padding, Pred, Scope,
+    Binder, Builder, Constraint, CstrId, Dep, KVarApp, KVarDecl, KVarId, Padding, Pred, Scope,
 };
 
-/// Constraints whose names, sorts, expressions and tags are strings.
-#[derive(Debug)]
-struct S;
-
-impl Lang for S {
-    type Var = &'static str;
-    type KVar = &'static str;
-    type Sort = &'static str;
-    type Expr = &'static str;
-    type Tag = &'static str;
-
-    /// An expression that is a single word is a variable.
-    fn as_var(&self, e: &&'static str) -> Option<&'static str> {
-        e.chars().all(|c| c.is_ascii_alphanumeric()).then_some(*e)
-    }
-}
+use common::S;
 
 fn kvar(b: &mut Builder<S>, arity: usize) -> KVarId {
     b.declare_kvar(KVarDecl {

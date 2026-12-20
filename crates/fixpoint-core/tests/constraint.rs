@@ -2,31 +2,18 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::fmt;
 
 use fixpoint_data_structures::Idx;
 
 use fixpoint_core::{
     Binder, Builder, Constraint, CstrId, Dep, Error, GuardId, HeadId, KVarApp, KVarDecl, KVarId,
-    Lang, NodeKind, Pred, Printer,
+    NodeKind, Pred, Printer,
 };
 
-/// Constraints whose names, sorts, expressions and tags are strings.
-#[derive(Debug)]
-struct S;
-
-impl Lang for S {
-    type Var = &'static str;
-    type KVar = &'static str;
-    type Sort = &'static str;
-    type Expr = &'static str;
-    type Tag = &'static str;
-
-    /// An expression that is a single word is a variable.
-    fn as_var(&self, e: &&'static str) -> Option<&'static str> {
-        e.chars().all(|c| c.is_ascii_alphanumeric()).then_some(*e)
-    }
-}
+use common::S;
 
 /// Prints the strings as they are.
 struct Plain;

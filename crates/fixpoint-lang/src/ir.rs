@@ -36,7 +36,9 @@ mod sort;
 mod task;
 
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
-pub use sort::{Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortVar};
+pub use sort::{
+    Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst, SortVar,
+};
 pub use task::{Axiom, DefineFun, QualParam, Qualifier, Task};
 
 use std::fmt;
@@ -67,12 +69,34 @@ impl core::Lang for Arena {
     type Sort = Sort;
     type Expr = ExprId;
     type Tag = Option<Box<str>>;
+    type Qual = Qualifier;
 
     fn as_var(&self, e: &ExprId) -> Option<VarId> {
         match self.kind(*e) {
             NodeKind::Var(var) => Some(var),
             _ => None,
         }
+    }
+
+    fn is_func_sort(&self, s: &Sort) -> bool {
+        matches!(self.sort_kind(*s), SortKind::Func { .. })
+    }
+}
+
+/// A qualifier, as [`fixpoint_core`] sees it. Matching its parameters binds its sort parameters `@(n)`.
+impl core::Qualifier<Arena> for Qualifier {
+    type Subst = SortSubst;
+
+    fn arity(&self) -> usize {
+        self.params.len()
+    }
+
+    fn empty_subst(&self) -> SortSubst {
+        SortSubst::new(self.sort_params)
+    }
+
+    fn match_param(&self, arena: &Arena, i: usize, s: &Sort, su: &mut SortSubst) -> bool {
+        arena.match_sort(self.params[i].binder.sort, *s, su)
     }
 }
 

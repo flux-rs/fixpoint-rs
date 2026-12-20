@@ -313,9 +313,13 @@ Separately, cvc5 expands a shared arithmetic sum into a tree internally, whateve
   over the **self arguments**, i.e. the first `self_args` of the kvar. Every other parameter ranges over any argument
   except the one chosen for the first, including other self arguments. Sort variables are matched consistently across
   parameters. Wildcard parameters (`x#`) range over literals of matching sort in the constraint. Candidates are
-  deduplicated by encoded term.
-- A cut kvar with **no self arguments** starts as `false`, and becomes `true` if something flows into it. Kvars with
-  self arguments start as the conjunction of their candidates, even if there are none.
+  deduplicated by encoded term. Unlike LF, parameters range only over the kvar's arguments, not over globals.
+- **Qualifiers** are the client's (`Lang::Qual: Qualifier`). The core only knows a qualifier's arity, and asks
+  `match_param` whether parameter `i` can take an argument of a given sort. What matching binds (the sort
+  parameters of a polymorphic qualifier) is an opaque `Subst` that the client starts with `empty_subst`, the core
+  threads from parameter to parameter, and the candidate keeps for encoding the body later.
+- A cut kvar with **no self arguments** has the single candidate `false`, so it becomes `true` when that is dropped.
+  Kvars with self arguments start as the conjunction of their candidates, even if there are none.
 - **State.** Each cut kvar has an immutable candidate table and a bitset of survivors plus a version counter.
   Weakening clears bits.
 - **Worklist.** Ordered by SCC rank, then tree order. When `κ` shrinks, re-enqueue exactly the kvar heads whose
@@ -627,8 +631,9 @@ variables of an expression. A group containing kvar guards can't be dropped this
 ### F1. Qualifiers and candidates — M
 *Depends on: C2.*
 
-`Qualifier` (parameters with sorts and wildcard flags, and a body) and the candidate table of 1.8, encoded through
-`Env`. Function-sorted arguments are used only if the option `:higher-order-qualifiers` allows it (LF's `--allowhoqs`).
+`Qualifier` and the candidate table of 1.8. **Done**, except encoding candidates (with the SMT oracle) and their
+deduplication by encoded term. Function-sorted arguments are used only if the option `:higher-order-qualifiers`
+allows it (LF's `--allowhoqs`).
 A monomorphic parameter's sort must equal the argument's (LF `candidatesP`).
 
 *Refs:* LF `Solver/Solution.hs`.
@@ -639,8 +644,8 @@ are rejected for now (F6).
 *Depends on: F1, C3.*
 
 Worklist, bitset assignments and weakening, with one query per candidate. Public `fix::solve`, usable without `zap` by
-treating every kvar as cut. Hypotheses from already eliminated kvars come in through a small trait, so that `fix` does
-not depend on `zap`.
+treating every kvar as cut. **Done** with the queries behind an `Oracle` trait: what remains is the SMT oracle.
+Hypotheses from already eliminated kvars come in through a small trait, so that `fix` does not depend on `zap`.
 
 *Refs:* paper `PredAbs`, `Weaken`; LF `Solver/Solve.hs`, `Solver/Worklist.hs`.
 *Accept:* small versions of `pos/self01-04` and `neg/self01-04`; the result is checked to be inductive by an

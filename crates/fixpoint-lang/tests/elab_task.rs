@@ -5,9 +5,10 @@
 mod common;
 
 use fixpoint_core::{
-    AcyclicSolutions, Constraint, CstrId, Dep, KVarId, Lang, NodeKind, Padding, Partition, Pred,
-    Scope,
+    AcyclicSolutions, Assignment, Candidate, Constraint, CstrId, Dep, KVarId, Lang, NodeKind,
+    Padding, Partition, Pred, Qualifier, Scope,
 };
+use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{Arena, Task};
 use fixpoint_lang::syntax::parse;
@@ -78,6 +79,7 @@ fn corpus() {
         if let Ok(task) = &result {
             check_dep(&task.constraint);
             check_scope(task);
+            check_candidates(task);
         }
         let rejected = src.starts_with(";@ error");
         if name.starts_with("pending/") {
@@ -169,6 +171,31 @@ fn check_solution(c: &Constraint<Arena>, dep: &Dep, scope: &Scope, k: KVarId) {
             assert!(on_path.contains(&b.var) && !shared.contains(&b.var));
         }
         assert_eq!(cube.exists.len() + shared.len(), on_path.len());
+    }
+}
+
+/// With every kvar cut, each candidate follows the rules of `fixpoint_core::qual`: its first argument is a self
+/// argument, the others aren't the first, and the qualifier's parameters match the sorts of the arguments.
+fn check_candidates(task: &Task) {
+    let c = &task.constraint;
+    let partition = Partition::new(c, &Dep::new(c), false);
+    let assignment = Assignment::new(&task.arena, c, &partition, &task.qualifiers, false);
+    for k in c.kvars() {
+        let decl = c.kvar(k);
+        for cand in assignment.candidates(k) {
+            let Candidate::Qual { qual, args, .. } = cand else {
+                assert_eq!(decl.self_args, 0);
+                continue;
+            };
+            let q = &task.qualifiers[qual.index()];
+            assert_eq!(args.len(), q.arity());
+            assert!((args[0] as usize) < decl.self_args);
+            assert!(args[1..].iter().all(|&a| a != args[0]));
+            let mut su = q.empty_subst();
+            for (i, &a) in args.iter().enumerate() {
+                assert!(q.match_param(&task.arena, i, &decl.sorts[a as usize], &mut su));
+            }
+        }
     }
 }
 

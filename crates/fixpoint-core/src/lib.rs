@@ -1,6 +1,7 @@
 //! Horn constraint solving: the [`Lang`] trait, the constraint tree ([`Constraint`]), the dependencies between
 //! kvars ([`Dep`]), their partition into cut and acyclic kvars ([`Partition`]), the scope of each kvar
-//! ([`Scope`]), and the solutions of the acyclic kvars ([`AcyclicSolutions`]).
+//! ([`Scope`]), the solutions of the acyclic kvars ([`AcyclicSolutions`]), and predicate abstraction for the cut
+//! kvars ([`Qualifier`], [`Assignment`], [`solve`]).
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -8,7 +9,10 @@ use std::hash::Hash;
 mod constraint;
 mod dep;
 mod elim;
+mod fix;
 mod partition;
+mod qual;
+mod scc;
 mod scope;
 
 pub use constraint::{
@@ -17,7 +21,9 @@ pub use constraint::{
 };
 pub use dep::Dep;
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
+pub use fix::{Assignment, CandId, Oracle, solve};
 pub use partition::Partition;
+pub use qual::{Candidate, QualId, Qualifier, Subst};
 pub use scope::{Padding, Scope};
 
 /// A client's language: the types of what a [`Constraint`] holds, and the little the core needs to know about them.
@@ -36,9 +42,15 @@ pub trait Lang {
     type Expr: Debug;
     /// What names a head in reports.
     type Tag: Debug;
+    /// A qualifier, whose instances are the candidates of the cut kvars.
+    type Qual: Qualifier<Self>;
 
     /// Checks whether the expression `e` is a variable. If it is, returns it.
     fn as_var(&self, e: &Self::Expr) -> Option<Self::Var>;
+
+    /// Checks whether `s` is a function sort. Qualifier parameters take function-sorted arguments only if
+    /// higher-order qualifiers are allowed.
+    fn is_func_sort(&self, s: &Self::Sort) -> bool;
 }
 
 /// Result type of this crate.

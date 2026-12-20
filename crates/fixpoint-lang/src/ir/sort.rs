@@ -115,7 +115,61 @@ pub struct Scheme {
     pub sort: Sort,
 }
 
+/// The sorts that the sort parameters `@(n)` of a qualifier are bound to, by matching its parameters' sorts against
+/// the sorts of a kvar's arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SortSubst(Vec<Option<Sort>>);
+
+impl SortSubst {
+    /// Returns the substitution that binds none of `params` sort parameters.
+    pub fn new(params: u32) -> SortSubst {
+        SortSubst(vec![None; params as usize])
+    }
+
+    /// Returns the sort that `@(n)` is bound to, if any.
+    pub fn get(&self, n: u32) -> Option<Sort> {
+        self.0.get(n as usize).copied().flatten()
+    }
+
+    /// Binds `@(n)` to `sort`. Returns false if it is bound to another sort already, or isn't a parameter.
+    fn bind(&mut self, n: u32, sort: Sort) -> bool {
+        match self.0.get_mut(n as usize) {
+            Some(Some(bound)) => *bound == sort,
+            Some(slot) => {
+                *slot = Some(sort);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 impl Arena {
+    /// Checks whether `pat`, which may mention the sort parameters `@(n)`, matches `sort`, which doesn't, given the
+    /// bindings in `su`. If it does, adds the bindings it needs to `su`.
+    pub(crate) fn match_sort(&self, pat: Sort, sort: Sort, su: &mut SortSubst) -> bool {
+        match (self.sort_kind(pat), self.sort_kind(sort)) {
+            (SortKind::Param(n), _) => su.bind(n, sort),
+            (SortKind::Int, SortKind::Int)
+            | (SortKind::Bool, SortKind::Bool)
+            | (SortKind::Real, SortKind::Real) => true,
+            (SortKind::App { ctor: c, args: ps }, SortKind::App { ctor: d, args: ss }) => {
+                // The same constructor takes the same number of arguments.
+                c == d
+                    && self
+                        .args(ps)
+                        .iter()
+                        .zip(self.args(ss))
+                        .all(|(&p, &s)| self.match_sort(p, s, su))
+            }
+            (SortKind::Func { arg: pa, ret: pr }, SortKind::Func { arg: sa, ret: sr }) => {
+                self.match_sort(pa, sa, su) && self.match_sort(pr, sr, su)
+            }
+            // Inference variables are resolved by elaboration, so none is left in a qualifier or a kvar.
+            _ => false,
+        }
+    }
+
     /// The sort of `kind`.
     pub fn mk(&mut self, kind: SortKind) -> Sort {
         Sort::new(self.sort_kinds.insert_full(kind).0)

@@ -109,6 +109,11 @@ impl<I: Idx, T> IndexVec<I, T> {
         self.raw.get_mut(index.index())
     }
 
+    /// The entries, mutably, in order.
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
+        self.raw.iter_mut()
+    }
+
     /// The entries, in order.
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.raw.iter()

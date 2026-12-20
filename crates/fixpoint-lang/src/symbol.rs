@@ -192,7 +192,7 @@ symbols! {
         Int: "Int",
         Bool: "Bool",
         Real: "Real",
-        Str: "Str",
+        String: "String",
         int: "int",
         bool: "bool",
         real: "real",

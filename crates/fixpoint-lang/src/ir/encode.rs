@@ -6,12 +6,12 @@
 //! its value, and a qualifier or definition body starts with the terms of its arguments. The variables of the
 //! constraint's `forall`s get their terms from the core's [`Env`].
 //!
-//! Sorts the solver doesn't know are encoded as follows, until theories are supported (PLAN S3):
+//! The sorts and functions of the theories are the solver's own ([`TheorySort`], [`TheoryFun`]). An opaque sort,
+//! one the task uses but never declares, is encoded as follows:
 //!
-//! - `Str` is SMT-LIB's `String`, the sort of string literals.
-//! - Any other opaque sort with no arguments is an uninterpreted sort.
-//! - An opaque sort applied to arguments, such as `(Map_t Int Int)`, is `Int`, as in LF. SMT-LIB has no
-//!   uninterpreted sorts with parameters that a datatype could use.
+//! - With no arguments, it is an uninterpreted sort.
+//! - Applied to arguments, as in `(Map Int Int)`, it is `Int`, as in LF. SMT-LIB has no uninterpreted sorts with
+//!   parameters that a datatype could use.
 
 use std::fmt;
 
@@ -27,7 +27,7 @@ use super::{
     Arena, Arith, Axiom, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Lit, NodeKind, Qualifier,
     Sort, SortCtor, SortCtorKind, SortKind, Task, TheoryFun, TheorySort, VarId,
 };
-use crate::symbol::{Symbol, sym};
+use crate::symbol::Symbol;
 use crate::syntax::{Quantifier, Span};
 
 /// An error of [`ArenaEncoder`].
@@ -322,9 +322,6 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                             None => FieldSort::App(self.datatype(ctor, None)?.0, fields),
                         }
                     }
-                    SortCtorKind::Opaque if args.is_empty() && decl.name == sym::Str => {
-                        FieldSort::String
-                    }
                     SortCtorKind::Opaque if args.is_empty() => {
                         FieldSort::App(self.opaque_sort(ctor, cx)?, vec![])
                     }
@@ -343,6 +340,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                         };
                         FieldSort::Set(Box::new(self.field_sort(*a, group, params, cx)?))
                     }
+                    SortCtorKind::Theory(TheorySort::String) => FieldSort::String,
                 }
             }
         })
@@ -615,6 +613,19 @@ impl<C: SmtContext> ArenaEncoder<'_, C> {
             (TheoryFun::SetMinus, &[a, b]) => Op::SetMinus(a, b),
             (TheoryFun::SetMember, &[x, s]) => Op::SetMember(x, s),
             (TheoryFun::SetSubset, &[a, b]) => Op::SetSubset(a, b),
+            (TheoryFun::StrLen, &[s]) => Op::StrLen(s),
+            (TheoryFun::StrConcat, &[s, t]) => Op::StrConcat(s, t),
+            (TheoryFun::StrAt, &[s, i]) => Op::StrAt(s, i),
+            (TheoryFun::StrSubstr, &[s, i, n]) => Op::StrSubstr(s, i, n),
+            (TheoryFun::StrPrefixOf, &[s, t]) => Op::StrPrefixOf(s, t),
+            (TheoryFun::StrSuffixOf, &[s, t]) => Op::StrSuffixOf(s, t),
+            (TheoryFun::StrContains, &[s, t]) => Op::StrContains(s, t),
+            (TheoryFun::StrIndexOf, &[s, t, i]) => Op::StrIndexOf(s, t, i),
+            (TheoryFun::StrReplace, &[s, t, u]) => Op::StrReplace(s, t, u),
+            (TheoryFun::StrLt, &[s, t]) => Op::StrLt(s, t),
+            (TheoryFun::StrLe, &[s, t]) => Op::StrLe(s, t),
+            (TheoryFun::StrToInt, &[s]) => Op::StrToInt(s),
+            (TheoryFun::StrFromInt, &[n]) => Op::StrFromInt(n),
             _ => unreachable!("elaboration gives `{}` all its arguments", f.name()),
         };
         Ok(cx.op(op)?)

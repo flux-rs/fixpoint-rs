@@ -172,7 +172,7 @@ pub enum Lit {
     Int(Symbol),
     /// A decimal.
     Real(Symbol),
-    /// A string, unescaped, of the sort `Str`.
+    /// A string, unescaped, of the sort `String`.
     Str(Symbol),
     /// A literal of the solver's, such as `#x0001`, of the node's sort.
     Raw(Symbol),

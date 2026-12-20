@@ -123,7 +123,8 @@ impl ItemCx<'_> {
             }
             syntax::Lit::Real(_) => Ok(Sort::REAL),
             syntax::Lit::Str(_) => {
-                let ctor = self.sort_ctor_or_opaque(sym::Str);
+                let ctor =
+                    (self.sort_ctor_id(sym::String)).expect("every context has the theory sorts");
                 self.app(ctor, &[]).map_err(|msg| Error::new(span, msg))
             }
             syntax::Lit::Raw(_, sort) => self.lower_item_sort(sort),

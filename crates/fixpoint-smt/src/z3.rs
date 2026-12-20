@@ -560,6 +560,19 @@ impl<'id> SmtContext for Z3Cx<'id> {
             Op::SetMinus(a, b) => ffi!(self, Z3_mk_set_difference(a.0, b.0)),
             Op::SetMember(x, s) => ffi!(self, Z3_mk_set_member(x.0, s.0)),
             Op::SetSubset(a, b) => ffi!(self, Z3_mk_set_subset(a.0, b.0)),
+            Op::StrLen(s) => ffi!(self, Z3_mk_seq_length(s.0)),
+            Op::StrConcat(s, t) => nary(Z3_mk_seq_concat, &[s, t]),
+            Op::StrAt(s, i) => ffi!(self, Z3_mk_seq_at(s.0, i.0)),
+            Op::StrSubstr(s, i, n) => ffi!(self, Z3_mk_seq_extract(s.0, i.0, n.0)),
+            Op::StrPrefixOf(s, t) => ffi!(self, Z3_mk_seq_prefix(s.0, t.0)),
+            Op::StrSuffixOf(s, t) => ffi!(self, Z3_mk_seq_suffix(s.0, t.0)),
+            Op::StrContains(s, t) => ffi!(self, Z3_mk_seq_contains(s.0, t.0)),
+            Op::StrIndexOf(s, t, i) => ffi!(self, Z3_mk_seq_index(s.0, t.0, i.0)),
+            Op::StrReplace(s, t, u) => ffi!(self, Z3_mk_seq_replace(s.0, t.0, u.0)),
+            Op::StrLt(s, t) => ffi!(self, Z3_mk_str_lt(s.0, t.0)),
+            Op::StrLe(s, t) => ffi!(self, Z3_mk_str_le(s.0, t.0)),
+            Op::StrToInt(s) => ffi!(self, Z3_mk_str_to_int(s.0)),
+            Op::StrFromInt(n) => ffi!(self, Z3_mk_int_to_str(n.0)),
         })
     }
 

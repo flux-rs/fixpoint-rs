@@ -40,7 +40,7 @@ pub enum SortKind {
         ret: Box<Sort>,
     },
     /// A named sort constructor applied to sorts, possibly none: a datatype, a declared sort or a theory sort such
-    /// as `Str`, `(BitVec Size32)` or `(Set_Set Int)`. Its meaning is resolved later, not by the parser.
+    /// as `String`, `(Array Int Bool)` or `(Set Int)`. Its meaning is resolved later, not by the parser.
     App(Ident, Vec<Sort>),
 }
 

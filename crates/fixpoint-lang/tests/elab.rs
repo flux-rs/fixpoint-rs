@@ -236,7 +236,7 @@ fn coercions() {
     check(&cases, &errors);
 }
 
-/// Literals: strings are of sort `Str`, and solver literals of the sort they are written with.
+/// Literals: strings are of sort `String`, and solver literals of the sort they are written with.
 #[test]
 fn literals() {
     let cases = [
@@ -247,7 +247,7 @@ fn literals() {
         ),
     ];
     check(&cases, &[]);
-    assert_eq!(sort("\"s\"", None), "Str");
+    assert_eq!(sort("\"s\"", None), "String");
     assert_eq!(sort("2.5", None), "Real");
 }
 
@@ -270,6 +270,10 @@ fn theories() {
             "(set.subset (as set.empty (Set Int)) set.empty)",
             "(set.subset[Int] set.empty[Int] set.empty[Int])",
         ),
+        (
+            "(< (str.len (str.++ \"a\" \"b\")) (str.indexof \"ab\" \"b\" 0))",
+            "(< (str.len (str.++ \"a\" \"b\")) (str.indexof \"ab\" \"b\" 0))",
+        ),
     ];
     let errors = [
         (
@@ -288,6 +292,7 @@ fn theories() {
             "(set.member b (set.singleton i))",
             "1:15: cannot unify `(Set Int)` with `(Set Bool)`: `Int` and `Bool` differ",
         ),
+        ("(str.len i)", "1:10: cannot unify `Int` with `String`"),
     ];
     check(&cases, &errors);
 }

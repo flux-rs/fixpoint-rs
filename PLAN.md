@@ -501,7 +501,8 @@ encoder (L5):*
    `wild_lits01` waits for F6.
 2. Sets, with the dialect table: native in cvc5, arrays in z3. **Done**: `define_fun02`, `flux-no-anf-append`,
    `flux-no-anf-dup` and `issue-701` are proved.
-3. Strings.
+3. Strings: SMT-LIB's `Strings` without regular expressions. String literals are of sort `String`. **Done**:
+   `str01` is proved.
 4. Bitvectors, with indexed identifiers, bitvector literals and bounded sort parameters.
 
 **Names are SMT-LIB's**, one way to write each; LF's names are not accepted, and the suite is rewritten
@@ -853,11 +854,11 @@ Implement `Encoder` (and `Inspect`, once F5 is merged). Datatypes in dependency 
 - `((f x) y)` is a call of `f` when `f` is a global that takes two arguments, as in LF's `splitEApp`.
 - A definition applied in its own body, directly or not, is an error when encoded. Elaboration accepts it, since
   the name of a `define-fun` is in scope in its body; rejecting it there, with a span, would be better.
-- Until S3: `Str` is SMT-LIB's `String`; another opaque sort without arguments is an uninterpreted sort; an opaque
-  sort applied to arguments is `Int`, as in LF, since SMT-LIB has no parametric uninterpreted sorts a datatype could
-  use.
-- Function sorts, `lam`, applying a function-sorted value, theory functions and solver literals (`lit`) are
-  `Unsupported` errors, until L6 and S3.
+- An opaque sort without arguments is an uninterpreted sort; an opaque sort applied to arguments is `Int`, as in
+  LF, since SMT-LIB has no parametric uninterpreted sorts a datatype could use. Theory sorts and functions are the
+  solver's (S3).
+- Function sorts, `lam`, applying a function-sorted value, and solver literals (`lit`) are `Unsupported` errors,
+  until L6 and S3.
 
 *Refs:* LF `Smt/Interface.hs` for the preamble, `sortSmtSort` in `Types/Theories.hs`.
 *Accept:* all suite files without kvars get their expected verdict, through C2.

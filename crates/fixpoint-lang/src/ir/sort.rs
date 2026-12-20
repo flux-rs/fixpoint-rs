@@ -42,7 +42,7 @@ pub enum SortKind {
     Param(u32),
     /// An inference variable, which unification may bind.
     Var(SortVar),
-    /// A sort constructor applied to its arguments, none for a sort such as `Str`.
+    /// A sort constructor applied to its arguments, none for a sort such as `String`.
     App {
         /// The sort constructor.
         ctor: SortCtor,

@@ -37,8 +37,8 @@
 //! name ::= symbol                                   except the keywords (below)
 //! ```
 //!
-//! `Int`, `Bool` and `Real` (also `int`, `bool`, `real`) are built in. Every other name, such as `Str`, `BitVec`,
-//! `Size32`, `Set_Set`, `list` or a datatype, is a sort constructor resolved after parsing.
+//! `Int`, `Bool` and `Real` (also `int`, `bool`, `real`) are built in. Every other name, such as `String`, `Array`,
+//! `Set`, `list` or a datatype, is a sort constructor resolved after parsing.
 //!
 //! # Expressions
 //!

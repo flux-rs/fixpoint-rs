@@ -120,7 +120,8 @@ pub enum Quantifier {
 macro_rules! ops {
     ($($op:ident($($ty:ident),*) $name:literal ($($arg:ident),*),)* ; $($nary:ident $nname:literal,)*) => {
         /// The operators of the SMT-LIB theories, with their arguments: `Core`, `Ints` and `Reals` (`IntDiv` is
-        /// `div` and `Div` is `/`), `ArraysEx` (`select`, `store` and constant arrays), and `extract`. Sets, which
+        /// `div` and `Div` is `/`), `ArraysEx` (`select`, `store` and constant arrays), `Strings` without regular
+        /// expressions, and `extract`. Sets, which
         /// SMT-LIB lacks, have cvc5's names; a backend for z3 builds them on arrays.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         #[allow(missing_docs)]
@@ -169,7 +170,13 @@ ops! {
     Div(T, T) "/" (a, b), Lt(T, T) "<" (a, b), Le(T, T) "<=" (a, b), Gt(T, T) ">" (a, b), Ge(T, T) ">=" (a, b),
     Select(T, T) "select" (a, i), Store(T, T, T) "store" (a, i, v),
     SetUnion(T, T) "set.union" (a, b), SetInter(T, T) "set.inter" (a, b), SetMinus(T, T) "set.minus" (a, b),
-    SetMember(T, T) "set.member" (x, s), SetSubset(T, T) "set.subset" (a, b),;
+    SetMember(T, T) "set.member" (x, s), SetSubset(T, T) "set.subset" (a, b),
+    StrLen(T) "str.len" (s), StrConcat(T, T) "str.++" (s, t), StrAt(T, T) "str.at" (s, i),
+    StrSubstr(T, T, T) "str.substr" (s, i, n), StrPrefixOf(T, T) "str.prefixof" (s, t),
+    StrSuffixOf(T, T) "str.suffixof" (s, t), StrContains(T, T) "str.contains" (s, t),
+    StrIndexOf(T, T, T) "str.indexof" (s, t, i), StrReplace(T, T, T) "str.replace" (s, t, u),
+    StrLt(T, T) "str.<" (s, t), StrLe(T, T) "str.<=" (s, t), StrToInt(T) "str.to_int" (s),
+    StrFromInt(T) "str.from_int" (n),;
     And "and", Or "or", Distinct "distinct",
 }
 

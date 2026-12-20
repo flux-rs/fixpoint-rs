@@ -7,15 +7,15 @@
 ;; and `a2` with any str literals.
 
 (qualif Wild1 ((a0 Adt0) (a1# Int)) (= (fld0$0 a0) a1))
-(qualif Wild2 ((a0 Adt0) (a1# Int) (a2# Str)) (= (select (fld0$1 a0) a1) a2))
+(qualif Wild2 ((a0 Adt0) (a1# Int) (a2# String)) (= (select (fld0$1 a0) a1) a2))
 
 (var $k0 (Adt0))
-(var $k3 (Int (Array Int Str)))
-(var $k5 (Int (Array Int Str)))
+(var $k3 (Int (Array Int String)))
+(var $k5 (Int (Array Int String)))
 
 
 (declare-datatype Adt0
- ((mkadt0$0 (fld0$0 Int) (fld0$1 (Array Int Str)))))
+ ((mkadt0$0 (fld0$0 Int) (fld0$1 (Array Int String)))))
 
 (cut $k0)
 

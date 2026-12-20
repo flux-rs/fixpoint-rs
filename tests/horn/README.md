@@ -19,6 +19,8 @@
 - LF's sets are written with cvc5's names: `(Set a)` for `(Set_Set a)`, `set.empty` for `(Set_empty 0)`, and
   `set.singleton`, `set.union`, `set.inter`, `set.minus`, `set.member` and `set.subset` for `Set_sng`, `Set_cup`,
   `Set_cap`, `Set_dif`, `Set_mem` and `Set_sub`.
+- LF's strings are written with SMT-LIB's names: `String` for `Str`, and `str.len`, `str.++`, `str.prefixof`,
+  `str.suffixof` and `str.contains` for `strLen`, `strConcat`, `strPrefixOf`, `strSuffixOf` and `strContains`.
 - A `forall` of a constraint binds its variable only, and its guard is an implication of its own:
   `(forall ((x Int)) (=> p c))` for LF's `(forall ((x Int) p) c)`, and `(forall ((x Int)) c)` where `p` is `(true)`.
 

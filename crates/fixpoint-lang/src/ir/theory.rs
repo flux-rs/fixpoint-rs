@@ -1,6 +1,8 @@
 //! The functions of the SMT-LIB theories that a task may use, by their SMT-LIB names (PLAN S3). A
-//! [`Context`](crate::check::Context) declares all of them before any item of a task, after the sort constructors
-//! `Array` and `Set`. The theories' other sorts, `String` and `(_ BitVec n)`, are built in.
+//! [`Context`](crate::check::Context) declares all of them before any item of a task. The theories' sorts are built
+//! in: every [`Arena`] has the sort constructors `Array` and `Set`, and `String` and `(_ BitVec n)` are sort kinds.
+
+use super::{Arena, Scheme, Sort, SortCtor, SortKind};
 
 /// A function of a theory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -242,57 +244,42 @@ impl TheoryFun {
         )
     }
 
-    /// Returns its sort, written as in a task.
-    pub fn sort(self) -> &'static str {
-        match self {
-            TheoryFun::Select => "(func 2 ((Array @(0) @(1)) @(0)) @(1))",
-            TheoryFun::Store => "(func 2 ((Array @(0) @(1)) @(0) @(1)) (Array @(0) @(1)))",
-            TheoryFun::Const => "(func 2 (@(1)) (Array @(0) @(1)))",
-            TheoryFun::SetEmpty => "(func 1 () (Set @(0)))",
-            TheoryFun::SetSingleton => "(func 1 (@(0)) (Set @(0)))",
-            TheoryFun::SetUnion | TheoryFun::SetInter | TheoryFun::SetMinus => {
-                "(func 1 ((Set @(0)) (Set @(0))) (Set @(0)))"
-            }
-            TheoryFun::SetMember => "(func 1 (@(0) (Set @(0))) Bool)",
-            TheoryFun::SetSubset => "(func 1 ((Set @(0)) (Set @(0))) Bool)",
-            TheoryFun::StrLen => "(func 0 (String) Int)",
-            TheoryFun::StrConcat => "(func 0 (String String) String)",
-            TheoryFun::StrAt => "(func 0 (String Int) String)",
-            TheoryFun::StrSubstr => "(func 0 (String Int Int) String)",
-            TheoryFun::StrPrefixOf => "(func 0 (String String) Bool)",
-            TheoryFun::StrSuffixOf => "(func 0 (String String) Bool)",
-            TheoryFun::StrContains => "(func 0 (String String) Bool)",
-            TheoryFun::StrIndexOf => "(func 0 (String String Int) Int)",
-            TheoryFun::StrReplace => "(func 0 (String String String) String)",
-            TheoryFun::StrLt => "(func 0 (String String) Bool)",
-            TheoryFun::StrLe => "(func 0 (String String) Bool)",
-            TheoryFun::StrToInt => "(func 0 (String) Int)",
-            TheoryFun::StrFromInt => "(func 0 (Int) String)",
-            TheoryFun::BvNot | TheoryFun::BvNeg => "(func 1 (@(0)) @(0))",
-            TheoryFun::BvAnd
-            | TheoryFun::BvOr
-            | TheoryFun::BvXor
-            | TheoryFun::BvAdd
-            | TheoryFun::BvSub
-            | TheoryFun::BvMul
-            | TheoryFun::BvUdiv
-            | TheoryFun::BvUrem
-            | TheoryFun::BvSdiv
-            | TheoryFun::BvSrem
-            | TheoryFun::BvSmod
-            | TheoryFun::BvShl
-            | TheoryFun::BvLshr
-            | TheoryFun::BvAshr => "(func 1 (@(0) @(0)) @(0))",
-            TheoryFun::BvUlt
-            | TheoryFun::BvUle
-            | TheoryFun::BvUgt
-            | TheoryFun::BvUge
-            | TheoryFun::BvSlt
-            | TheoryFun::BvSle
-            | TheoryFun::BvSgt
-            | TheoryFun::BvSge => "(func 1 (@(0) @(0)) Bool)",
-            TheoryFun::UbvToInt => "(func 1 (@(0)) Int)",
-        }
+    /// Returns its sort, made in `arena`.
+    pub fn scheme(self, arena: &mut Arena) -> Scheme {
+        use TheoryFun::*;
+        let (int, bool, string) = (Sort::INT, Sort::BOOL, Sort::STRING);
+        let a = arena.mk(SortKind::Param(0));
+        let b = arena.mk(SortKind::Param(1));
+        let array = arena.mk_app(SortCtor::ARRAY, &[a, b]);
+        let set = arena.mk_app(SortCtor::SET, &[a]);
+        let (params, args, ret): (u32, &[Sort], Sort) = match self {
+            Select => (2, &[array, a], b),
+            Store => (2, &[array, a, b], array),
+            Const => (2, &[b], array),
+
+            SetEmpty => (1, &[], set),
+            SetSingleton => (1, &[a], set),
+            SetUnion | SetInter | SetMinus => (1, &[set, set], set),
+            SetMember => (1, &[a, set], bool),
+            SetSubset => (1, &[set, set], bool),
+
+            StrLen | StrToInt => (0, &[string], int),
+            StrFromInt => (0, &[int], string),
+            StrConcat => (0, &[string, string], string),
+            StrAt => (0, &[string, int], string),
+            StrSubstr => (0, &[string, int, int], string),
+            StrPrefixOf | StrSuffixOf | StrContains | StrLt | StrLe => (0, &[string, string], bool),
+            StrIndexOf => (0, &[string, string, int], int),
+            StrReplace => (0, &[string, string, string], string),
+
+            BvNot | BvNeg => (1, &[a], a),
+            BvAnd | BvOr | BvXor | BvAdd | BvSub | BvMul | BvUdiv | BvUrem | BvSdiv | BvSrem
+            | BvSmod | BvShl | BvLshr | BvAshr => (1, &[a, a], a),
+            BvUlt | BvUle | BvUgt | BvUge | BvSlt | BvSle | BvSgt | BvSge => (1, &[a, a], bool),
+            UbvToInt => (1, &[a], int),
+        };
+        let sort = arena.func(args, ret);
+        Scheme { params, sort }
     }
 }
 

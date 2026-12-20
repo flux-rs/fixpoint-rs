@@ -52,7 +52,7 @@ use fixpoint_data_structures::{IndexVec, Pool, Slice, newtype_index};
 use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use crate::symbol::Symbol;
+use crate::symbol::{Symbol, sym};
 use crate::syntax::{Quantifier, Span};
 
 newtype_index! {
@@ -301,6 +301,13 @@ impl Arena {
         ] {
             let made = arena.mk(kind);
             debug_assert_eq!(made, sort);
+        }
+        for (ctor, name, kind) in [
+            (SortCtor::ARRAY, sym::Array, SortCtorKind::Array),
+            (SortCtor::SET, sym::Set, SortCtorKind::Set),
+        ] {
+            let made = arena.push_sort_ctor(SortCtorDecl { name, kind });
+            debug_assert_eq!(made, ctor);
         }
         arena
     }

@@ -85,6 +85,13 @@ newtype_index! {
     pub struct SortCtor;
 }
 
+impl SortCtor {
+    /// `Array`, which every arena has.
+    pub const ARRAY: SortCtor = SortCtor(0);
+    /// `Set`, which every arena has.
+    pub const SET: SortCtor = SortCtor(1);
+}
+
 /// A sort constructor: its name and what it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SortCtorDecl {

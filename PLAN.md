@@ -369,7 +369,8 @@ on small stub implementations of `Lang`.
 - Turn the package into a workspace with the four crates of 1.1, empty. CI: build, `clippy`, `fmt`, tests, with z3 and
   cvc5 installed at pinned versions.
 - An xtask: `cargo x <build|check|test|clippy> [-- args..]` runs that cargo command on the workspace with every
-  feature the tests need, after fetching what those features link (S4, S5). CI uses it.
+  feature the tests need, after fetching what those features link (S4, S5). CI uses it. `cargo x run <file> [--
+  args..]` runs the CLI on a file the same way.
 - Copy `tests/horn/{pos,neg}` from LF into `tests/horn/`, with LF's license, and edit them (`tests/horn/README.md`):
   - Leave out the 11 PLE files (`ple*`), and remove the `define` from `neg/irregular_adt_00`.
   - Rewrite LF's `(fixpoint "--flag")` lines as our options (L2): `--scrape=X` as `(set-option :scrape X)`,

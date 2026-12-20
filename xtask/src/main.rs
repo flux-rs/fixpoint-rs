@@ -5,6 +5,9 @@
 //! from the workspace root, with both bindings. Arguments for cargo go after `--`, e.g.
 //! `cargo x test -- -p fixpoint-smt`.
 //!
+//! `cargo x run <file> [-- args..]` does the same for `cargo run -p fixpoint-cli`, running `fixpoint [args..] file`,
+//! e.g. `cargo x run tests/horn/pos/mod00.smt2 -- --api`.
+//!
 //! `--no-z3` and `--no-cvc5` (e.g. `cargo x test --no-z3`) build without that solver's bindings, and don't download it.
 
 use std::fs::{self, File};
@@ -17,6 +20,8 @@ use zip::ZipArchive;
 
 /// The command line.
 mod flags {
+    use std::path::PathBuf;
+
     xflags::xflags! {
         cmd xtask {
             /// Build without the z3 bindings, and don't download z3.
@@ -47,6 +52,13 @@ mod flags {
                 /// Arguments for cargo, after `--`.
                 repeated args: String
             }
+            /// Run `fixpoint` on a task file.
+            cmd run {
+                /// The task file.
+                required file: PathBuf
+                /// Arguments for `fixpoint`, after `--`.
+                repeated args: String
+            }
         }
     }
 }
@@ -69,6 +81,15 @@ fn main() -> Result<()> {
         flags::XtaskCmd::Check(c) => ("check", c.args),
         flags::XtaskCmd::Test(c) => ("test", c.args),
         flags::XtaskCmd::Clippy(c) => ("clippy", c.args),
+        flags::XtaskCmd::Run(c) => {
+            // Cargo runs from the workspace root, so a path relative to where `cargo x` was run must be made absolute.
+            let file = fs::canonicalize(&c.file)
+                .with_context(|| format!("can't find {}", c.file.display()))?;
+            let mut args = vec!["-p".into(), "fixpoint-cli".into(), "--".into()];
+            args.extend(c.args);
+            args.push(file.display().to_string());
+            ("run", args)
+        }
     };
     let mut features = Vec::new();
     if !flags.no_z3 {
@@ -81,7 +102,10 @@ fn main() -> Result<()> {
     }
 
     let mut cargo = Command::new("cargo");
-    cargo.current_dir(root).args([command, "--workspace"]);
+    cargo.current_dir(root).arg(command);
+    if command != "run" {
+        cargo.arg("--workspace");
+    }
     if !features.is_empty() {
         cargo.arg("--features").arg(features.join(","));
     }

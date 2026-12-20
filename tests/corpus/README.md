@@ -38,12 +38,14 @@ In the flux corpus, 574 queries are unsafe: all but 3 come from `neg/` tests. Th
 
 ## Comparing
 
-`./compare.sh` runs liquid-fixpoint on each query of `lf/` and fixpoint-rs on the same query in ours, timing both. It
-writes a line per query to `target/corpus-compare.tsv` (or `TABLE`), and prints a summary: how the verdicts pair up,
-the queries whose verdicts differ, the total times, and the queries where one tool takes at least twice as long as
-the other. Queries that take both tools under 0.1 s, mostly process start-up, are left out of the ratios. Options
-after `--` go to fixpoint-rs. It runs one query at a time, about 80 s; `JOBS=n` runs n at once, faster but with noisier
-times.
+`./compare.sh` runs liquid-fixpoint on each query of `lf/` and fixpoint-rs twice on the same query in ours: with the
+solver as a separate process, and through its API (`--api`). It times all three. It writes a line per query to
+`target/corpus-compare.tsv` (or `TABLE`), and prints a summary: how the verdicts pair up, the queries whose verdicts
+differ, the total times, and the queries where fixpoint-rs takes at least twice as long as liquid-fixpoint, or half
+as long. Queries that take both tools under 0.1 s, mostly process start-up, are left out of the ratios. Options after
+`--` go to fixpoint-rs, in both runs. fixpoint-rs must be built with the solver's API (the features `z3-api` and
+`cvc5-api`); the script checks before it starts. It runs one query at a time; `JOBS=n` runs n at once, faster but
+with noisier times.
 
 On 2026-12-20, one at a time, with z3 for both: liquid-fixpoint takes 17.1 s for the whole corpus and fixpoint-rs
 48.9 s. Most of the difference is in a few tock queries, the ones that are slowest for liquid-fixpoint too:

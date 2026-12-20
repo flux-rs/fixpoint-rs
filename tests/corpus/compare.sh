@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Compares liquid-fixpoint with fixpoint-rs on the corpora named (default: all): LF solves each query in its own
-# syntax (lf/<corpus>/), fixpoint-rs the same query in ours (<corpus>/). Writes one line per query to $TABLE, and
-# prints where the verdicts differ, the total times, and the queries where one is much slower than the other.
-# Options after `--` go to fixpoint-rs, e.g. `./compare.sh tock -- --solver cvc5`.
+# syntax (lf/<corpus>/), fixpoint-rs the same query in ours (<corpus>/), twice: with the solver as a process, and with
+# its API (`--api`). Writes one line per query to $TABLE, and prints where the verdicts differ, the total times, and
+# the queries where fixpoint-rs is much slower or faster than LF. Options after `--` go to fixpoint-rs, in both runs,
+# e.g. `./compare.sh tock -- --solver cvc5`.
 #
 # Runs one query at a time, so the times are comparable; JOBS=n runs n at once, faster but noisier.
 set -uo pipefail
@@ -31,35 +32,54 @@ one() {
   elif grep -q '^Unsafe' <<<"$out"; then lf=unsafe
   elif grep -q '^Safe' <<<"$out"; then lf=safe
   else lf=error; fi
-  s=$(date +%s.%N); out=$(timeout "$TIMEOUT" "$FIXPOINT_RS" $OPTS "$rel" 2>&1); rc=$?; e=$(date +%s.%N)
-  rst=$(awk -v s="$s" -v e="$e" 'BEGIN { printf "%.3f", e - s }')
-  if [ $rc = 124 ]; then rs=timeout
-  else case $(head -1 <<<"$out") in safe) rs=safe ;; unsafe) rs=unsafe ;; *) rs=error ;; esac; fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$rel" "$lf" "$lft" "$rs" "$rst"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$rel" "$lf" "$lft" "$(rs "$rel")" "$(rs "$rel" --api)"
 }
-export -f one
+
+# Runs fixpoint-rs on one query, with the options given after it; prints its verdict and seconds.
+rs() {
+  local rel=$1 s e out rc v; shift
+  s=$(date +%s.%N); out=$(timeout "$TIMEOUT" "$FIXPOINT_RS" $OPTS "$@" "$rel" 2>&1); rc=$?; e=$(date +%s.%N)
+  if [ $rc = 124 ]; then v=timeout
+  else case $(head -1 <<<"$out") in safe) v=safe ;; unsafe) v=unsafe ;; *) v=error ;; esac; fi
+  printf '%s\t%s' "$v" "$(awk -v s="$s" -v e="$e" 'BEGIN { printf "%.3f", e - s }')"
+}
+export -f one rs
 cd "$HERE"
+# Without the solver's API built in, every `--api` run would be an error: stop before the long run instead.
+if ! out=$("$FIXPOINT_RS" $OPTS --api ../horn/pos/icfp17-ex1.smt2 2>&1); then
+  echo "compare.sh: fixpoint-rs can't run with --api: $out" >&2; exit 1
+fi
 mkdir -p "$(dirname "$TABLE")"
 {
-  printf 'query\tlf\tlf_s\trs\trs_s\n'
+  printf 'query\tlf\tlf_s\trs\trs_s\tapi\tapi_s\n'
   for c in "${corpora[@]}"; do find "$c" -name '*.smt2'; done | sort | xargs -P "$JOBS" -I{} bash -c 'one "{}"' | sort
 } > "$TABLE"
 
 awk -F'\t' -v table="$TABLE" '
   NR == 1 { next }
-  { n++; lft += $3; rst += $5; pair[$2 " / " $4]++ }
-  $2 != $4 { diff[++nd] = $1 "\t" $2 "\t" $4 }
+  { n++; lft += $3; rst += $5; apit += $7; pair[$2 " / " $4 " / " $6]++ }
+  $2 != $4 || $2 != $6 { diff[++nd] = $1 "\t" $2 "\t" $4 "\t" $6 }
   # Ratios of queries that take either tool at least 0.1 s; faster ones are mostly process start-up.
-  ($3 >= 0.1 || $5 >= 0.1) && $3 > 0 && $5 > 0 { r = $5 / $3; logsum += log(r); nr++
-    if (r >= 2) slow[++ns] = sprintf("%6.1fx  %8.3fs %8.3fs  %s", r, $3, $5, $1)
-    if (r <= 0.5) fast[++nf] = sprintf("%6.1fx  %8.3fs %8.3fs  %s", 1 / r, $3, $5, $1) }
+  { ratio("process", $3, $5, $1); ratio("api", $3, $7, $1) }
+  function ratio(run, l, r, q,   x) {
+    if (!((l >= 0.1 || r >= 0.1) && l > 0 && r > 0)) return
+    x = r / l; logsum[run] += log(x); nr[run]++
+    if (x >= 2) slow[run, ++ns[run]] = sprintf("%6.1fx  %8.3fs %8.3fs  %s", x, l, r, q)
+    if (x <= 0.5) fast[run, ++nf[run]] = sprintf("%6.1fx  %8.3fs %8.3fs  %s", 1 / x, l, r, q)
+  }
   END {
     printf "%d queries; table in %s\n\n", n, table
-    print "Verdicts (LF / fixpoint-rs):"
+    print "Verdicts (LF / fixpoint-rs / fixpoint-rs --api):"
     for (p in pair) printf "  %5d  %s\n", pair[p], p
-    printf "\nTotal time: LF %.1fs, fixpoint-rs %.1fs\n", lft, rst
-    if (nr) printf "Geometric mean of fixpoint-rs/LF time, over the %d queries that take either 0.1s or more: %.2f\n", nr, exp(logsum / nr)
-    if (nd) { printf "\nDifferent verdicts (query, LF, fixpoint-rs):\n"; for (i = 1; i <= nd; i++) print "  " diff[i] }
-    if (ns) { printf "\nfixpoint-rs 2x slower or more (ratio, LF, fixpoint-rs, query):\n"; for (i = 1; i <= ns; i++) print "  " slow[i] }
-    if (nf) { printf "\nfixpoint-rs 2x faster or more (ratio, LF, fixpoint-rs, query):\n"; for (i = 1; i <= nf; i++) print "  " fast[i] }
+    printf "\nTotal time: LF %.1fs, fixpoint-rs %.1fs, fixpoint-rs --api %.1fs\n", lft, rst, apit
+    for (k = 1; k <= 2; k++) {
+      run = k == 1 ? "process" : "api"; name = k == 1 ? "fixpoint-rs" : "fixpoint-rs --api"
+      if (nr[run]) printf "Geometric mean of %s/LF time, over the %d queries that take either 0.1s or more: %.2f\n", name, nr[run], exp(logsum[run] / nr[run])
+    }
+    if (nd) { printf "\nDifferent verdicts (query, LF, fixpoint-rs, fixpoint-rs --api):\n"; for (i = 1; i <= nd; i++) print "  " diff[i] }
+    for (k = 1; k <= 2; k++) {
+      run = k == 1 ? "process" : "api"; name = k == 1 ? "fixpoint-rs" : "fixpoint-rs --api"
+      if (ns[run]) { printf "\n%s 2x slower or more (ratio, LF, %s, query):\n", name, name; for (i = 1; i <= ns[run]; i++) print "  " slow[run, i] }
+      if (nf[run]) { printf "\n%s 2x faster or more (ratio, LF, %s, query):\n", name, name; for (i = 1; i <= nf[run]; i++) print "  " fast[run, i] }
+    }
   }' "$TABLE"

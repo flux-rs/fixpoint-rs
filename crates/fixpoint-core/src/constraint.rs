@@ -10,11 +10,10 @@
 //! walking a path allocates nothing. A head's environment is its path to the root: the binders of the `forall`s and
 //! the guards of the implications above it.
 
-use std::collections::hash_map::Entry;
 use std::fmt;
 
 use fixpoint_data_structures::{Idx, IndexVec, newtype_index};
-use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
 
 use crate::{Lang, Result};
 
@@ -167,8 +166,6 @@ pub struct Constraint<L: Lang> {
     root: CstrId,
     nodes: IndexVec<CstrId, Node<L>>,
     binders: IndexVec<BinderId, (Binder<L>, CstrId)>,
-    /// The binder of each variable.
-    vars: FxHashMap<L::Var, BinderId>,
     kvars: IndexVec<KVarId, KVarDecl<L>>,
     heads: IndexVec<HeadId, Head<L>>,
 }
@@ -200,22 +197,23 @@ impl<L: Lang> Constraint<L> {
         a.pre <= b.pre && b.post <= a.post
     }
 
+    /// Returns the lowest common ancestor of `nodes`. Returns `None` if `nodes` is empty.
+    ///
+    /// Takes time linear in the number of nodes plus the depth of the first one: the running ancestor only moves up.
+    pub fn lca(&self, nodes: impl IntoIterator<Item = CstrId>) -> Option<CstrId> {
+        nodes.into_iter().reduce(|mut a, b| {
+            while !self.is_ancestor(a, b) {
+                a = self
+                    .parent(a)
+                    .expect("the root is an ancestor of every node");
+            }
+            a
+        })
+    }
+
     /// `node` and the nodes above it, up to the root.
     pub fn ancestors(&self, node: CstrId) -> impl Iterator<Item = CstrId> + '_ {
         std::iter::successors(Some(node), |&n| self.parent(n))
-    }
-
-    /// Finds the binder of `var`. Returns `None` if no `forall` at or above `node` binds `var`.
-    pub fn resolve_var(&self, node: CstrId, var: &L::Var) -> Option<BinderId> {
-        let &binder = self.vars.get(var)?;
-        self.is_ancestor(self.binder_node(binder), node)
-            .then_some(binder)
-    }
-
-    /// Checks whether the expression `e` is a variable bound by a `forall` at or above `node`. If it is, returns
-    /// that variable's binder.
-    pub fn as_binder(&self, lang: &L, node: CstrId, e: &L::Expr) -> Option<BinderId> {
-        self.resolve_var(node, &lang.as_var(e)?)
     }
 
     /// The nodes, in no particular order.
@@ -426,18 +424,16 @@ impl<L: Lang> Builder<L> {
             .into_iter()
             .zip(binder_nodes.iter().copied())
             .collect();
-        let mut vars = FxHashMap::default();
+        let mut vars = FxHashSet::default();
         for (b, (binder, _)) in binders.iter_enumerated() {
-            match vars.entry(binder.var.clone()) {
-                Entry::Occupied(_) => return Err(Error::DuplicateVar(b)),
-                Entry::Vacant(entry) => entry.insert(b),
-            };
+            if !vars.insert(&binder.var) {
+                return Err(Error::DuplicateVar(b));
+            }
         }
         Ok(Constraint {
             root,
             nodes: nodes.collect(),
             binders,
-            vars,
             kvars: self.kvars,
             heads,
         })

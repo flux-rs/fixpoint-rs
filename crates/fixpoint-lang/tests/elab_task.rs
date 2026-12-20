@@ -4,7 +4,7 @@
 
 mod common;
 
-use fixpoint_core::{Constraint, CstrId, Dep, NodeKind, Partition, Pred};
+use fixpoint_core::{Constraint, CstrId, Dep, Lang, NodeKind, Padding, Partition, Pred, Scope};
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{Arena, Task};
 use fixpoint_lang::syntax::parse;
@@ -74,6 +74,7 @@ fn corpus() {
         let result = elaborate(&src);
         if let Ok(task) = &result {
             check_dep(&task.constraint);
+            check_scope(task);
         }
         let rejected = src.starts_with(";@ error");
         if name.starts_with("pending/") {
@@ -86,7 +87,7 @@ fn corpus() {
 }
 
 /// The dependencies of `c` agree with its heads: a kvar in the hypotheses of a head of `k` flows into `k`, and the
-/// heads and uses of each kvar apply it. Every kvar is cut or acyclic.
+/// heads and guards of each kvar apply it. Every kvar is cut or acyclic.
 fn check_dep(c: &Constraint<Arena>) {
     let dep = Dep::new(c);
     for k in c.kvars() {
@@ -94,12 +95,49 @@ fn check_dep(c: &Constraint<Arena>) {
             assert!(matches!(&c.head(h).pred, Pred::KVar(app) if app.kvar == k));
             assert!(dep.hyps(h).iter().all(|&j| dep.succs(j).contains(&k)));
         }
-        for &g in dep.uses(k) {
+        for &g in dep.guards(k) {
             assert!(matches!(c.guard(g), Pred::KVar(app) if app.kvar == k));
         }
     }
     let p = Partition::new(c, &dep, true);
     assert_eq!(p.cut().count() + p.acyclic().len(), c.kvars().len());
+}
+
+/// The scope of each kvar under `Explicit` is at or above its scope under `Scope`, and every occurrence passes each
+/// binder that `Explicit` shares at a position that all occurrences agree on.
+fn check_scope(task: &Task) {
+    let c = &task.constraint;
+    let dep = Dep::new(c);
+    let explicit = Scope::new(&task.arena, c, &dep, Padding::Explicit);
+    let scope = Scope::new(&task.arena, c, &dep, Padding::Scope);
+    for k in c.kvars() {
+        let (Some(e), Some(s)) = (explicit.node(k), scope.node(k)) else {
+            assert_eq!(explicit.node(k), scope.node(k));
+            continue;
+        };
+        assert!(c.is_ancestor(e, s));
+        let heads = dep
+            .heads(k)
+            .iter()
+            .map(|&h| (c.head(h).node, &c.head(h).pred));
+        let guards = dep.guards(k).iter().map(|&g| (g.node, c.guard(g)));
+        // The variable at each position of each occurrence.
+        let occurrences: Vec<Vec<_>> = heads
+            .chain(guards)
+            .map(|(_, pred)| {
+                let Pred::KVar(app) = pred else {
+                    unreachable!()
+                };
+                app.args.iter().map(|a| task.arena.as_var(a)).collect()
+            })
+            .collect();
+        for b in explicit.shared(c, k) {
+            let arity = occurrences[0].len();
+            let var = Some(c.binder(b).var);
+            let agreed = (0..arity).any(|i| occurrences.iter().all(|args| args[i] == var));
+            assert!(agreed);
+        }
+    }
 }
 
 /// A head of several conjuncts is an `and` of heads with the same tag, and the constraint is the conjunction of the
@@ -164,8 +202,8 @@ fn constraint_binders() {
     assert_eq!(error(src), "1:51: unbound variable `x`");
 }
 
-/// Each `forall` has a variable of its own, even when its name shadows another, and an argument that is just a
-/// variable resolves, in the core, to the `forall` that binds it.
+/// Each `forall` has a variable of its own, even when its name shadows another. An argument that is just a variable
+/// is that variable for the core.
 #[test]
 fn constraint_vars() {
     let src = "(var $k (Int Int))
@@ -188,15 +226,8 @@ fn constraint_vars() {
     let Pred::KVar(app) = &head.pred else {
         panic!("a kvar head")
     };
-    assert_eq!(
-        c.as_binder(&task.arena, head.node, &app.args[0]),
-        Some(inner)
-    );
-    assert_eq!(c.as_binder(&task.arena, head.node, &app.args[1]), None);
-    assert_eq!(
-        c.resolve_var(c.binder_node(outer), &c.binder(inner).var),
-        None
-    );
+    assert_eq!(task.arena.as_var(&app.args[0]), Some(c.binder(inner).var));
+    assert_eq!(task.arena.as_var(&app.args[1]), None);
 }
 
 /// Guards and heads are Booleans; the arguments of a kvar are at the sorts of its declaration.

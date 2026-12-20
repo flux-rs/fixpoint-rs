@@ -1,5 +1,6 @@
 //! Horn constraint solving: the [`Lang`] trait, the constraint tree ([`Constraint`]), the dependencies between
-//! kvars ([`Dep`]), and their partition into cut and acyclic kvars ([`Partition`]).
+//! kvars ([`Dep`]), their partition into cut and acyclic kvars ([`Partition`]), and the scope of each kvar
+//! ([`Scope`]).
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -7,6 +8,7 @@ use std::hash::Hash;
 mod constraint;
 mod dep;
 mod partition;
+mod scope;
 
 pub use constraint::{
     Binder, BinderId, Builder, Constraint, CstrId, Error, GuardId, Head, HeadId, KVarApp, KVarDecl,
@@ -14,6 +16,7 @@ pub use constraint::{
 };
 pub use dep::Dep;
 pub use partition::Partition;
+pub use scope::{Padding, Scope};
 
 /// A client's language: the types of what a [`Constraint`] holds, and the little the core needs to know about them.
 /// It is implemented by whatever the client needs to look inside its expressions (such as the arena they live in):

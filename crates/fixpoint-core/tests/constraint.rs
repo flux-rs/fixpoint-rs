@@ -121,6 +121,10 @@ fn tree() {
             assert_eq!(c.is_ancestor(a, d), walk, "{a:?} above {d:?}");
         }
     }
+    assert_eq!(c.lca([nodes[3], hb]), Some(and));
+    assert_eq!(c.lca([hb, iy]), Some(iy));
+    assert_eq!(c.lca([hb]), Some(hb));
+    assert_eq!(c.lca([]), None);
     let NodeKind::Forall { binder, .. } = c.kind(fy) else {
         panic!()
     };
@@ -128,28 +132,14 @@ fn tree() {
     assert_eq!(c.binder_node(*binder), fy);
 }
 
+/// The variables of the `forall`s are distinct.
 #[test]
-fn variables() {
-    let (c, [fx, _, _, _, fy, _, hb], _) = example();
-    assert_eq!(c.resolve_var(hb, &"x"), Some(binder_of(&c, fx)));
-    assert_eq!(c.resolve_var(hb, &"y"), Some(binder_of(&c, fy)));
-    assert_eq!(c.resolve_var(fx, &"y"), None);
-    assert_eq!(c.as_binder(&S, hb, &"y"), Some(binder_of(&c, fy)));
-    assert_eq!(c.as_binder(&S, hb, &"(= y x)"), None);
-
-    // The variables of the `forall`s are distinct.
+fn distinct_vars() {
     let mut b = Builder::<S>::new();
     let h = b.head(Pred::Expr("x"), "").unwrap();
     let inner = forall(&mut b, "x", h);
     let outer = forall(&mut b, "x", inner);
     assert!(matches!(b.finish(outer), Err(Error::DuplicateVar(_))));
-}
-
-fn binder_of(c: &Constraint<S>, n: CstrId) -> fixpoint_core::BinderId {
-    match c.kind(n) {
-        NodeKind::Forall { binder, .. } => *binder,
-        _ => panic!("{n:?} is not a forall"),
-    }
 }
 
 #[test]
@@ -244,14 +234,14 @@ fn dep() {
     assert_eq!(dep.heads(k1), [h0]);
     assert_eq!(dep.heads(k2), [h1, h2]);
     assert_eq!(
-        dep.uses(k0),
+        dep.guards(k0),
         [
             GuardId { node: ix, index: 0 },
             GuardId { node: iy, index: 1 }
         ]
     );
-    assert_eq!(dep.uses(k1), [GuardId { node: iy, index: 0 }]);
-    assert_eq!(dep.uses(k3), []);
+    assert_eq!(dep.guards(k1), [GuardId { node: iy, index: 0 }]);
+    assert_eq!(dep.guards(k3), []);
     assert_eq!(dep.hyps(h0), [k0]);
     assert_eq!(dep.hyps(h1), [k0, k1]);
     assert_eq!(dep.hyps(h2), [k0, k2]);

@@ -13,7 +13,7 @@ pub struct Dep {
     /// The heads of each kvar, in tree order.
     heads: IndexVec<KVarId, Vec<HeadId>>,
     /// The guards that apply each kvar, in tree order.
-    uses: IndexVec<KVarId, Vec<GuardId>>,
+    guards: IndexVec<KVarId, Vec<GuardId>>,
     /// The kvars applied in the hypotheses of each head, without repetitions, from the root down.
     hyps: IndexVec<HeadId, Vec<KVarId>>,
     /// The kvars each kvar flows into, ascending.
@@ -25,7 +25,7 @@ impl Dep {
     pub fn new<L: Lang>(cstr: &Constraint<L>) -> Dep {
         let nkvars = cstr.kvars().len();
         let mut heads = IndexVec::from_elem_n(Vec::new(), nkvars);
-        let mut uses = IndexVec::from_elem_n(Vec::new(), nkvars);
+        let mut kvar_guards = IndexVec::from_elem_n(Vec::new(), nkvars);
         let mut hyps = IndexVec::from_elem_n(Vec::new(), cstr.heads().len());
 
         // The kvars applied in guards on the path to the current node, each once, and how many guards on the path
@@ -52,7 +52,7 @@ impl Dep {
                 NodeKind::Implies { guards, body } => {
                     for (index, k) in guard_kvars(guards) {
                         if enter {
-                            uses[k].push(GuardId { node, index });
+                            kvar_guards[k].push(GuardId { node, index });
                             if on_path[k] == 0 {
                                 path.push(k);
                             }
@@ -89,7 +89,7 @@ impl Dep {
         }
         Dep {
             heads,
-            uses,
+            guards: kvar_guards,
             hyps,
             succs,
         }
@@ -100,9 +100,9 @@ impl Dep {
         &self.heads[k]
     }
 
-    /// The guards that mention `k`, in tree order.
-    pub fn uses(&self, k: KVarId) -> &[GuardId] {
-        &self.uses[k]
+    /// The guards that apply `k`, in tree order.
+    pub fn guards(&self, k: KVarId) -> &[GuardId] {
+        &self.guards[k]
     }
 
     /// The kvars appearing in the hypotheses of `h`, deduplicated, ordered by their first ocurrence

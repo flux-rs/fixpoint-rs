@@ -68,10 +68,10 @@ c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. c | guards → c
   modified copies. "Eliminated" and "sliced away" are bitsets.
 - Construction goes through a builder. `finish` rejects a node with two parents, a node the root doesn't reach, an
   undeclared kvar, wrong kvar arity, and two `forall`s that bind the same variable.
-- **The variables of the `forall`s are distinct.** A variable then names its binder wherever it is used, so
-  `Constraint::resolve_var` is a hash lookup plus an ancestor test, with no walk up the path. Without this, computing
-  `ρ(κ)` (1.5) would be quadratic in the depth. The lang meets it by giving each `forall` a fresh variable (L4); a
-  client like flux must name its binders apart.
+- **The variables of the `forall`s are distinct.** A variable then identifies its binder wherever it is used, with
+  no walk up the path: `ρ(κ)` (1.5) compares variables directly, and the encoder will rely on it too. With
+  shadowing, computing `ρ(κ)` would be quadratic in the depth. The lang meets it by giving each `forall` a fresh
+  variable (L4), and so does flux's encoding (a fresh `LocalVar` per `ForAll`).
 - Kvar declaration: name, argument sorts, and `self_args: usize`, with `0 <= self_args <= arity`.
 
 ## 1.4 Abstracting over expressions and names
@@ -201,23 +201,25 @@ occurrence is at its implication node). Given `ρ(κ)`, the cube of a head is th
 
 Cubes refer to tree nodes by id; nothing is copied. Padding only decides `ρ(κ)`:
 
-- **`Padding::Explicit` (default).** Walk down from the root towards the LCA, one `forall` at a time. Stop at the
-  first binder that some occurrence of `κ` doesn't pass in the right position. `ρ(κ)` is where the walk stops.
-  The right position is: the binders above `ρ(κ)`, innermost first, are exactly the last arguments. Arguments are
-  recognised with `Lang::as_var` and `Constraint::resolve_var`.
+- **`Padding::Explicit` (default).** A binder is *passed* if every occurrence of `κ` has it as an argument at the
+  same position. Any position will do, so no argument order is assumed. Walk down from the root towards the LCA,
+  one `forall` at a time, and stop at the first binder that isn't passed. `ρ(κ)` is where the walk stops.
+  Arguments are recognised with `Lang::as_var`, and compared as variables, which identify binders since they are
+  distinct. This takes time linear in the arguments of the occurrences plus the depth of the LCA.
 
-  Every shared binder is passed as itself at every occurrence. Sharing it is then the same as equating it, so this
-  is the standard CHC meaning: `κ` carries information only through its declared arguments. A binder that some
-  occurrence doesn't pass ends up below `ρ(κ)` and is existential. The result is correct for any input; input that
-  isn't well-scoped only costs more.
+  Sharing a passed binder is the same as equating it through its argument, so this is the standard CHC meaning:
+  `κ` carries information only through its declared arguments. A binder that isn't passed ends up below `ρ(κ)` and
+  is existential. The result is correct for any input; input that isn't well-scoped only costs more.
 - **`Padding::Scope`.** `ρ(κ)` is the LCA. The binders above it are shared whether they are passed or not. This is
   equivalent to adding them all as arguments, and is what LF does (`kvScopes` in `Solver/Eliminate.hs`, `cubePred`
   in `Solver/Solution.hs`).
 
-**Well-scoped input**, as in the paper, is input on which every occurrence of `κ` ends in exactly the binders above
-the LCA. There the two paddings coincide, in meaning and in cost, and the trailing equalities are all skipped, which
-gives the paper's `rank(κ)` for free. flux produces well-scoped constraints. Off well-scoped input, `Scope` can prove
-more than `Explicit`: it shares binders the arguments don't pass.
+**Well-scoped input** is input on which every occurrence of `κ` passes all the binders above the LCA. The paper
+puts them last, innermost first; flux puts them last, outermost first (`KVarGen::fresh`); either works. There the
+two paddings coincide, in meaning and in cost, and the equalities for those binders are all skipped, which gives the
+paper's `rank(κ)` for free. flux produces well-scoped constraints, except that it flattens a binder of tuple or
+struct sort into projections (`Sort::walk`), which `as_var` doesn't recognise, so sharing stops at such a binder.
+Off well-scoped input, `Scope` can prove more than `Explicit`: it shares binders the arguments don't pass.
 
 The difference is observable. This is *safe* in LF and must be *unsafe* with `Explicit`, because `x` is above the
 LCA but not passed:
@@ -552,7 +554,8 @@ later tasks.
 
 **Done.**
 
-- `Dep`: for each kvar, its heads and guard uses; for each head, the kvars in its hypotheses; the edges between kvars.
+- `Dep`: for each kvar, its heads and the guards that apply it; for each head, the kvars in its hypotheses; the edges
+  between kvars.
 - `Partition`: kvars split into *cut* and *acyclic*, with acyclic ones in topological order. User-declared `cut` kvars
   are always cut. In each cyclic SCC (iterative Tarjan), cut the kvar with the smallest rank, the id of the first head
   in tree order that has it among its hypotheses, then repeat on what remains. Different cut sets are all sound but
@@ -575,7 +578,8 @@ Kvars with no remaining heads are solved to `false`.
 *Depends on: C2, C3.*
 
 - `ρ(κ)` for both paddings (1.5): the LCA of the occurrences, then for `Explicit` the walk down from the root that
-  matches binders against trailing arguments. Linear in the occurrences and the depth of the LCA.
+  stops at the first binder that isn't passed. Linear in the arguments of the occurrences and the depth of the LCA.
+  **Done** (`Scope`).
 - `Padding`, and `Solutions`: cubes as node ids plus `ρ(κ)`. No expressions are copied.
 - A reference encoder that expands solutions naively. Slow, but simple enough to be obviously right; kept for tests.
 

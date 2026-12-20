@@ -163,18 +163,19 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
         for e in &app.args {
             args.push(encoder.expr(e, &self.env, cx)?);
         }
-        let Some(solution) = self.solutions.solution(app.kvar) else {
+        if let Some(solution) = self.solutions.solution(app.kvar) {
+            let mut disjuncts = Vec::new();
+            for cube in &solution.cubes {
+                disjuncts.push(self.cube(cube, &args, assignment, encoder, cx)?);
+            }
+            Ok(cx.or(&disjuncts)?)
+        } else {
             let mut conjuncts = Vec::new();
             for (_, cand) in assignment.alive(app.kvar) {
                 conjuncts.push(self.candidate(cand, &args, encoder, cx)?);
             }
-            return Ok(cx.and(&conjuncts)?);
-        };
-        let mut disjuncts = Vec::new();
-        for cube in &solution.cubes {
-            disjuncts.push(self.cube(cube, &args, assignment, encoder, cx)?);
+            Ok(cx.and(&conjuncts)?)
         }
-        Ok(cx.or(&disjuncts)?)
     }
 
     /// Encodes `cube` of an eliminated kvar applied to `args`: `exists` its binders, its guards and the equalities

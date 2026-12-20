@@ -1,14 +1,14 @@
 //! The elaborated task ([`Task`]): its qualifiers, definitions, axioms and constraint, which refer into its
 //! [`Arena`].
 
-use fixpoint_core::{Constraint, Padding};
+use fixpoint_core::{Config, Constraint, Padding};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 
 use super::GlobalId;
 use super::{Arena, Binder, ExprId};
 use crate::symbol::Symbol;
-use crate::syntax::Scrape;
+use crate::syntax::{self, Scrape, TaskOption};
 
 /// An elaborated task: its arena, and its items, which refer into the arena. Nothing in the arena refers to the
 /// items.
@@ -41,6 +41,28 @@ pub struct Options {
     pub scrape: Scrape,
     /// Whether qualifier parameters range over function-sorted arguments too (F1). By default, `false`.
     pub higher_order_qualifiers: bool,
+}
+
+impl Options {
+    /// Sets the option `o`, overriding its value.
+    pub fn set(&mut self, o: TaskOption) {
+        match o {
+            TaskOption::EliminateNonCut(b) => self.eliminate_non_cut = b,
+            TaskOption::Padding(syntax::Padding::Explicit) => self.padding = Padding::Explicit,
+            TaskOption::Padding(syntax::Padding::Scope) => self.padding = Padding::Scope,
+            TaskOption::Scrape(s) => self.scrape = s,
+            TaskOption::HigherOrderQualifiers(b) => self.higher_order_qualifiers = b,
+        }
+    }
+
+    /// Returns the configuration of the core's [`verify`](fixpoint_core::verify). Scraping isn't in it yet (F5).
+    pub fn config(&self) -> Config {
+        Config {
+            eliminate_non_cut: self.eliminate_non_cut,
+            padding: self.padding,
+            higher_order_qualifiers: self.higher_order_qualifiers,
+        }
+    }
 }
 
 impl Default for Options {

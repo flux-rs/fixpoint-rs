@@ -704,6 +704,11 @@ Wildcard parameters range over the constraint's literals of matching sort.
 elimination on or off, and limits; F5 adds scraping. `Outcome` has statistics and the solutions for both kinds of kvars.
 A solver and its `EncodeCx` serve one call (1.4, lifetime).
 
+**Partly done** as `core::verify(lang, cstr, quals, config, solver, to_smt) -> Outcome`, with `Config` holding the
+padding, elimination and higher-order qualifiers, and `Outcome` the assignment of the cut kvars and the failing
+heads. The caller still sets the solver up (`ArenaToSmt::new` and its assertions). Missing: slicing (C4), limits,
+statistics, and the solutions of eliminated kvars in the outcome.
+
 *Accept:* small constraints mixing cut and eliminated kvars, in particular a cut kvar whose readers see it only through
 an eliminated one; with elimination on or off, a verdict never goes from safe to unsafe by turning it on.
 
@@ -845,6 +850,10 @@ them before handing the solver to the core. **Done** with L5.
   The file's `set-option`s (L2) apply too, and the command line overrides them. Exit codes: 0 safe, 1 unsafe, 2 error.
 - Elimination of the kvars that aren't cut is on by default (`:eliminate-non-cut`); off, every kvar is solved by
   predicate abstraction.
+- **The CLI is done**, with clap, on the process backend: `--solver z3|cvc5`, `--solver-path`, `--timeout` (seconds),
+  `--eliminate-non-cut`, `--padding`, `--higher-order-qualifiers` (values as in `set-option`, parsed by
+  `TaskOption::parse`) and `--transcript`. It prints `safe`, or `unsafe` and the failing heads by tag. Tested in
+  `crates/fixpoint-cli/tests/cli.rs`. The harness is not done yet.
 - The harness runs every test file on z3 and cvc5 and compares the **outcome kind**. It passes no options: files set
   their own. Files that need an unmerged task (F5, F6, L6, L7) go in `tests/horn/pending/`, and the harness fails if
   one of them passes.

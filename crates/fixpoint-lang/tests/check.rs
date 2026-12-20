@@ -8,7 +8,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use fixpoint_core::{AcyclicSolutions, Dep, Partition, Scope, check, solve};
+use fixpoint_core::verify;
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaToSmt, Task};
 use fixpoint_lang::syntax::parse;
@@ -37,28 +37,16 @@ fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
     for a in assertions {
         solver.assert(a).map_err(|e| e.to_string())?;
     }
-    let c = &task.constraint;
-    let dep = Dep::new(c);
-    let partition = Partition::new(c, &dep, task.options.eliminate_non_cut);
-    let quals = &task.qualifiers;
-    let arena = &task.arena;
-    let scope = Scope::new(arena, c, &dep, task.options.padding);
-    let solutions = AcyclicSolutions::new(c, &dep, &partition, &scope);
-    let assignment = solve(
-        arena,
-        c,
-        &dep,
-        &partition,
-        quals,
-        task.options.higher_order_qualifiers,
-        &solutions,
+    let outcome = verify(
+        &task.arena,
+        &task.constraint,
+        &task.qualifiers,
+        &task.options.config(),
         &mut solver,
         &mut to_smt,
     )
     .map_err(|e| e.to_string())?;
-    let failed = check(c, quals, &assignment, &solutions, &mut solver, &mut to_smt)
-        .map_err(|e| e.to_string())?;
-    Ok(failed.is_empty())
+    Ok(outcome.is_safe())
 }
 
 /// The safe files of the suite that aren't proved safe yet, with what they wait for.

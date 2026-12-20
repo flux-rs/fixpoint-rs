@@ -20,7 +20,7 @@ use crate::ir::{
     Scheme, Sort, SortCtorKind,
 };
 use crate::symbol::Symbol;
-use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, SortKind, Span, Task, TaskOption};
+use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, SortKind, Span, Task};
 
 impl Context {
     /// Elaborates `task`, stopping at the first error, and returns it with the context's arena. Its constraint is
@@ -48,7 +48,7 @@ impl Context {
                 }
                 ItemKind::Axiom(a) => axioms.push(ItemCx::new(&mut self, nodes, 0).elab_axiom(a)?),
                 ItemKind::Cut(k) => self.cut(*k)?,
-                ItemKind::Option(o) => set_option(&mut options, *o),
+                ItemKind::Option(o) => options.set(*o),
                 _ => {}
             }
         }
@@ -250,17 +250,6 @@ fn datatype(item: &Item) -> Option<&syntax::DataDecl> {
     match &item.kind {
         ItemKind::Datatype(d) => Some(d),
         _ => None,
-    }
-}
-
-/// Sets the option `o` in `options`. The parser rejects an option set twice.
-fn set_option(options: &mut ir::Options, o: TaskOption) {
-    match o {
-        TaskOption::EliminateNonCut(b) => options.eliminate_non_cut = b,
-        TaskOption::Padding(syntax::Padding::Explicit) => options.padding = core::Padding::Explicit,
-        TaskOption::Padding(syntax::Padding::Scope) => options.padding = core::Padding::Scope,
-        TaskOption::Scrape(s) => options.scrape = s,
-        TaskOption::HigherOrderQualifiers(b) => options.higher_order_qualifiers = b,
     }
 }
 

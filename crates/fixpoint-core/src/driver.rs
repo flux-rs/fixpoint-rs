@@ -1,0 +1,78 @@
+//! The pipeline from a constraint to an outcome (PLAN 1.9, D1): partition the kvars, eliminate the acyclic ones,
+//! solve the cut ones by predicate abstraction, and check the concrete heads. Slicing (C4) isn't done yet.
+
+use fixpoint_smt::Solver;
+
+use crate::encode::ToSmt;
+use crate::{
+    AcyclicSolutions, Assignment, Constraint, Dep, HeadId, Lang, Padding, Partition, Scope, check,
+    solve,
+};
+
+/// How to solve a constraint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// Whether the kvars that aren't cut are eliminated, rather than solved by predicate abstraction.
+    pub eliminate_non_cut: bool,
+    /// The padding of eliminated kvars (PLAN 1.5).
+    pub padding: Padding,
+    /// Whether qualifier parameters range over function-sorted arguments too.
+    pub higher_order_qualifiers: bool,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            eliminate_non_cut: true,
+            padding: Padding::Explicit,
+            higher_order_qualifiers: false,
+        }
+    }
+}
+
+/// The outcome of [`verify`].
+#[derive(Debug)]
+pub struct Outcome<L: Lang> {
+    /// The solution of the cut kvars.
+    pub assignment: Assignment<L>,
+    /// The concrete heads that don't hold, in tree order.
+    pub failed: Vec<HeadId>,
+}
+
+impl<L: Lang> Outcome<L> {
+    /// Checks whether every concrete head holds.
+    pub fn is_safe(&self) -> bool {
+        self.failed.is_empty()
+    }
+}
+
+/// Solves the kvars of `cstr` as `config` says, with candidates made from `quals`, and checks its concrete heads,
+/// in `solver`.
+///
+/// `solver` must have what `to_smt` needs declared and the axioms asserted, with no scope open.
+pub fn verify<L: Lang, S: Solver, T: ToSmt<L, S::Cx>>(
+    lang: &L,
+    cstr: &Constraint<L>,
+    quals: &[L::Qual],
+    config: &Config,
+    solver: &mut S,
+    to_smt: &mut T,
+) -> Result<Outcome<L>, T::Error> {
+    let dep = Dep::new(cstr);
+    let partition = Partition::new(cstr, &dep, config.eliminate_non_cut);
+    let scope = Scope::new(lang, cstr, &dep, config.padding);
+    let solutions = AcyclicSolutions::new(cstr, &dep, &partition, &scope);
+    let assignment = solve(
+        lang,
+        cstr,
+        &dep,
+        &partition,
+        quals,
+        config.higher_order_qualifiers,
+        &solutions,
+        solver,
+        to_smt,
+    )?;
+    let failed = check(cstr, quals, &assignment, &solutions, solver, to_smt)?;
+    Ok(Outcome { assignment, failed })
+}

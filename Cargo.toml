@@ -15,6 +15,7 @@ fixpoint-core = { path = "crates/fixpoint-core" }
 fixpoint-lang = { path = "crates/fixpoint-lang" }
 anyhow = "1"
 xflags = "0.3.2"
+clap = { version = "4", features = ["derive"] }
 indexmap = "2"
 rustc-hash = "2"
 ena = "0.14.4"

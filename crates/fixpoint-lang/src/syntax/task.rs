@@ -198,6 +198,20 @@ impl TaskOption {
         TaskOption::HigherOrderQualifiers(false),
     ];
 
+    /// Returns the option `name` set to `value`, such as `:padding` and `scope`. If there is no such option, or
+    /// it can't take that value, returns the message of the error.
+    pub fn parse(name: &str, value: &str) -> Result<TaskOption, String> {
+        let options: Vec<_> = Self::ALL.into_iter().filter(|o| o.name() == name).collect();
+        if options.is_empty() {
+            return Err(format!("unknown option `{name}`"));
+        }
+        if let Some(&option) = options.iter().find(|o| o.value() == value) {
+            return Ok(option);
+        }
+        let values: Vec<_> = options.iter().map(|o| format!("`{}`", o.value())).collect();
+        Err(format!("expected {}", values.join(" or ")))
+    }
+
     /// The option's name, such as `:padding`.
     pub fn name(self) -> &'static str {
         match self {

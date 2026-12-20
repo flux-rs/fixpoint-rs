@@ -1,6 +1,138 @@
-//! The `fixpoint` command-line tool.
+//! The `fixpoint` command-line tool: solves the Horn constraints of a task file, and says whether they hold.
+//!
+//! Exits with 0 if the task is safe, 1 if it is unsafe, and 2 on an error. Options given on the command line
+//! override those the file sets with `set-option`.
 
-fn main() {
-    eprintln!("fixpoint: not implemented yet");
-    std::process::exit(2);
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow};
+use clap::{Parser, ValueEnum};
+use fixpoint_core::verify;
+use fixpoint_data_structures::Idx;
+use fixpoint_lang::check::Context;
+use fixpoint_lang::ir::{ArenaToSmt, EncodeError, Task};
+use fixpoint_lang::syntax::{self, TaskOption, parse};
+use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, TermArena};
+
+/// Solves the Horn constraints of a task file, and says whether they hold.
+#[derive(Parser)]
+#[command(name = "fixpoint")]
+struct Args {
+    /// The task file.
+    file: PathBuf,
+    /// The solver.
+    #[arg(long, value_enum, default_value_t = SolverName::Z3)]
+    solver: SolverName,
+    /// The solver's binary. By default, the solver's name, looked up in `PATH`.
+    #[arg(long, value_name = "PATH")]
+    solver_path: Option<PathBuf>,
+    /// How long the solver may take on a query, in seconds. A head it can't decide in time doesn't hold.
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u64>,
+    /// Whether the kvars that aren't cut are eliminated.
+    #[arg(long, value_name = "true|false", value_parser = task_option(":eliminate-non-cut"))]
+    eliminate_non_cut: Option<TaskOption>,
+    /// The padding of eliminated kvars.
+    #[arg(long, value_name = "explicit|scope", value_parser = task_option(":padding"))]
+    padding: Option<TaskOption>,
+    /// Whether qualifiers range over function-sorted arguments.
+    #[arg(long, value_name = "true|false", value_parser = task_option(":higher-order-qualifiers"))]
+    higher_order_qualifiers: Option<TaskOption>,
+    /// A file that gets every command sent to the solver, and its answers.
+    #[arg(long, value_name = "PATH")]
+    transcript: Option<PathBuf>,
+}
+
+/// A solver the tool can run.
+#[derive(Clone, Copy, ValueEnum)]
+enum SolverName {
+    Z3,
+    Cvc5,
+}
+
+/// Returns a parser of the values of the option `name`, as `set-option` writes them.
+fn task_option(name: &'static str) -> impl Fn(&str) -> Result<TaskOption, String> + Clone {
+    move |value| TaskOption::parse(name, value)
+}
+
+fn main() -> ExitCode {
+    match run(Args::parse()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(err) => {
+            eprintln!("fixpoint: {err:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Solves the task of `args`. Prints whether it is safe, and the heads that don't hold if it isn't. Returns whether
+/// it is safe.
+fn run(args: Args) -> Result<bool> {
+    let file = &args.file;
+    let src =
+        std::fs::read_to_string(file).with_context(|| format!("can't read {}", file.display()))?;
+    let at = |err: syntax::Error| anyhow!("{}:{}", file.display(), err.display(&src));
+    let mut task = Context::new()
+        .elaborate(&parse(&src).map_err(at)?)
+        .map_err(at)?;
+    let overrides = [
+        args.eliminate_non_cut,
+        args.padding,
+        args.higher_order_qualifiers,
+    ];
+    for o in overrides.into_iter().flatten() {
+        task.options.set(o);
+    }
+    let dialect = match args.solver {
+        SolverName::Z3 => Dialect::Z3,
+        SolverName::Cvc5 => Dialect::Cvc5,
+    };
+    let config = ProcessConfig {
+        path: args.solver_path,
+        timeout: args.timeout.map(Duration::from_secs),
+        transcript: args.transcript,
+        ..ProcessConfig::new(dialect)
+    };
+    let failed = verify_task(&task, &config).map_err(|err| match err {
+        EncodeError::Unsupported {
+            span: Some(span), ..
+        } => at(syntax::Error::new(span, err.to_string())),
+        err => anyhow!(err),
+    })?;
+    if failed.is_empty() {
+        println!("safe");
+        return Ok(true);
+    }
+    println!("unsafe");
+    for tag in failed {
+        println!("  {tag}");
+    }
+    Ok(false)
+}
+
+/// Solves `task` in a solver process started with `config`. Returns how each head that doesn't hold is named: by its
+/// tag, or by its position among the heads if it has none.
+fn verify_task(task: &Task, config: &ProcessConfig) -> Result<Vec<String>, EncodeError> {
+    let mut solver = ProcessSolver::new(TermArena::new(), config)?;
+    let (mut to_smt, assertions) = ArenaToSmt::new(task, solver.cx())?;
+    for a in assertions {
+        solver.assert(a)?;
+    }
+    let c = &task.constraint;
+    let outcome = verify(
+        &task.arena,
+        c,
+        &task.qualifiers,
+        &task.options.config(),
+        &mut solver,
+        &mut to_smt,
+    )?;
+    let names = outcome.failed.iter().map(|&h| match &c.head(h).tag {
+        Some(tag) => tag.to_string(),
+        None => format!("head {}", h.index()),
+    });
+    Ok(names.collect())
 }

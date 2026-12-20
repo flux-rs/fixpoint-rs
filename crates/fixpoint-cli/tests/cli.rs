@@ -1,0 +1,61 @@
+//! Tests of the `fixpoint` binary: its output, its exit codes, and options given on the command line.
+
+#![allow(clippy::unwrap_used)]
+
+use std::process::Command;
+
+/// Runs `fixpoint` with `args`, from the suite's directory. Returns its exit code and its output.
+fn fixpoint(args: &[&str]) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_fixpoint"))
+        .args(args)
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/horn"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
+    (out.status.code().unwrap(), text)
+}
+
+#[test]
+fn safe_task() {
+    assert_eq!(fixpoint(&["pos/icfp17-ex1.smt2"]), (0, "safe\n".into()));
+    assert_eq!(
+        fixpoint(&["--solver", "cvc5", "pos/icfp17-ex1.smt2"]),
+        (0, "safe\n".into())
+    );
+}
+
+#[test]
+fn unsafe_task() {
+    let (code, out) = fixpoint(&["neg/axiom00.smt2"]);
+    assert_eq!(code, 1);
+    assert!(out.starts_with("unsafe\n"), "{out}");
+}
+
+/// The file has no qualifiers, so it is proved only by elimination, which the command line turns off.
+#[test]
+fn override_option() {
+    let (code, out) = fixpoint(&["--eliminate-non-cut", "false", "pos/icfp17-ex1.smt2"]);
+    assert_eq!(code, 1);
+    assert!(out.starts_with("unsafe\n"), "{out}");
+}
+
+/// Bad arguments are reported by clap, and a file that can't be read by the tool.
+#[test]
+fn errors() {
+    let (code, out) = fixpoint(&["--padding", "sideways", "pos/icfp17-ex1.smt2"]);
+    assert_eq!(code, 2);
+    let msg = "error: invalid value 'sideways' for '--padding <explicit|scope>': expected `explicit` or `scope`\n";
+    assert!(out.starts_with(msg), "{out}");
+    let (code, out) = fixpoint(&["--solver", "yices", "pos/icfp17-ex1.smt2"]);
+    assert_eq!(code, 2);
+    assert!(
+        out.starts_with("error: invalid value 'yices' for '--solver <SOLVER>'"),
+        "{out}"
+    );
+    let (code, out) = fixpoint(&["missing.smt2"]);
+    assert_eq!(code, 2);
+    assert!(
+        out.starts_with("fixpoint: can't read missing.smt2"),
+        "{out}"
+    );
+}

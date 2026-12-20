@@ -1,8 +1,8 @@
 //! Horn constraint solving: the [`Lang`] trait, the constraint tree ([`Constraint`]), the dependencies between
 //! kvars ([`Dep`]), their partition into cut and acyclic kvars ([`Partition`]), the scope of each kvar
 //! ([`Scope`]), the solutions of the acyclic kvars ([`AcyclicSolutions`]), predicate abstraction for the cut
-//! kvars ([`Qualifier`], [`Assignment`], [`solve`]), encoding into SMT ([`ToSmt`], [`Env`]), and checking
-//! constraints without kvars ([`check`]).
+//! kvars ([`Qualifier`], [`Assignment`], [`solve`]), encoding into SMT ([`ToSmt`], [`Env`]), checking the
+//! concrete heads ([`check`]), and the pipeline through all of them ([`verify`]).
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -17,6 +17,7 @@ mod test_lang;
 mod check;
 mod constraint;
 mod dep;
+mod driver;
 mod elim;
 mod encode;
 mod fix;
@@ -31,6 +32,7 @@ pub use constraint::{
     KVarId, NodeKind, Pred, Printer,
 };
 pub use dep::Dep;
+pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
 pub use encode::{Env, ToSmt};
 pub use fix::{Assignment, CandId, solve};

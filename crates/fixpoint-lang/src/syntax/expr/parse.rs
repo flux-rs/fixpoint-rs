@@ -20,6 +20,7 @@ const USAGE: &[(Symbol, &str)] = &[
     (sym::lam, "(lam (x sort) e)"),
     (sym::r#let, "(let ((x e)) e)"),
     (sym::coerce, "(coerce sort sort e)"),
+    (sym::r#as, "(as f sort)"),
     (sym::lit, "(lit \"text\" sort)"),
 ];
 
@@ -148,6 +149,7 @@ impl<'a> Parser<'a> {
                 ExprKind::Coerce(sorts, self.boxed(e)?)
             }
             (sym::lit, [text, sort]) => ExprKind::Lit(self.raw_lit(text, sort)?),
+            (sym::r#as, [f, sort]) => ExprKind::As(self.ident(f)?.name, Box::new(self.sort(sort)?)),
             _ => return Ok(None),
         };
         Ok(Some(kind))

@@ -533,6 +533,8 @@ impl<'id> SmtContext for Z3Cx<'id> {
             Op::Gt(a, b) => ffi!(self, Z3_mk_gt(a.0, b.0)),
             Op::Ge(a, b) => ffi!(self, Z3_mk_ge(a.0, b.0)),
             Op::Extract(hi, lo, a) => ffi!(self, Z3_mk_extract(hi, lo, a.0)),
+            Op::Select(a, i) => ffi!(self, Z3_mk_select(a.0, i.0)),
+            Op::Store(a, i, v) => ffi!(self, Z3_mk_store(a.0, i.0, v.0)),
             Op::ConstArray(s, v) => return self.const_array(s, v),
         })
     }

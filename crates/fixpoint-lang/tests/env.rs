@@ -7,7 +7,8 @@ mod common;
 use common::parse_one;
 use fixpoint_lang::check::{Context, ItemCx};
 use fixpoint_lang::ir::{
-    DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtor, SortCtorKind,
+    DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtor, SortCtorKind, TheoryFun,
+    TheorySort,
 };
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::{self, Span};
@@ -44,12 +45,9 @@ fn instance(cx: &mut ItemCx, name: &str) -> Sort {
     cx.instantiate(global.sort, &args)
 }
 
-/// A context with the theory sorts `Set_Set`, `BitVec` and `Size32`, and the datatype `Vec`.
+/// A context with the datatype `Vec`, and the theories.
 fn context() -> Context {
     let mut cx = Context::new();
-    declare(&mut cx, "Set_Set", SortCtorKind::Theory { arity: 1 });
-    declare(&mut cx, "BitVec", SortCtorKind::Theory { arity: 1 });
-    declare(&mut cx, "Size32", SortCtorKind::Theory { arity: 0 });
     declare(&mut cx, "Vec", SortCtorKind::Datatype { arity: 1 });
     cx
 }
@@ -62,8 +60,7 @@ fn lowers_sorts() {
         ("(Bool)", "Bool"),
         ("real", "Real"),
         ("@(1)", "@(1)"),
-        ("(BitVec Size32)", "(BitVec Size32)"),
-        ("(Set_Set (Vec @(0)))", "(Set_Set (Vec @(0)))"),
+        ("(Array Int (Vec @(0)))", "(Array Int (Vec @(0)))"),
         (
             "(func 0 (int (Vec bool)) Real)",
             "(func 0 (Int (Vec Bool)) Real)",
@@ -106,15 +103,11 @@ fn lowering_errors() {
             0,
             "1:2: `Vec` takes 1 sort argument, found 2",
         ),
+        ("(Array)", 0, "1:2: `Array` takes 2 sort arguments, found 0"),
         (
-            "(Set_Set)",
+            "(Vec (Array Int))",
             0,
-            "1:2: `Set_Set` takes 1 sort argument, found 0",
-        ),
-        (
-            "(Vec (Size32 Int))",
-            0,
-            "1:7: `Size32` takes 0 sort arguments, found 1",
+            "1:7: `Array` takes 2 sort arguments, found 1",
         ),
         (
             "(func 0 ((func 1 () @(0))) int)",
@@ -180,24 +173,24 @@ fn constants() {
     assert_eq!(cx.global_id(Symbol::intern("lt")), None);
 }
 
-/// Theory signatures are input: here `Set_cup`, as S3 would give it.
+/// The theories are declared in a new context: here `Array` and `select`.
 #[test]
 fn theory_functions() {
     let mut cx = context();
-    let sort = scheme(
-        &mut cx,
-        "(func 1 ((Set_Set @(0)) (Set_Set @(0))) (Set_Set @(0)))",
+    let array = cx.sort_ctor_id(Symbol::intern("Array")).unwrap();
+    assert_eq!(
+        cx.sort_ctor(array).kind,
+        SortCtorKind::Theory(TheorySort::Array)
     );
-    let name = Symbol::intern("Set_cup");
-    let kind = GlobalKind::Theory;
-    cx.add_global(Global { name, sort, kind }).unwrap();
+    let select = global(&cx, "select");
+    assert_eq!(select.kind, GlobalKind::Theory(TheoryFun::Select));
     let mut cx = cx.item_cx();
-    let cup = instance(&mut cx, "Set_cup");
-    let ints = cx.lower_sort(&parse("(Set_Set Int)"), 0).unwrap();
+    let select = instance(&mut cx, "select");
+    let ints = cx.lower_sort(&parse("(Array Int Bool)"), 0).unwrap();
     let ret = cx.fresh_var();
-    let expected = cx.func(&[ints, ints], ret);
-    cx.unify(cup, expected, Span::default()).unwrap();
-    assert_eq!(cx.resolve(ret), ints);
+    let expected = cx.func(&[ints, Sort::INT], ret);
+    cx.unify(select, expected, Span::default()).unwrap();
+    assert_eq!(cx.resolve(ret), Sort::BOOL);
 }
 
 /// Defines `(declare-datatype Vec (par (T) ((VNil) (VCons (head T) (tail (Vec T))))))`.
@@ -354,9 +347,9 @@ fn datatype_errors() {
         fields: Vec::new(),
     }];
     assert_eq!(cx.define_datatype(vec, ctors), Err(name));
-    let set = cx.sort_ctor_id(Symbol::intern("Set_Set")).unwrap();
+    let array = cx.sort_ctor_id(Symbol::intern("Array")).unwrap();
     assert_eq!(
-        cx.define_datatype(set, Vec::new()),
-        Err(Symbol::intern("Set_Set"))
+        cx.define_datatype(array, Vec::new()),
+        Err(Symbol::intern("Array"))
     );
 }

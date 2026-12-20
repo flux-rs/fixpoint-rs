@@ -4,7 +4,7 @@
 
 use fixpoint_data_structures::newtype_index;
 
-use super::{Arena, Scheme, Sort, SortCtor};
+use super::{Arena, Scheme, Sort, SortCtor, TheoryFun};
 use crate::symbol::Symbol;
 
 newtype_index! {
@@ -32,9 +32,8 @@ pub enum GlobalKind {
     Distinct,
     /// A function of the task defined by `define-fun`, whose definition is in [`Task::defines`](super::Task::defines).
     Define,
-    /// A constant or function of a theory, such as `Set_cup`. Its signature is input, from the theories of the
-    /// solver (PLAN S3).
-    Theory,
+    /// A function of a theory, such as `select`.
+    Theory(TheoryFun),
     /// The constructor `ctor` of `datatype` (an index into [`Arena::data_ctors`]).
     DataCtor {
         /// The datatype.

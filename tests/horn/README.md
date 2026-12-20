@@ -13,6 +13,9 @@
 - LF's `constant`, `define_fun` and `datatype` items are written with SMT-LIB's names, `declare-const`, `define-fun`
   and `declare-datatype`, and a datatype with SMT-LIB's syntax: `(declare-datatype List (par (T) ((nil) (cons (head T)
   (tail (List T))))))` for LF's `(datatype (List 1) ((nil ()) (cons ((head @(0)) (tail (List @(0)))))))`.
+- LF's map theory is written with SMT-LIB's array names, uncurried: `(Array k v)` for `(Map_t k v)`, `(select m i)`
+  for `((Map_select m) i)`, `(store m i v)` for `(Map_store m i v)`, and `((as const (Array k v)) x)` for
+  `(Map_default x)`.
 - A `forall` of a constraint binds its variable only, and its guard is an implication of its own:
   `(forall ((x Int)) (=> p c))` for LF's `(forall ((x Int) p) c)`, and `(forall ((x Int)) c)` where `p` is `(true)`.
 

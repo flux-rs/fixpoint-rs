@@ -42,6 +42,7 @@ impl ItemCx<'_> {
             ExprKind::Lam(binder, body) => self.check_lam(e.id, binder, body),
             ExprKind::Let(x, es) => self.check_let(x.name, &es[0], &es[1]),
             ExprKind::Coerce(sorts, a) => self.check_coerce(sorts, a),
+            ExprKind::As(x, sort) => self.check_as(e.id, *x, sort, e.span),
         }
     }
 
@@ -207,6 +208,19 @@ impl ItemCx<'_> {
         let [from, to] = [&sorts[0], &sorts[1]].map(|sort| self.lower_item_sort(sort));
         self.check_expect(e, from?)?;
         to
+    }
+
+    /// `(as x sort)`, the node `id`: the variable `x`, whose result, once applied to all the arguments its sort
+    /// takes, must be of `sort`.
+    fn check_as(&mut self, id: NodeId, x: Symbol, sort: &syntax::Sort, span: Span) -> Result<Sort> {
+        let found = self.check_var(id, x, span)?;
+        let expected = self.lower_item_sort(sort)?;
+        let mut ret = found;
+        while let SortKind::Func { ret: r, .. } = self.sort_kind(ret) {
+            ret = r;
+        }
+        self.unify(ret, expected, span)?;
+        Ok(found)
     }
 
     /// Binds the variables of `binders`, which must be distinct, innermost, in order, and returns them.

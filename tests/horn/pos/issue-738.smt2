@@ -1,7 +1,7 @@
 ;@ safe
-(declare-datatype Data (par (T U) ((mk (acc (Map_t T U))))))
+(declare-datatype Data (par (T U) ((mk (acc (Array T U))))))
 
 (constraint
  (forall ((x (Data int int)))
-   (forall ((y (Map_t int int))) (=> ((= y (acc x)))
+   (forall ((y (Array int int))) (=> ((= y (acc x)))
      ((> 2 1))))))

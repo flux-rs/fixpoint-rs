@@ -250,3 +250,31 @@ fn literals() {
     assert_eq!(sort("\"s\"", None), "Str");
     assert_eq!(sort("2.5", None), "Real");
 }
+
+/// The functions of the theories are declared by their SMT-LIB names. `(as f sort)` gives the sort of `f`'s result,
+/// which `const` needs where the context doesn't say it.
+#[test]
+fn theories() {
+    let cases = [
+        (
+            "(forall ((m (Array Int Bool))) (select (store m i b) i))",
+            "(forall ((m (Array Int Bool))) (select[Int Bool] (store[Int Bool] ^0 i b) i))",
+        ),
+        ("((as const (Array Int Bool)) b)", "(const[Int Bool] b)"),
+        ("(as i Int)", "i"),
+    ];
+    let errors = [
+        (
+            "(select i i)",
+            "1:9: cannot unify `Int` with `(Array ?0 ?1)`",
+        ),
+        (
+            "((as const (Array Int Bool)) i)",
+            "1:30: cannot unify `Int` with `Bool`",
+        ),
+        ("(as i Bool)", "1:1: cannot unify `Int` with `Bool`"),
+        ("(as select Int)", "1:1: cannot infer sort"),
+        ("(const b)", "1:2: cannot infer sort"),
+    ];
+    check(&cases, &errors);
+}

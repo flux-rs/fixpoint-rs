@@ -35,6 +35,7 @@ mod env;
 mod print;
 mod sort;
 mod task;
+mod theory;
 
 pub use encode::{ArenaEncoder, EncodeError};
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
@@ -42,6 +43,7 @@ pub use sort::{
     Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst, SortVar,
 };
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
+pub use theory::{TheoryFun, TheorySort};
 
 use std::fmt;
 

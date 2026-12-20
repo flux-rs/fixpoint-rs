@@ -471,6 +471,8 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
             Op::And(_) => Kind::And,
             Op::Or(_) => Kind::Or,
             Op::Distinct(_) => Kind::Distinct,
+            Op::Select(..) => Kind::Select,
+            Op::Store(..) => Kind::Store,
         };
         let args: Vec<sys::Term> = op.args().iter().map(|t| t.0).collect();
         Ok(Cvc5Term(self.mk(kind, &args)?, PhantomData))

@@ -120,7 +120,7 @@ pub enum Quantifier {
 macro_rules! ops {
     ($($op:ident($($ty:ident),*) $name:literal ($($arg:ident),*),)* ; $($nary:ident $nname:literal,)*) => {
         /// The operators of the SMT-LIB theories, with their arguments: `Core`, `Ints` and `Reals` (`IntDiv` is
-        /// `div` and `Div` is `/`), `extract` and constant arrays.
+        /// `div` and `Div` is `/`), `ArraysEx` (`select`, `store` and constant arrays), and `extract`.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         #[allow(missing_docs)]
         pub enum Op<'a, S, T> {
@@ -158,7 +158,8 @@ ops! {
     IsInt(T) "is_int" (a), Ite(T, T, T) "ite" (a, b, c),
     Implies(T, T) "=>" (a, b), Xor(T, T) "xor" (a, b), Eq(T, T) "=" (a, b), Add(T, T) "+" (a, b),
     Sub(T, T) "-" (a, b), Mul(T, T) "*" (a, b), IntDiv(T, T) "div" (a, b), Mod(T, T) "mod" (a, b),
-    Div(T, T) "/" (a, b), Lt(T, T) "<" (a, b), Le(T, T) "<=" (a, b), Gt(T, T) ">" (a, b), Ge(T, T) ">=" (a, b),;
+    Div(T, T) "/" (a, b), Lt(T, T) "<" (a, b), Le(T, T) "<=" (a, b), Gt(T, T) ">" (a, b), Ge(T, T) ">=" (a, b),
+    Select(T, T) "select" (a, i), Store(T, T, T) "store" (a, i, v),;
     And "and", Or "or", Distinct "distinct",
 }
 

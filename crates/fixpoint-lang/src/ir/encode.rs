@@ -25,7 +25,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::{
     Arena, Arith, Axiom, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Lit, NodeKind, Qualifier,
-    Sort, SortCtor, SortCtorKind, SortKind, Task, VarId,
+    Sort, SortCtor, SortCtorKind, SortKind, Task, TheoryFun, TheorySort, VarId,
 };
 use crate::symbol::{Symbol, sym};
 use crate::syntax::{Quantifier, Span};
@@ -329,7 +329,14 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                         FieldSort::App(self.opaque_sort(ctor, cx)?, vec![])
                     }
                     SortCtorKind::Opaque => FieldSort::Int,
-                    SortCtorKind::Theory { .. } => return unsupported("a theory sort", None),
+                    SortCtorKind::Theory(TheorySort::Array) => {
+                        let [k, v] = args else {
+                            unreachable!("elaboration checks the arity of theory sorts")
+                        };
+                        let k = self.field_sort(*k, group, params, cx)?;
+                        let v = self.field_sort(*v, group, params, cx)?;
+                        FieldSort::array(k, v)
+                    }
                 }
             }
         })
@@ -571,8 +578,33 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                     t
                 })?
             }
-            GlobalKind::Theory => return unsupported("a theory function", span),
+            GlobalKind::Theory(f) => self.theory(f, sorts, args, cx)?,
         })
+    }
+}
+
+impl<C: SmtContext> ArenaEncoder<'_, C> {
+    /// Encodes the theory function `f`, instantiated at `sorts`, applied to all its arguments `args`.
+    fn theory(
+        &mut self,
+        f: TheoryFun,
+        sorts: Vec<SortDesc<C>>,
+        args: &[C::Term],
+        cx: &mut C,
+    ) -> Result<C::Term, EncodeError> {
+        let op = match (f, args) {
+            (TheoryFun::Select, &[a, i]) => Op::Select(a, i),
+            (TheoryFun::Store, &[a, i, v]) => Op::Store(a, i, v),
+            (TheoryFun::Const, &[v]) => {
+                let Ok([k, e]) = <[SortDesc<C>; 2]>::try_from(sorts) else {
+                    unreachable!("`const` has two sort parameters")
+                };
+                let sort = cx.sort(&SortDesc::array(k, e))?;
+                Op::ConstArray(sort, v)
+            }
+            _ => unreachable!("elaboration gives `{}` all its arguments", f.name()),
+        };
+        Ok(cx.op(op)?)
     }
 }
 

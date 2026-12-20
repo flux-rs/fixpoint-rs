@@ -23,6 +23,7 @@ impl fmt::Display for Expr {
             ExprKind::Lam(binder, body) => write!(f, "(lam {binder} {body})"),
             ExprKind::Let(x, es) => write!(f, "(let (({x} {})) {})", es[0], es[1]),
             ExprKind::Coerce(sorts, e) => write!(f, "(coerce {} {} {e})", sorts[0], sorts[1]),
+            ExprKind::As(x, sort) => write!(f, "(as {x} {sort})"),
         }
     }
 }

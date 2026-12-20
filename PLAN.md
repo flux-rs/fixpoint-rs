@@ -494,22 +494,59 @@ cvc5's API as when S1's printed output is sent to the cvc5 binary; CI has a job 
 solver, a missing binary, and a timeout.
 
 ### S3. Theories — L
-*Depends on: S1 (S2 for the tests). Commits, one per theory:*
+*Depends on: S1 (S2 for the tests). Commits, one per theory, each through `fixpoint-smt`, elaboration (L4) and the
+encoder (L5):*
 
-1. Dialect table mechanism, plus integers, reals and Booleans.
-2. Arrays and maps (`Map_*`).
-3. Sets and bags: native in cvc5, arrays in z3.
-4. Strings.
-5. Bitvectors, including conversions (`(_ bv2nat n)` and `bv2nat` differ between solvers) and indexed operators.
+1. Arrays, with the lang's theory table and `(as f sort)`. **Done**: `define_fun03` and `maps00` are proved;
+   `wild_lits01` waits for F6.
+2. Sets, with the dialect table: native in cvc5, arrays in z3.
+3. Strings.
+4. Bitvectors, with indexed identifiers, bitvector literals and bounded sort parameters.
 
-The table maps a theory operation to its sort signature and its term per dialect, including the z3 and cvc5 bindings
-(S4, S5); each theory adds its `Op` and `SortDesc` (and `FieldSort`) variants.
-It lives here so external languages can use it too: `SmtContext` builds theory operations in its backend's dialect.
-Finite fields are left out, since no Horn test uses them.
+**Names are SMT-LIB's**, one way to write each; LF's names are not accepted, and the suite is rewritten
+(`tests/horn/README.md`). SMT-LIB has no sets, so they use cvc5's `set.*` names. Bags are left out until a test
+needs them, and so are finite fields.
 
-*Refs:* LF `Smt/Theories.hs`. Check `bv8_to_int` and `bv16_to_int` against the SMT-LIB meaning instead of copying
-them: LF's table appears to give them widths 32 and 64.
-*Accept:* for each operation and solver, one valid and one invalid query.
+| Theory | LF | Ours |
+|---|---|---|
+| Sorts | `Str`, `(Map_t k v)`, `(Set_Set a)`, `(BitVec Size32)` | `String`, `(Array k v)`, `(Set a)`, `(_ BitVec 32)` |
+| Arrays | `Map_select`, `Map_store`, `(Map_default v)` | `select`, `store`, `((as const (Array k v)) v)` |
+| Sets | `Set_empty`, `Set_sng`, `Set_cup`, `Set_cap`, `Set_dif`, `Set_mem`, `Set_sub`, `Set_com` | `set.empty`, `set.singleton`, `set.union`, `set.inter`, `set.minus`, `set.member`, `set.subset`, `set.complement` |
+| Strings | `strLen`, `strConcat`, `strPrefixOf`, `strSuffixOf`, `strContains`, `subString` | `str.len`, `str.++`, `str.prefixof`, `str.suffixof`, `str.contains`, `str.substr`, … |
+| Bitvectors | `int_to_bv32`, `bv32_to_int`, `(lit "#x01" (BitVec Size8))` | `((_ int_to_bv 32) x)`, `(ubv_to_int x)`, `#x01` |
+
+The `bv*` operations keep their names. `ubv_to_int` takes its width from its argument, so LF's `bv8_to_int` and
+`bv16_to_int`, which appear to use widths 32 and 64, have no counterpart to get wrong.
+
+**Syntax.** `(as f sort)` gives the result sort of `f`, as in SMT-LIB: `((as const (Array Int Int)) 0)`, or
+`(as set.empty (Set Int))` where the context doesn't say. Indexed identifiers `(_ name n..)` are sorts
+(`(_ BitVec 32)`) and functions (`((_ extract 7 0) x)`). Bitvector literals are `#x..` and `#b..`; `lit` goes.
+
+**Elaboration.** The theory sorts and functions are predeclared, from a table in the lang that also says how each
+is encoded. Bitvectors:
+
+- `(_ BitVec n)` is a sort of its own, `SortKind::BitVec(n)`: no width appears as a sort argument.
+- An unbound inference variable has a class: any sort, numeric (`Int` or `Real`, as now) or bitvector (any
+  `BitVec(n)`). Joining numeric with bitvector fails.
+- A `Scheme` says which of its parameters are bounded to bitvectors; instantiating one makes a bitvector variable.
+  So the same-width operations are ordinary globals: `bvadd : ∀ a: bitvector. (a a) → a`, `bvult : ∀ a: bitvector.
+  (a a) → Bool`, `ubv_to_int : ∀ a: bitvector. (a) → Int`. A rigid `@(n)` is not a bitvector, as it is not a
+  number.
+- Indexed operators get their sort from their indices: `(_ int_to_bv n)` is `Int → BitVec(n)`, `(_ extract i j)`
+  gives `BitVec(i-j+1)`. `concat`, `zero_extend`, `sign_extend` and `repeat` need the widths of their operands to
+  be known where they are elaborated (an error otherwise); no test uses them.
+- `#x0F` is a `BitVec(8)` and `#b101` a `BitVec(3)`.
+
+**The dialect table** maps each operation to its term per backend (process printer, z3 and cvc5 bindings), where
+the solvers differ: sets in z3 are `(Array T Bool)`, with `union`, `intersection`, `setminus`, `subset`,
+`complement`, `select` for membership and `store` into a constant `false` array for singletons; z3's
+`int2bv`/`bv2nat` against `int_to_bv`/`ubv_to_int`. It lives here so external languages can use it too:
+`SmtContext` builds theory operations in its backend's dialect. Each theory adds its `Op` and `SortDesc` (and
+`FieldSort`) variants.
+
+*Refs:* LF `Smt/Theories.hs`, `Types/Theories.hs`.
+*Accept:* for each operation and solver, one valid and one invalid query. The suite's files that wait for a theory
+leave `tests/horn/pending/`.
 
 ---
 

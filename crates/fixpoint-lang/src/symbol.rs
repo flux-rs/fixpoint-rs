@@ -165,6 +165,7 @@ symbols! {
         r#let: "let",
         lit: "lit",
         coerce: "coerce",
+        r#as: "as",
         not: "not",
         and: "and",
         or: "or",

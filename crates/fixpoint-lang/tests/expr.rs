@@ -51,6 +51,10 @@ fn parses_and_prints() {
         ("(let ((y 2)) (+ y 1))", "(let ((y 2)) (+ y 1))"),
         ("(coerce Int real x)", "(coerce Int Real x)"),
         (
+            "((as const (Array int bool)) true)",
+            "((as const (Array Int Bool)) true)",
+        ),
+        (
             "(lit \"#x00000001\" (BitVec Size32))",
             "(lit \"#x00000001\" (BitVec Size32))",
         ),
@@ -160,6 +164,8 @@ fn errors() {
             "1:6: expected one binder `((x e))`, found a list",
         ),
         ("(coerce Int x)", "1:1: expected `(coerce sort sort e)`"),
+        ("(as const)", "1:1: expected `(as f sort)`"),
+        ("(as (f) Int)", "1:5: expected an identifier, found a list"),
         ("(lit 1 Int)", "1:6: expected a string, found `1`"),
         ("(lit \"1\")", "1:1: expected `(lit \"text\" sort)`"),
         ("(and x (or y\n  (=> z)))", "2:3: expected `(=> e e)`"),

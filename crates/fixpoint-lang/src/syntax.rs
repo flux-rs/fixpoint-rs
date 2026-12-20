@@ -54,6 +54,7 @@
 //!          | '(' 'lam' binder expr ')'
 //!          | '(' 'let' '(' '(' name expr ')' ')' expr ')'
 //!          | '(' 'coerce' sort sort expr ')'
+//!          | '(' 'as' name sort ')'                 `name`, whose result is of `sort`, as in SMT-LIB
 //!          | '(' 'lit' string sort ')'              a solver literal, such as (lit "#x01" (BitVec Size8))
 //!          | '(' expr expr+ ')'                     an application
 //! binder ::= '(' name sort ')'

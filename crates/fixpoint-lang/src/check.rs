@@ -37,6 +37,7 @@ mod lower;
 mod sanitize;
 mod scope;
 mod task;
+mod theory;
 mod unify;
 
 use std::collections::VecDeque;
@@ -120,15 +121,18 @@ impl DerefMut for Context {
 }
 
 impl Context {
-    /// A context with an empty arena: no sort constructors, no globals and no kvars.
+    /// A context with the sorts and functions of the theories only: no other sort constructors or globals, and no
+    /// kvars.
     pub fn new() -> Context {
-        Context {
+        let mut cx = Context {
             arena: ir::Arena::new(),
             sort_ctor_names: FxHashMap::default(),
             global_names: FxHashMap::default(),
             kvar_names: FxHashMap::default(),
             cstr: core::Builder::new(),
-        }
+        };
+        cx.declare_theories();
+        cx
     }
 
     /// A context for an item with no expressions and no sort parameters: for inference on sorts alone.

@@ -22,7 +22,7 @@ impl ItemCx<'_> {
     /// What the node of `e`, which isn't an application, is.
     fn node_kind(&mut self, e: &Expr) -> NodeKind {
         match &e.kind {
-            ExprKind::Var(_) => self.var_kind(e.id),
+            ExprKind::Var(_) | ExprKind::As(..) => self.var_kind(e.id),
             ExprKind::Lit(lit) => NodeKind::Lit(ir_lit(lit)),
             ExprKind::Neg(_) => NodeKind::Neg,
             ExprKind::Not(_) => NodeKind::Not,
@@ -76,7 +76,7 @@ impl ItemCx<'_> {
 /// The operands of `e`, which isn't an application, in order.
 fn operands(e: &Expr) -> Vec<&Expr> {
     match &e.kind {
-        ExprKind::Var(_) | ExprKind::Lit(_) | ExprKind::App(..) => Vec::new(),
+        ExprKind::Var(_) | ExprKind::Lit(_) | ExprKind::App(..) | ExprKind::As(..) => Vec::new(),
         ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::Coerce(_, a) => vec![a],
         ExprKind::Quant(_, _, body) | ExprKind::Lam(_, body) => vec![body],
         ExprKind::And(es) | ExprKind::Or(es) => es.iter().collect(),

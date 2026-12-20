@@ -170,6 +170,16 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let k0 = a.op(Op::ConstArray(array, zero))?;
     let k1 = a.op(Op::ConstArray(array, one))?;
     goals.push((a.eq(k0, k1)?, "unsat"));
+    // `select` and `store`: reading what was stored, and reading elsewhere.
+    let arr = a.declare_const("arr", array)?;
+    let stored = a.op(Op::Store(arr, c, one))?;
+    let read = a.op(Op::Select(stored, c))?;
+    goals.push((a.eq(read, one)?, "valid"));
+    let elsewhere = a.op(Op::Add(c, one))?;
+    let read = a.op(Op::Select(stored, elsewhere))?;
+    goals.push((a.eq(read, one)?, "sat"));
+    let read = a.op(Op::Select(k0, c))?;
+    goals.push((a.eq(read, one)?, "unsat"));
     // Degenerate operators.
     let p = a.declare_const("p", boolean)?;
     goals.push((a.and(&[])?, "valid"));

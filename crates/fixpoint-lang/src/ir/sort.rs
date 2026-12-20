@@ -5,7 +5,7 @@ use std::fmt;
 
 use fixpoint_data_structures::{Idx, newtype_index};
 
-use super::Arena;
+use super::{Arena, TheorySort};
 use crate::symbol::Symbol;
 
 newtype_index! {
@@ -93,11 +93,8 @@ pub struct SortCtorDecl {
 pub enum SortCtorKind {
     /// An uninterpreted sort, taking any number of arguments, as LF treats any name it doesn't know.
     Opaque,
-    /// A sort of a theory, such as `Str`, `Set_Set` or `Size32`, with the number of arguments it takes.
-    Theory {
-        /// The number of arguments.
-        arity: u32,
-    },
+    /// A sort constructor of a theory, such as `Array`.
+    Theory(TheorySort),
     /// A datatype with `arity` parameters.
     Datatype {
         /// The number of parameters.
@@ -196,8 +193,12 @@ impl Arena {
     /// `ctor` applied to `args`; `Err` with a message if a theory sort or datatype takes another number of
     /// arguments.
     pub fn app(&mut self, ctor: SortCtor, args: &[Sort]) -> Result<Sort, String> {
-        if let SortCtorKind::Theory { arity } | SortCtorKind::Datatype { arity } =
-            self.sort_ctor(ctor).kind
+        let arity = match self.sort_ctor(ctor).kind {
+            SortCtorKind::Theory(theory) => Some(theory.arity()),
+            SortCtorKind::Datatype { arity } => Some(arity),
+            SortCtorKind::Opaque => None,
+        };
+        if let Some(arity) = arity
             && arity as usize != args.len()
         {
             let name = self.sort_ctor(ctor).name;

@@ -57,6 +57,7 @@ const NOT_PROVED_YET: &[(&str, &str)] = &[
     ("pos/scrape01.smt2", "scraping (F5)"),
     ("pos/scrape02.smt2", "scraping (F5)"),
     ("pos/wild_lits00.smt2", "wildcard qualifiers (F6)"),
+    ("pos/wild_lits01.smt2", "wildcard qualifiers (F6)"),
 ];
 
 /// Every file of the suite with a verdict, solved on both solvers. No unsafe file is proved safe, and the safe files

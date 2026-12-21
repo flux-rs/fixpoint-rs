@@ -139,6 +139,13 @@ pub struct Scheme {
     pub sort: Sort,
 }
 
+impl Scheme {
+    /// `sort`, with no parameters.
+    pub fn ground(sort: Sort) -> Scheme {
+        Scheme { params: 0, sort }
+    }
+}
+
 /// A domain: the sorts that an unbound inference variable may be bound to, or that a qualifier's sort parameter may
 /// be instantiated at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +253,39 @@ impl Arena {
         }
     }
 
+    /// Whether the schemes `a` and `b` are the same up to the names of their parameters: `b`'s sort is `a`'s with
+    /// its parameters renamed one-to-one.
+    pub(crate) fn same_scheme(&self, a: Scheme, b: Scheme) -> bool {
+        let mut renaming = vec![None; a.params as usize];
+        a.params == b.params && self.renames(a.sort, b.sort, &mut renaming)
+    }
+
+    /// Whether `b` is `a` with its parameters renamed one-to-one as `renaming` says, `@(n)` to `renaming[n]`, adding
+    /// the renamings it needs.
+    fn renames(&self, a: Sort, b: Sort, renaming: &mut [Option<u32>]) -> bool {
+        match (self.sort_kind(a), self.sort_kind(b)) {
+            (SortKind::Param(n), SortKind::Param(m)) => match renaming[n as usize] {
+                Some(r) => r == m,
+                None if renaming.contains(&Some(m)) => false,
+                None => {
+                    renaming[n as usize] = Some(m);
+                    true
+                }
+            },
+            (SortKind::App { ctor: c, args: xs }, SortKind::App { ctor: d, args: ys }) => {
+                let xs = self.args(xs);
+                let ys = self.args(ys);
+                let mut pairs = xs.iter().zip(ys);
+                // An opaque constructor takes any number of arguments.
+                c == d && xs.len() == ys.len() && pairs.all(|(&x, &y)| self.renames(x, y, renaming))
+            }
+            (SortKind::Func { arg: xa, ret: xr }, SortKind::Func { arg: ya, ret: yr }) => {
+                self.renames(xa, ya, renaming) && self.renames(xr, yr, renaming)
+            }
+            _ => a == b,
+        }
+    }
+
     /// The sort of `kind`.
     pub fn mk(&mut self, kind: SortKind) -> Sort {
         Sort::new(self.sort_kinds.insert_full(kind).0)
@@ -311,6 +351,25 @@ impl Arena {
     /// are written each time they occur.
     pub fn display_sort(&self, sort: Sort) -> impl fmt::Display + '_ {
         fmt::from_fn(move |f| self.fmt_sort(f, sort))
+    }
+
+    /// `scheme` written as in the source: its sort, or `(func n ..)` if it has `n` parameters.
+    pub fn display_scheme(&self, scheme: Scheme) -> impl fmt::Display + '_ {
+        fmt::from_fn(
+            move |f| match (scheme.params, self.sort_kind(scheme.sort)) {
+                (0, _) => self.fmt_sort(f, scheme.sort),
+                (n, SortKind::Func { arg, ret }) => {
+                    write!(f, "(func {n} (")?;
+                    self.fmt_sort(f, arg)?;
+                    self.fmt_func(f, ret)
+                }
+                (n, _) => {
+                    write!(f, "(func {n} () ")?;
+                    self.fmt_sort(f, scheme.sort)?;
+                    f.write_str(")")
+                }
+            },
+        )
     }
 
     /// Writes `sort`.

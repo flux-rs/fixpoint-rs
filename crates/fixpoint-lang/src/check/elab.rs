@@ -103,9 +103,16 @@ pub(crate) struct NodeSort {
 pub(crate) enum Var {
     /// The variable bound by the `n`th innermost enclosing local binder.
     Local(u32),
-    /// The variable of a constraint's `forall`.
-    Free(VarId),
-    /// The global `global`, at the instance whose parameters are `inst`.
+    /// The variable of a constraint's `forall`, at the instance whose parameters are `inst`: none if its sort has
+    /// none, or if it is passed whole as an argument of a kvar at its polymorphic sort.
+    Free {
+        /// The variable.
+        var: VarId,
+        /// The sorts at which its parameters are instantiated.
+        inst: Vec<Sort>,
+    },
+    /// The global `global`, at the instance whose parameters are `inst`: none if it is passed whole, as a `forall`'s
+    /// variable may be.
     Global {
         /// The global.
         global: GlobalId,
@@ -154,7 +161,7 @@ impl ItemCx<'_> {
         let mut vars = mem::take(&mut self.node_vars);
         for (id, NodeSort { sort, span }) in sorts.iter_mut() {
             *sort = self.resolve_closed(*sort, *span)?;
-            if let Some(Var::Global { inst, .. }) = vars.get_mut(id) {
+            if let Some(Var::Global { inst, .. } | Var::Free { inst, .. }) = vars.get_mut(id) {
                 for sort in inst {
                     *sort = self.resolve_closed(*sort, *span)?;
                 }
@@ -176,7 +183,7 @@ impl ItemCx<'_> {
         }
         self.node_binders = binders;
         for var in self.forall_vars.clone() {
-            let sort = self.var(var).sort;
+            let sort = self.var(var).sort.sort;
             let sort = self.resolve(sort);
             self.cx.arena.set_var_sort(var, sort);
         }

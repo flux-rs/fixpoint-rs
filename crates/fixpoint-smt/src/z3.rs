@@ -26,7 +26,8 @@ use rustc_hash::FxHashMap;
 use z3_sys::*;
 
 use crate::cx::{
-    DataCtor, DataCtorDef, DatatypeDef, FieldResolver, Lit, LitKind, Op, Quantifier, SmtContext,
+    DataCtor, DataCtorDef, DatatypeDef, FieldResolver, FieldSort, Lit, LitKind, Op, Quantifier,
+    SmtContext,
 };
 use crate::{Error, Result, check_arity, sanitize_hint};
 
@@ -171,6 +172,58 @@ impl Z3Cx<'_> {
 }
 
 impl<'id> Z3Cx<'id> {
+    /// A quantifier over `vars`, given by hint and ground sort, as each quantifier over sorts with no parameters
+    /// will be. `body` builds the body and multi-patterns over the bound variables.
+    #[expect(dead_code, reason = "`SmtContext::quant` isn't written yet")]
+    #[allow(clippy::type_complexity)]
+    fn quant_ground<E: From<Error>>(
+        &mut self,
+        q: Quantifier,
+        vars: &[(&str, Z3Sort<'id>)],
+        body: impl FnOnce(&mut Self, &[Z3Term<'id>]) -> Result<(Z3Term<'id>, Vec<Vec<Z3Term<'id>>>), E>,
+    ) -> Result<Z3Term<'id>, E> {
+        let mut bound = Vec::new();
+        for &(hint, sort) in vars {
+            let name = self.symbol(hint, "x")?;
+            bound.push(self.term(ffi!(self, Z3_mk_const(name, sort.0)))?);
+        }
+        let (body, patterns) = body(self, &bound)?;
+        if bound.is_empty() {
+            return Ok(body);
+        }
+        let mut pats = Vec::new();
+        for p in &patterns {
+            let pat = self.check(ffi!(self, Z3_mk_pattern(len(p), p.as_ptr().cast())))?;
+            pats.push(pat);
+        }
+        // A bound variable is a constant, which is an application.
+        let bound: Vec<Z3_app> = bound.iter().map(|v| v.0.cast()).collect();
+        let forall = q == Quantifier::Forall;
+        let nb = len(&bound);
+        let b = bound.as_ptr();
+        let np = len(&pats);
+        let ps = pats.as_ptr();
+        Ok(self.term(ffi!(
+            self,
+            Z3_mk_quantifier_const(forall, 0, nb, b, np, ps, body.0)
+        ))?)
+    }
+
+    /// Declares the ground function `hint` from `params` to `ret`, as each instance of a declaration will be.
+    #[expect(dead_code, reason = "`SmtContext::instance` isn't written yet")]
+    fn declare_ground(
+        &mut self,
+        hint: &str,
+        params: &[Z3Sort<'id>],
+        ret: Z3Sort<'id>,
+    ) -> Result<Z3Fun<'id>> {
+        let name = self.symbol(hint, "f")?;
+        self.fun(ffi!(
+            self,
+            Z3_mk_func_decl(name, len(params), params.as_ptr().cast(), ret.0)
+        ))
+    }
+
     /// `r`, unless the last z3 call failed.
     fn check<T>(&self, r: Option<T>) -> Result<T> {
         let code = ffi!(self, Z3_get_error_code());
@@ -254,7 +307,7 @@ impl<'id> Z3Cx<'id> {
     }
 
     /// The `i`-th constructor of the datatype `s`, which must be `ctor` at an instance of its datatype.
-    fn instance(&self, ctor: Z3Fun<'id>, i: u32, s: Z3Sort<'id>) -> Result<Z3_func_decl> {
+    fn ctor_instance(&self, ctor: Z3Fun<'id>, i: u32, s: Z3Sort<'id>) -> Result<Z3_func_decl> {
         let decl = self.check(ffi!(self, Z3_get_datatype_sort_constructor(s.0, i)))?;
         match ffi!(self, Z3_get_decl_name(decl)) == ffi!(self, Z3_get_decl_name(ctor.0)) {
             true => Ok(decl),
@@ -415,6 +468,7 @@ impl<'id> SmtContext for Z3Cx<'id> {
     type Sort = Z3Sort<'id>;
     type SortCtor = Z3SortCtor<'id>;
     type Fun = Z3Fun<'id>;
+    type Const = Z3Fun<'id>;
     type Def = ();
 
     fn bool_sort(&mut self) -> Result<Self::Sort> {
@@ -446,6 +500,11 @@ impl<'id> SmtContext for Z3Cx<'id> {
     }
 
     /// A datatype is referred to by name.
+    fn func_sort(&mut self, arg: Self::Sort, ret: Self::Sort) -> Result<Self::Sort> {
+        let _ = (arg, ret);
+        todo!()
+    }
+
     fn app_sort(&mut self, c: Self::SortCtor, args: &[Self::Sort]) -> Result<Self::Sort> {
         let d = &self.sort_ctors[c.0];
         check_arity(&d.name, d.arity, args.len())?;
@@ -499,17 +558,29 @@ impl<'id> SmtContext for Z3Cx<'id> {
             .collect()
     }
 
-    fn declare_fun(
+    fn declare_const(
         &mut self,
         hint: &str,
-        params: &[Self::Sort],
-        ret: Self::Sort,
-    ) -> Result<Self::Fun> {
-        let name = self.symbol(hint, "f")?;
-        self.fun(ffi!(
-            self,
-            Z3_mk_func_decl(name, len(params), params.as_ptr().cast(), ret.0)
-        ))
+        params: u32,
+        sort: FieldSort<Self>,
+    ) -> Result<Self::Const> {
+        let _ = (hint, params, sort);
+        todo!()
+    }
+
+    fn instance(&mut self, c: Self::Const, inst: &[Self::Sort]) -> Result<Self::Term> {
+        let _ = (c, inst);
+        todo!()
+    }
+
+    fn value(&mut self, c: Self::Const) -> Result<Self::Term> {
+        let _ = c;
+        todo!()
+    }
+
+    fn apply(&mut self, fun: Self::Term, args: &[Self::Term]) -> Result<Self::Term> {
+        let _ = (fun, args);
+        todo!()
     }
 
     fn declare_def(&mut self, _hint: &str, _params: &[Self::Sort], _ret: Self::Sort) -> Result<()> {
@@ -647,7 +718,7 @@ impl<'id> SmtContext for Z3Cx<'id> {
                 "instance of a function that isn't a constructor".into(),
             ));
         };
-        let f = self.fun(Some(self.instance(ctor, i, sort)?))?;
+        let f = self.fun(Some(self.ctor_instance(ctor, i, sort)?))?;
         self.ctors.insert(f, i);
         Ok(f)
     }
@@ -661,7 +732,7 @@ impl<'id> SmtContext for Z3Cx<'id> {
             ));
         };
         let s = self.sort_of(t)?;
-        self.instance(ctor, i, s)?;
+        self.ctor_instance(ctor, i, s)?;
         let tester = self.check(ffi!(self, Z3_get_datatype_sort_recognizer(s.0, i)))?;
         self.term(ffi!(self, Z3_mk_app(tester, 1, &t.0)))
     }
@@ -669,34 +740,11 @@ impl<'id> SmtContext for Z3Cx<'id> {
     fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
-        vars: &[(&str, Self::Sort)],
-        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>), E>,
-    ) -> Result<Self::Term, E> {
-        let mut bound = Vec::new();
-        for &(hint, sort) in vars {
-            let name = self.symbol(hint, "x")?;
-            bound.push(self.term(ffi!(self, Z3_mk_const(name, sort.0)))?);
-        }
-        let (body, patterns) = body(self, &bound)?;
-        if bound.is_empty() {
-            return Ok(body);
-        }
-        let mut pats = Vec::new();
-        for p in &patterns {
-            let pat = self.check(ffi!(self, Z3_mk_pattern(len(p), p.as_ptr().cast())))?;
-            pats.push(pat);
-        }
-        // A bound variable is a constant, which is an application.
-        let bound: Vec<Z3_app> = bound.iter().map(|v| v.0.cast()).collect();
-        let forall = q == Quantifier::Forall;
-        let nb = len(&bound);
-        let b = bound.as_ptr();
-        let np = len(&pats);
-        let ps = pats.as_ptr();
-        Ok(self.term(ffi!(
-            self,
-            Z3_mk_quantifier_const(forall, 0, nb, b, np, ps, body.0)
-        ))?)
+        vars: &[(&str, u32, FieldSort<Self>)],
+        body: impl FnOnce(&mut Self, &[Self::Const]) -> Result<(Z3Term<'id>, Vec<Vec<Z3Term<'id>>>), E>,
+    ) -> Result<Z3Term<'id>, E> {
+        let _ = (q, vars, body);
+        todo!()
     }
 }
 
@@ -715,7 +763,7 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver, hard};
+    use crate::test_util::{answers, assert_problem, check_problem, check_solver, constant, hard};
     use crate::{Dialect, FieldSort, SatResult, Solver};
 
     /// Runs `f` on a new solver, with a timeout of 2s per check.
@@ -772,7 +820,7 @@ mod tests {
             let int = cx.int_sort().unwrap();
             let boolean = cx.bool_sort().unwrap();
             let inst = cx.app_sort(pair, &[int, boolean]).unwrap();
-            let a = cx.declare_const("a", inst).unwrap();
+            let a = constant(cx, "a", inst).unwrap();
             let t1 = cx.app(snd, &[a]).unwrap();
             let t2 = cx.app(snd, &[a]).unwrap();
             assert_eq!(t1, t2);
@@ -796,11 +844,14 @@ mod tests {
     fn errors() {
         Z3Cx::with(|mut a| {
             let int = a.int_sort().unwrap();
-            let f = a.declare_fun("f", &[int], int).unwrap();
+            let f = a
+                .declare_const("f", 0, FieldSort::func(FieldSort::Int, FieldSort::Int))
+                .unwrap();
             let obj_ctor = a.declare_sort("Obj").unwrap();
             let obj = a.app_sort(obj_ctor, &[]).unwrap();
-            let o = a.declare_const("o", obj).unwrap();
-            assert!(matches!(a.app(f, &[o]), Err(Error::Z3(_))));
+            let o = constant(&mut a, "o", obj).unwrap();
+            let fv = a.instance(f, &[]).unwrap();
+            assert!(matches!(a.apply(fv, &[o]), Err(Error::Z3(_))));
             assert!(a.instantiate(f, int).is_err());
             // Ill-sorted `extract` and constant arrays.
             let x = a.lit(Lit::bitvec(1, 8).unwrap()).unwrap();

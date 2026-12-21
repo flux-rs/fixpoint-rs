@@ -11,6 +11,33 @@ use crate::{
     ProcessSolver, Quantifier, Result, SatResult, SmtContext, Solver, Term, TermArena, TermId,
 };
 
+/// Declares a ground constant of sort `sort` and returns it as a term.
+pub(crate) fn constant<C: SmtContext>(a: &mut C, hint: &str, sort: C::Sort) -> Result<C::Term> {
+    let c = a.declare_const(hint, 0, FieldSort::Sort(sort))?;
+    a.instance(c, &[])
+}
+
+/// A quantifier over `vars`, given by hint and ground sort, whose body gets the bound variables as terms.
+#[allow(clippy::type_complexity)]
+pub(crate) fn ground_quant<C: SmtContext, E: From<Error>>(
+    a: &mut C,
+    q: Quantifier,
+    vars: &[(&str, C::Sort)],
+    body: impl FnOnce(&mut C, &[C::Term]) -> Result<(C::Term, Vec<Vec<C::Term>>), E>,
+) -> Result<C::Term, E> {
+    let vars: Vec<(&str, u32, FieldSort<C>)> = vars
+        .iter()
+        .map(|&(h, s)| (h, 0, FieldSort::Sort(s)))
+        .collect();
+    a.quant(q, &vars, |a, cs| {
+        let mut ts = Vec::new();
+        for &c in cs {
+            ts.push(a.instance(c, &[])?);
+        }
+        body(a, &ts)
+    })
+}
+
 /// Axioms, asserted first, and goals with their expected answers.
 struct Problem<T> {
     axioms: Vec<T>,
@@ -87,13 +114,18 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let roses = a.array_sort(int, rose_s)?;
 
     // Declarations and quantified axioms with a pattern.
-    let f = a.declare_fun("f", &[int], int)?;
-    let c = a.declare_const("c", int)?;
+    let f = a.declare_const(
+        "f",
+        0,
+        FieldSort::func(FieldSort::Sort(int), FieldSort::Sort(int)),
+    )?;
+    let f = a.instance(f, &[])?;
+    let c = constant(a, "c", int)?;
     let zero = a.lit(Lit::int(0))?;
     let one = a.lit(Lit::int(1))?;
     let two = a.lit(Lit::int(2))?;
-    let ax = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
-        let fx = a.app(f, x)?;
+    let ax = ground_quant::<_, Error>(a, Quantifier::Forall, &[("x", int)], |a, x| {
+        let fx = a.apply(f, x)?;
         let xc = a.op(Op::Add(x[0], c))?;
         let rhs = a.op(Op::Mul(two, xc))?;
         Ok((a.eq(fx, rhs)?, vec![vec![fx]]))
@@ -102,14 +134,14 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
 
     let mut goals = Vec::new();
     // `f(1) = 2`, by the axiom.
-    let f1 = a.app(f, &[one])?;
+    let f1 = a.apply(f, &[one])?;
     goals.push((a.eq(f1, two)?, "valid"));
     // Definitions `g(x, y) = f(x) + y` and `h(x) = g(x, x)`, which applies `g` first: `h(1) = 3`,
     // `g(g(1, 2), 1) = 9`, and `h(y) = 9` for some `y`.
     let g = a.declare_def("g", &[int, int], int)?;
     let h = a.declare_def("h", &[int], int)?;
     let g_body = move |a: &mut C, p: &[C::Term]| {
-        let fx = a.app(f, &p[..1])?;
+        let fx = a.apply(f, &p[..1])?;
         a.op(Op::Add(fx, p[1]))
     };
     let h_body = move |a: &mut C, p: &[C::Term]| a.apply_def::<Error>(g, &[p[0], p[0]], g_body);
@@ -120,7 +152,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let t = a.apply_def::<Error>(g, &[g12, one], g_body)?;
     let nine = a.lit(Lit::int(9))?;
     goals.push((a.eq(t, nine)?, "valid"));
-    let t = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
+    let t = ground_quant::<_, Error>(a, Quantifier::Exists, &[("y", int)], |a, y| {
         let hy = a.apply_def::<Error>(h, y, h_body)?;
         Ok((a.eq(hy, nine)?, vec![]))
     })?;
@@ -138,23 +170,23 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let n = a.app(node, &[lf, empty])?;
     let k = a.app(kids, &[n])?;
     goals.push((a.tester(leaf, k)?, "valid"));
-    let fo = a.declare_const("fo", forest_s)?;
+    let fo = constant(a, "fo", forest_s)?;
     let n = a.app(node, &[fo, empty])?;
     let g = a.app(grow, &[n, fo])?;
     goals.push((a.eq(fo, g)?, "unsat"));
-    let xs = a.declare_const("xs", list_int)?;
+    let xs = constant(a, "xs", list_int)?;
     goals.push((a.tester(cons, xs)?, "sat"));
     // Rose trees: a branch is not a bud, and the children of a branch may be all buds.
     let bud = a.app(bud, &[])?;
     let buds = a.op(Op::ConstArray(roses, bud))?;
     let br = a.app(branch, &[buds])?;
     goals.push((a.eq(br, bud)?, "unsat"));
-    let ro = a.declare_const("ro", rose_s)?;
+    let ro = constant(a, "ro", rose_s)?;
     let ch = a.app(children, &[ro])?;
     let parts = [a.tester(branch, ro)?, a.eq(ch, buds)?];
     goals.push((a.and(&parts)?, "sat"));
     // `extract` and constant arrays.
-    let b = a.declare_const("b", bv32)?;
+    let b = constant(a, "b", bv32)?;
     let lo = a.op(Op::Extract(7, 0, b))?;
     let five = a.lit(Lit::bitvec(5, 8)?)?;
     goals.push((a.eq(lo, five)?, "sat"));
@@ -166,7 +198,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let k1 = a.op(Op::ConstArray(array, one))?;
     goals.push((a.eq(k0, k1)?, "unsat"));
     // `select` and `store`: reading what was stored, and reading elsewhere.
-    let arr = a.declare_const("arr", array)?;
+    let arr = constant(a, "arr", array)?;
     let stored = a.op(Op::Store(arr, c, one))?;
     let read = a.op(Op::Select(stored, c))?;
     goals.push((a.eq(read, one)?, "valid"));
@@ -177,7 +209,8 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     goals.push((a.eq(read, one)?, "unsat"));
     // Sets: each operation once in a valid goal, and once in an invalid one.
     let set = a.set_sort(int)?;
-    let (s, t) = (a.declare_const("s", set)?, a.declare_const("t", set)?);
+    let s = constant(a, "s", set)?;
+    let t = constant(a, "t", set)?;
     let empty = a.op(Op::SetEmpty(set))?;
     let sc = a.op(Op::SetSingleton(set, c))?;
     let s1 = a.op(Op::SetSingleton(set, one))?;
@@ -198,7 +231,8 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     goals.push((a.op(Op::SetMember(c, sc))?, "valid"));
     // Strings: each operation once in a valid goal, and once in an invalid one.
     let string = a.string_sort()?;
-    let (u, w) = (a.declare_const("u", string)?, a.declare_const("w", string)?);
+    let u = constant(a, "u", string)?;
+    let w = constant(a, "w", string)?;
     let lit = |a: &mut C, s: &str| a.lit(Lit::string(s)?);
     let num = |a: &mut C, n: i128| a.lit(Lit::int(n));
     let (ab, b, abc) = (lit(a, "ab")?, lit(a, "b")?, lit(a, "abc")?);
@@ -305,7 +339,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     goals.push((a.eq(nat, right)?, "valid"));
     goals.push((a.eq(nat, wrong)?, "unsat"));
     // Degenerate operators.
-    let p = a.declare_const("p", boolean)?;
+    let p = constant(a, "p", boolean)?;
     goals.push((a.and(&[])?, "valid"));
     goals.push((a.or(&[])?, "unsat"));
     goals.push((a.op(Op::Distinct(&[p]))?, "valid"));
@@ -319,7 +353,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let s2 = a.lit(Lit::string("say \"hi\" \\ μ")?)?;
     goals.push((a.eq(s1, s2)?, "unsat"));
     // An existential.
-    let t = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
+    let t = ground_quant::<_, Error>(a, Quantifier::Exists, &[("y", int)], |a, y| {
         Ok((a.op(Op::Gt(y[0], c))?, vec![]))
     })?;
     goals.push((t, "sat"));
@@ -396,14 +430,14 @@ pub(crate) fn check_problem(dialect: Dialect, answers: Vec<String>) {
 pub(crate) fn check_solver<S: Solver>(s: &mut S) {
     let a = s.cx();
     let int = a.int_sort().unwrap();
-    let x = a.declare_const("x", int).unwrap();
+    let x = constant(a, "x", int).unwrap();
     let zero = a.lit(Lit::int(0)).unwrap();
     let x_pos = a.op(Op::Gt(x, zero)).unwrap();
     let x_neg = a.op(Op::Lt(x, zero)).unwrap();
     s.push().unwrap();
     s.assert(x_pos).unwrap();
     // A declaration made inside a scope.
-    let y = s.cx().declare_const("y", int).unwrap();
+    let y = constant(s.cx(), "y", int).unwrap();
     let y_neg = s.cx().op(Op::Lt(y, zero)).unwrap();
     assert_eq!(s.check_assuming(&[x_neg]).unwrap(), SatResult::Unsat);
     assert_eq!(s.check().unwrap(), SatResult::Sat);
@@ -422,7 +456,7 @@ pub(crate) fn hard<C: SmtContext>(a: &mut C) -> Result<C::Term> {
     let mut cubes = Vec::new();
     let mut parts = Vec::new();
     for hint in ["x", "y", "z"] {
-        let v = a.declare_const(hint, int)?;
+        let v = constant(a, hint, int)?;
         parts.push(a.op(Op::Gt(v, zero))?);
         let v2 = a.op(Op::Mul(v, v))?;
         cubes.push(a.op(Op::Mul(v2, v))?);

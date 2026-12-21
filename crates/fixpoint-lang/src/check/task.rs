@@ -204,7 +204,7 @@ impl Context {
 
     /// Declares the kvar `k`.
     fn declare_kvar(&mut self, k: &syntax::KVarDecl) -> Result<()> {
-        let sorts = k.sorts.iter().map(|sort| self.lower_sort(sort, 0));
+        let sorts = k.sorts.iter().map(|sort| self.lower_scheme(sort));
         let sorts = sorts.collect::<Result<_>>()?;
         let name = k.name.name;
         let Entry::Vacant(entry) = self.kvar_names.entry(name) else {
@@ -287,9 +287,9 @@ impl ItemCx<'_> {
 
     /// `binders`, of the item, with their sorts resolved: once the item is resolved, their holes are inferred.
     fn resolved(&mut self, binders: Vec<Binder>) -> Vec<Binder> {
-        let resolve = |binder: Binder| {
-            let sort = self.resolve(binder.sort);
-            Binder { sort, ..binder }
+        let resolve = |mut binder: Binder| {
+            binder.sort = self.resolve(binder.sort);
+            binder
         };
         binders.into_iter().map(resolve).collect()
     }

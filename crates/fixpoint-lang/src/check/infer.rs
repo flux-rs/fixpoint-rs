@@ -13,7 +13,7 @@ use std::slice;
 use super::elab::{NodeSort, Var};
 use super::scope::Lookup;
 use super::{ItemCx, sanitize};
-use crate::ir::{Binder, GlobalKind, Indexed, Sort, SortKind};
+use crate::ir::{Binder, GlobalKind, Indexed, Scheme, Sort, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
 
@@ -94,15 +94,17 @@ impl ItemCx<'_> {
         }
     }
 
-    /// The variable `x`, the node `id`: bound if in scope, else global, instantiated with fresh variables.
+    /// The variable `x`, the node `id`: bound if in scope, else global. A polymorphic one is instantiated with fresh
+    /// variables.
     fn check_var(&mut self, id: NodeId, x: Symbol, span: Span) -> Result<Sort> {
         match self.scope.lookup(x) {
             Some(Lookup::Local(index, sort)) => {
                 self.node_vars.insert(id, Var::Local(index));
                 return Ok(sort);
             }
-            Some(Lookup::Free(var, sort)) => {
-                self.node_vars.insert(id, Var::Free(var));
+            Some(Lookup::Free(var, scheme)) => {
+                let (sort, inst) = self.instantiate_binder(scheme);
+                self.node_vars.insert(id, Var::Free { var, inst });
                 return Ok(sort);
             }
             None => {}
@@ -120,6 +122,16 @@ impl ItemCx<'_> {
         let sort = self.instantiate(scheme, &inst);
         self.node_vars.insert(id, Var::Global { global, inst });
         Ok(sort)
+    }
+
+    /// The sort of a use of a `forall`'s variable of sort `scheme`, and the instance it is at: fresh variables if
+    /// `scheme` is polymorphic, none if not.
+    fn instantiate_binder(&mut self, scheme: Scheme) -> (Sort, Vec<Sort>) {
+        if scheme.params == 0 {
+            return (scheme.sort, Vec::new());
+        }
+        let inst = self.fresh_vars(scheme.params);
+        (self.instantiate(scheme, &inst), inst)
     }
 
     /// The literal `lit`, the node `id`. An integer is of a fresh numeric sort, `Int` unless the context says
@@ -292,7 +304,7 @@ impl ItemCx<'_> {
         binders.iter().map(|b| self.bind_local(b)).collect()
     }
 
-    /// Binds the variable of `binder` innermost, and returns it.
+    /// Binds the variable of `binder` innermost, and returns it. Its sort is ground.
     pub(crate) fn bind_local(&mut self, binder: &syntax::Binder) -> Result<Binder> {
         let sort = self.lower_sort(&binder.sort)?;
         let binder = Binder {

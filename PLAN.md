@@ -97,24 +97,51 @@ trait Encoder<L: Lang, C: SmtContext> {
     type Error: From<fixpoint_smt::Error>;
     /// A name for the SMT constant of `v`, for readable transcripts.
     fn hint(&self, v: &L::Var) -> &str;
-    fn sort(&mut self, s: &L::Sort, cx: &mut C) -> Result<C::Sort, Self::Error>;
-    /// A guard, a concrete head or a kvar argument; its variables get their terms from `env`.
+    /// The sort of a binder, over its sort parameters, for the backend to declare or quantify its constant.
+    fn scheme(&mut self, s: &L::Scheme, cx: &mut C) -> Result<Scheme<C>, Self::Error>;
+    /// A guard, a concrete head or a kvar argument; its variables get their terms from `env`, at their instances.
     fn expr(&mut self, e: &L::Expr, env: &Env<L, C>, cx: &mut C) -> Result<C::Term, Self::Error>;
     /// The body of `q`, with its parameters bound to `args` and its sort parameters to what `su` binds.
     fn qual(&mut self, q: &L::Qual, args: &[C::Term], su: &Subst<L>, cx: &mut C) -> Result<C::Term, Self::Error>;
 }
 
-/// The term of each `forall` variable in scope. Only the core binds; the client reads with `get`.
-struct Env<L: Lang, C: SmtContext> { vars: FxHashMap<L::Var, C::Term> }
+/// The backend's constant of each variable in scope. Only the core binds; the client reads with `get(v, inst, cx)`,
+/// or `value(v, cx)` for a polymorphic kvar argument.
+struct Env<L: Lang, C: SmtContext> { vars: FxHashMap<L::Var, C::Const> }
 
 /// Only needed for scraping and for wildcard (literal) qualifier parameters.
 trait Inspect: Lang { /* conjuncts(e), literals(e), build a qualifier body from an expression */ }
 ```
 
 `SmtContext` (in fixpoint-smt) builds terms, sorts and declarations in the backend's representation: a method per sort
-(`int_sort`, `array_sort`, `app_sort`, ...), `declare_sort`, `define_datatypes`, `declare_fun`, `declare_def` and
-`apply_def`, `lit`, `op` for theory operators, `app`, `instantiate` (a constructor at an instance of its datatype),
-`tester` and `quant`.
+(`int_sort`, `array_sort`, `func_sort`, `app_sort`, ...), `declare_sort`, `define_datatypes`, `declare_const`,
+`instance`, `value`, `apply`, `declare_def` and `apply_def`, `lit`, `op` for theory operators, `app` (of a constructor
+or selector), `instantiate` (a constructor at an instance of its datatype), `tester` and `quant`.
+
+Polymorphism and function values are the backend's alone. `declare_const` declares a constant at a sort over sort
+parameters, given as a `FieldSort` over `Param(n)`: none if it is ground. `instance` gives a constant at ground
+sorts, as a term, and `apply` applies any function-sorted term; clients pass no sorts to it. Function values are
+encoded as LF encodes them: every function sort is one uninterpreted sort, applied through an `apply` function per
+pair of argument and result sorts, declared when first used, and every call goes through it. Terms carry their sorts,
+including the sort of an instance of a shared constant, so `apply` knows which `apply` function to use. The solvers'
+own higher-order features (z3's arrays, cvc5's higher-order logic) may come later as a backend setting.
+
+A polymorphic constant is one value, whatever its instances: `value` gives it, and a cube equates a polymorphic kvar
+argument with the kvar's parameter through it, once, so the equality holds at every instance the solution uses. A
+constant of a function sort, polymorphic or not, is one value shared by all its instances, as in LF. A polymorphic
+constant of another sort is a value of the uninterpreted sort too, and its instance at `S` is an uninterpreted
+function of it, one per encoded sort `S`. `quant` takes its variables' sorts over sort parameters too, gives the body
+constants, used through `instance` and `value`, and binds each once. So the `exists` of a cube quantifies its
+binders, polymorphic or not, at their schemes. The backends' `declare_const`, `instance`, `value`, `apply`,
+`func_sort` and `quant` aren't written yet: they are `todo!()`.
+
+In fixpoint-lang the variable of a constraint's `forall` and a kvar's parameter may be polymorphic, written `(func n
+..)`. Each use of the variable is at an instance, inferred as a global's is, except as an argument of a kvar at a
+polymorphic sort: that argument is a `forall`'s variable or a constant of the same sort, up to the names of its
+parameters, passed whole. No qualifier parameter matches a polymorphic kvar parameter. Every local binder (a
+quantifier's, an axiom's, a `let`, a `lam`, the parameters of definitions and qualifiers) is ground: its sort's
+parameters would nest in those of the enclosing qualifier, which sorts can't express. A kvar is never polymorphic,
+so its parameters are the only place a polymorphic sort nests.
 
 Rules that follow:
 
@@ -866,7 +893,7 @@ Implement `Encoder` (and `Inspect`, once F5 is merged). Datatypes in dependency 
 **Done** as `ArenaEncoder`, except `Inspect`:
 
 - Datatypes are defined in groups of mutually recursive ones (Tarjan), each group after those it refers to.
-- Constants are declared when first used, once per instance of a polymorphic one.
+- Constants are declared once each, over their sort parameters; the backend makes their instances.
 - `((f x) y)` is a call of `f` when `f` is a global that takes two arguments, as in LF's `splitEApp`.
 - A definition applied in its own body, directly or not, is an error when encoded. Elaboration accepts it, since
   the name of a `define-fun` is in scope in its body; rejecting it there, with a span, would be better.

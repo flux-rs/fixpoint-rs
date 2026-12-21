@@ -453,7 +453,9 @@ mod tests {
 
     use super::*;
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver, hard, process};
+    use crate::test_util::{
+        answers, assert_problem, check_problem, check_solver, constant, hard, process,
+    };
     use crate::{Lit, SmtContext};
 
     const DIALECTS: [Dialect; 2] = [Dialect::Z3, Dialect::Cvc5];
@@ -521,7 +523,7 @@ mod tests {
         for d in DIALECTS {
             let mut s = process(d);
             let int = s.cx().int_sort().unwrap();
-            let x = s.cx().declare_const("x", int).unwrap();
+            let x = constant(s.cx(), "x", int).unwrap();
             let t = s.cx().and(&[x, x]).unwrap();
             s.assert(t).unwrap();
             let e = s.check().unwrap_err();

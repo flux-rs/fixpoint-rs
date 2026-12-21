@@ -18,11 +18,15 @@
 //! binder, and a binder of several variables binds the last one innermost. A consumer keeps a stack of the binders
 //! it descends through, so opening a binder never rewrites a node. The variable of a constraint's `forall` is not
 //! local to an expression: it is a free variable of the arena, [`NodeKind::Var`], with an identity of its own
-//! ([`VarId`]). Any other variable is a [`NodeKind::Global`].
+//! ([`VarId`]). Any other variable is a [`NodeKind::Global`]. A local binder's sort is ground: a sort over
+//! parameters of its own would nest in those of the enclosing qualifier, which sorts can't express. Only a
+//! `forall`'s variable may be polymorphic, and a kvar's parameter, since a kvar itself never is.
 //!
 //! Elaboration resolves, besides sorts:
 //!
-//! - which globals are instances of polymorphic ones, and at which sorts ([`NodeKind::Global`]);
+//! - which globals and `forall` variables are instances of polymorphic ones, and at which sorts
+//!   ([`NodeKind::Global`], [`NodeKind::Var`]), and which are passed whole, as arguments of kvars at polymorphic
+//!   sorts;
 //! - whether an application is a call of a declared function with all its arguments ([`NodeKind::Call`]) or the
 //!   application of a function-sorted value to one argument ([`NodeKind::Apply`]).
 //!
@@ -70,24 +74,25 @@ newtype_index! {
 }
 
 /// The built-in language, as [`fixpoint_core`] sees it: constraints over the expressions of the arena, whose
-/// variables are the arena's free variables.
+/// variables are the arena's free variables. The sort of a `forall`'s variable or of a kvar's parameter may have
+/// parameters.
 impl core::Lang for Arena {
     type Var = VarId;
     type KVar = Symbol;
-    type Sort = Sort;
+    type Scheme = Scheme;
     type Expr = ExprId;
     type Tag = Option<Box<str>>;
     type Qual = Qualifier;
 
     fn as_var(&self, e: &ExprId) -> Option<VarId> {
         match self.kind(*e) {
-            NodeKind::Var(var) => Some(var),
+            NodeKind::Var { var, inst } if self.sorts(inst).is_empty() => Some(var),
             _ => None,
         }
     }
 
-    fn is_func_sort(&self, s: &Sort) -> bool {
-        matches!(self.sort_kind(*s), SortKind::Func { .. })
+    fn is_func_sort(&self, s: &Scheme) -> bool {
+        matches!(self.sort_kind(s.sort), SortKind::Func { .. })
     }
 }
 
@@ -103,8 +108,11 @@ impl core::Qualifier<Arena> for Qualifier {
         SortSubst::new(self.sort_params.len())
     }
 
-    fn match_param(&self, arena: &Arena, i: usize, s: &Sort, su: &mut SortSubst) -> bool {
-        arena.match_sort(self.params[i].binder.sort, *s, &self.sort_params, su)
+    /// A polymorphic kvar parameter matches no qualifier parameter: a qualifier's sort parameters stand for sorts,
+    /// not for sorts over parameters of their own.
+    fn match_param(&self, arena: &Arena, i: usize, s: &Scheme, su: &mut SortSubst) -> bool {
+        let param = self.params[i].binder.sort;
+        s.params == 0 && arena.match_sort(param, s.sort, &self.sort_params, su)
     }
 }
 
@@ -116,8 +124,8 @@ impl core::Printer<Arena> for Arena {
     fn kvar(&self, k: &Symbol, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{k}")
     }
-    fn sort(&self, s: &Sort, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.display_sort(*s))
+    fn scheme(&self, s: &Scheme, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.display_scheme(*s))
     }
     fn expr(&self, e: &ExprId, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.display(*e))
@@ -130,13 +138,24 @@ impl core::Printer<Arena> for Arena {
     }
 }
 
-/// A variable bound by a quantifier, `let`, `lam`, declaration or `forall`.
+/// A variable bound locally: by a quantifier, `let`, `lam`, or as a parameter of a qualifier, definition or axiom.
+/// Its sort is ground: only a [`FreeVar`]'s may be polymorphic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binder {
-    /// Its name, as written; only a hint, since uses are de Bruijn indices or [`VarId`]s.
+    /// Its name, as written; only a hint, since uses are de Bruijn indices.
     pub name: Symbol,
     /// Its sort.
     pub sort: Sort,
+}
+
+/// The variable of a constraint's `forall`, a free variable of the arena ([`VarId`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreeVar {
+    /// Its name, as written; only a hint, since uses are [`VarId`]s.
+    pub name: Symbol,
+    /// Its sort: polymorphic if written `(func n ..)` with `n` parameters. Each use is at an instance of it, except
+    /// as an argument of a kvar at the same sort, which passes it whole.
+    pub sort: Scheme,
 }
 
 /// Arithmetic operations, on two `Int`s or two `Real`s.
@@ -187,10 +206,18 @@ pub enum Lit {
 pub enum NodeKind {
     /// The variable bound by the `n`th innermost enclosing local binder.
     Bound(u32),
-    /// The variable of a constraint's `forall` ([`Arena::var`]).
-    Var(VarId),
+    /// The variable of a constraint's `forall` ([`Arena::var`]), at the instance of its sort given by `inst`, the
+    /// sorts of its parameters ([`Arena::sorts`]): none if its sort has none, and none for the variable passed whole
+    /// as an argument of a kvar at its polymorphic sort, which is then the node's sort.
+    Var {
+        /// The variable.
+        var: VarId,
+        /// The sorts at which its parameters are instantiated.
+        inst: Slice<Sort>,
+    },
     /// A global ([`Arena::global`]), at the instance of its sort given by `inst`, the sorts of its parameters
-    /// ([`Arena::sorts`]).
+    /// ([`Arena::sorts`]). As for [`NodeKind::Var`], a polymorphic constant passed whole as an argument of a kvar
+    /// has none.
     Global {
         /// The global.
         global: GlobalId,
@@ -269,7 +296,7 @@ pub struct Arena {
     /// The sorts of instances of globals.
     inst_sorts: Pool<Sort>,
     /// The free variables: the variables of the constraint's `forall`s.
-    vars: IndexVec<VarId, Binder>,
+    vars: IndexVec<VarId, FreeVar>,
 }
 
 impl Default for Arena {
@@ -339,24 +366,25 @@ impl Arena {
         &self.binders[slice]
     }
 
-    /// The sorts of an instance of a [`NodeKind::Global`].
+    /// The sorts of an instance of a [`NodeKind::Global`] or [`NodeKind::Var`].
     pub fn sorts(&self, slice: Slice<Sort>) -> &[Sort] {
         &self.inst_sorts[slice]
     }
 
     /// The free variable `var`: its name and sort.
-    pub fn var(&self, var: VarId) -> Binder {
+    pub fn var(&self, var: VarId) -> FreeVar {
         self.vars[var]
     }
 
     /// Adds a free variable.
-    pub(crate) fn push_var(&mut self, binder: Binder) -> VarId {
-        self.vars.push(binder)
+    pub(crate) fn push_var(&mut self, var: FreeVar) -> VarId {
+        self.vars.push(var)
     }
 
-    /// Sets the sort of the free variable `var` to `sort`: its sort resolved, once elaboration has inferred it.
+    /// Sets the body of the sort of the free variable `var` to `sort`: its sort resolved, once elaboration has
+    /// inferred it.
     pub(crate) fn set_var_sort(&mut self, var: VarId, sort: Sort) {
-        self.vars[var].sort = sort;
+        self.vars[var].sort.sort = sort;
     }
 
     /// Pushes a node of `kind` with `operands`.

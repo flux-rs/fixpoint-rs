@@ -1,14 +1,13 @@
-//! Encoding into SMT (PLAN 1.4): what the client provides ([`Encoder`]) and the terms of the variables in scope
+//! Encoding into SMT (PLAN 1.4): what the client provides ([`Encoder`]) and the constants of the variables in scope
 //! ([`Env`]).
 //!
 //! The core never looks inside an expression and never substitutes into one. To encode an expression, it binds
-//! the expression's variables to terms in an [`Env`] and asks the client. Encoding the same expression under
-//! another `Env` gives another instance of it.
+//! the expression's variables to the backend's constants in an [`Env`], and asks the client. Encoding the same expression under another `Env` gives another instance of it.
 
 use std::fmt;
 
 use fixpoint_data_structures::Idx;
-use fixpoint_smt::{Lit, Quantifier, SmtContext};
+use fixpoint_smt::{FieldSort, Lit, Quantifier, SmtContext};
 use rustc_hash::FxHashMap;
 
 use crate::{AcyclicSolutions, Assignment, Binder, Candidate, Cube, KVarApp, Lang, Pred, Subst};
@@ -25,11 +24,13 @@ pub trait Encoder<L: Lang, C: SmtContext> {
     /// Returns a name for the SMT constant of `v`. It only makes transcripts readable.
     fn hint(&self, v: &L::Var) -> &str;
 
-    /// Encodes the sort `s`.
-    fn sort(&mut self, s: &L::Sort, cx: &mut C) -> Result<C::Sort, Self::Error>;
+    /// Describes the sort `s` of a binder, over the sort parameters it has, for the backend to declare or quantify
+    /// the binder's constant.
+    fn scheme(&mut self, s: &L::Scheme, cx: &mut C) -> Result<Scheme<C>, Self::Error>;
 
     /// Encodes the expression `e`, such as a guard, a concrete head or an argument of a kvar. Its variables get
-    /// their terms from `env`. A variable that `env` doesn't bind is an error.
+    /// their terms from `env`, at their instances. An argument of a kvar at a polymorphic sort is a value
+    /// ([`Env::value`]). A variable that `env` doesn't bind is an error.
     fn expr(&mut self, e: &L::Expr, env: &Env<L, C>, cx: &mut C) -> Result<C::Term, Self::Error>;
 
     /// Encodes the body of the qualifier `q`, with its parameters bound to `args` and its sort parameters to what
@@ -43,9 +44,17 @@ pub trait Encoder<L: Lang, C: SmtContext> {
     ) -> Result<C::Term, Self::Error>;
 }
 
-/// The term of each `forall` variable in scope.
+/// The sort of a binder's constant: a sort over `params` sort parameters, none if it is ground.
+pub struct Scheme<C: SmtContext> {
+    /// The number of sort parameters.
+    pub params: u32,
+    /// The sort, over the parameters `FieldSort::Param(n)` for `n < params`.
+    pub sort: FieldSort<C>,
+}
+
+/// The backend's constant of each variable in scope: declared for a binder, or bound by the `exists` of a cube.
 pub struct Env<L: Lang, C: SmtContext> {
-    vars: FxHashMap<L::Var, C::Term>,
+    vars: FxHashMap<L::Var, C::Const>,
 }
 
 impl<L: Lang, C: SmtContext> Env<L, C> {
@@ -56,21 +65,45 @@ impl<L: Lang, C: SmtContext> Env<L, C> {
         }
     }
 
-    /// Returns the term of `v`. Returns `None` if `v` isn't bound.
-    pub fn get(&self, v: &L::Var) -> Option<C::Term> {
-        self.vars.get(v).copied()
+    /// Returns the term of `v` at the sorts `inst`, one per sort parameter of its sort: none if its sort has none.
+    /// Returns `None` if `v` isn't bound.
+    pub fn get(
+        &self,
+        v: &L::Var,
+        inst: &[C::Sort],
+        cx: &mut C,
+    ) -> fixpoint_smt::Result<Option<C::Term>> {
+        match self.vars.get(v) {
+            None => Ok(None),
+            Some(&c) => cx.instance(c, inst).map(Some),
+        }
     }
 
-    /// Binds `v` to `t`. Returns the term `v` was bound to before, if any, to give back to
-    /// [`restore`](Self::restore).
-    pub(crate) fn bind(&mut self, v: L::Var, t: C::Term) -> Option<C::Term> {
-        self.vars.insert(v, t)
+    /// Returns the term of `v` whatever its instances: for a polymorphic `v`, its value at its sort over its
+    /// parameters, as a polymorphic kvar argument is passed ([`SmtContext::value`]). Returns `None` if `v` isn't
+    /// bound.
+    pub fn value(&self, v: &L::Var, cx: &mut C) -> fixpoint_smt::Result<Option<C::Term>> {
+        match self.vars.get(v) {
+            None => Ok(None),
+            Some(&c) => cx.value(c).map(Some),
+        }
+    }
+
+    /// Whether `v` is bound.
+    pub(crate) fn is_bound(&self, v: &L::Var) -> bool {
+        self.vars.contains_key(v)
+    }
+
+    /// Binds `v` to the backend's constant `c`. Returns the constant `v` was bound to before, if any, to give back
+    /// to [`restore`](Self::restore).
+    pub(crate) fn bind(&mut self, v: L::Var, c: C::Const) -> Option<C::Const> {
+        self.vars.insert(v, c)
     }
 
     /// Binds `v` back to `old`, as [`bind`](Self::bind) returned it. If `old` is `None`, unbinds `v`.
-    pub(crate) fn restore(&mut self, v: &L::Var, old: Option<C::Term>) {
+    pub(crate) fn restore(&mut self, v: &L::Var, old: Option<C::Const>) {
         match old {
-            Some(t) => self.vars.insert(v.clone(), t),
+            Some(c) => self.vars.insert(v.clone(), c),
             None => self.vars.remove(v),
         };
     }
@@ -91,9 +124,10 @@ impl<L: Lang, C: SmtContext> fmt::Debug for Env<L, C> {
 /// Encodes the hypotheses of a constraint: its binders, and its guards, with each cut kvar solved by an assignment
 /// and each eliminated kvar by its solution.
 ///
-/// Each binder gets one SMT constant for the whole solve, declared the first time it is needed. The variables of a
-/// constraint are distinct, so a constant stays bound in the environment once declared, and a use of the variable
-/// outside the binder's scope can't happen.
+/// Each binder gets one constant for the whole solve, declared in the backend the first time it is needed, at the
+/// scheme of its sort; the backend declares each instance it is used at. The variables of a constraint are distinct,
+/// so a constant stays bound in the environment once declared, and a use of the variable outside the binder's scope
+/// can't happen.
 ///
 /// An eliminated kvar is expanded where it is used, as LF does (`applyKVar` in `Solver/Solution.hs`): the
 /// disjunction of its cubes, each under `exists` for its binders that aren't shared. While a cube is encoded, its
@@ -128,10 +162,10 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
         encoder: &mut T,
         cx: &mut C,
     ) -> Result<(), T::Error> {
-        if self.env.get(&b.var).is_none() {
-            let sort = encoder.sort(&b.sort, cx)?;
-            let t = cx.declare_const(encoder.hint(&b.var), sort)?;
-            self.env.bind(b.var.clone(), t);
+        if !self.env.is_bound(&b.var) {
+            let scheme = encoder.scheme(&b.sort, cx)?;
+            let c = cx.declare_const(encoder.hint(&b.var), scheme.params, scheme.sort)?;
+            self.env.bind(b.var.clone(), c);
         }
         Ok(())
     }
@@ -179,7 +213,8 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
     }
 
     /// Encodes `cube` of an eliminated kvar applied to `args`: `exists` its binders, its guards and the equalities
-    /// between its head's arguments and `args`. An equality between equal terms is left out.
+    /// between its head's arguments and `args`. An equality between equal terms is left out. A polymorphic argument
+    /// is a value ([`SmtContext::value`]), so its equality holds at every instance.
     fn cube<T: Encoder<L, C>>(
         &mut self,
         cube: &Cube<'_, L>,
@@ -189,16 +224,18 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
         cx: &mut C,
     ) -> Result<C::Term, T::Error> {
         let mut hints = Vec::new();
-        let mut sorts = Vec::new();
+        let mut schemes = Vec::new();
         for b in &cube.exists {
             hints.push(encoder.hint(&b.var).to_string());
-            sorts.push(encoder.sort(&b.sort, cx)?);
+            schemes.push(encoder.scheme(&b.sort, cx)?);
         }
-        let vars: Vec<(&str, C::Sort)> = hints.iter().map(String::as_str).zip(sorts).collect();
-        cx.quant(Quantifier::Exists, &vars, |cx, ts| {
+        let vars: Vec<(&str, u32, FieldSort<C>)> = (hints.iter().zip(schemes))
+            .map(|(h, s)| (h.as_str(), s.params, s.sort))
+            .collect();
+        cx.quant(Quantifier::Exists, &vars, |cx, cs| {
             let mut olds = Vec::new();
-            for (b, &t) in cube.exists.iter().zip(ts) {
-                olds.push(self.env.bind(b.var.clone(), t));
+            for (b, &c) in cube.exists.iter().zip(cs) {
+                olds.push(self.env.bind(b.var.clone(), c));
             }
             let body = self.cube_body(cube, args, assignment, encoder, cx);
             for (b, old) in cube.exists.iter().zip(olds).rev() {

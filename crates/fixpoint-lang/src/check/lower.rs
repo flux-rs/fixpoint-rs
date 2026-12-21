@@ -33,8 +33,8 @@ impl Context {
         self.lower_alone(params, |cx| cx.lower_sort(sort))
     }
 
-    /// The sort of a constant written `sort`: polymorphic if it is `(func n ..)` with `n` parameters, which only its
-    /// arguments and result may mention.
+    /// The sort of a constant or of a kvar's parameter written `sort`: polymorphic if it is `(func n ..)` with `n`
+    /// parameters, which only its arguments and result may mention.
     pub fn lower_scheme(&mut self, sort: &syntax::Sort) -> Result<Scheme> {
         let syntax::SortKind::Func { params, args, ret } = &sort.kind else {
             let sort = self.lower_sort(sort, 0)?;
@@ -109,6 +109,15 @@ impl ItemCx<'_> {
         }
     }
 
+    /// The sort of a constraint's `forall`'s variable written `sort`: polymorphic if it is `(func n ..)` with `n`
+    /// parameters.
+    pub(crate) fn lower_binder_sort(&mut self, sort: &syntax::Sort) -> Result<Scheme> {
+        match sort.kind {
+            syntax::SortKind::Func { params: 1.., .. } => self.cx.lower_scheme(sort),
+            _ => Ok(Scheme::ground(self.lower_sort(sort)?)),
+        }
+    }
+
     /// [`ItemCx::lower_sort`] of each of `sorts`, in order.
     fn lower_sorts(&mut self, sorts: &[syntax::Sort]) -> Result<Vec<Sort>> {
         sorts.iter().map(|sort| self.lower_sort(sort)).collect()
@@ -131,7 +140,7 @@ impl ItemCx<'_> {
                 Err(Error::new(sort.span, msg))
             }
             syntax::SortKind::Func { .. } | syntax::SortKind::App(..) => {
-                let msg = "a polymorphic sort can only be the sort of a constant";
+                let msg = "a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter";
                 Err(Error::new(sort.span, msg))
             }
         }

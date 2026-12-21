@@ -1,14 +1,14 @@
 //! A printer of elaborated expressions, for tests and debugging.
 //!
 //! The syntax is that of the source, with what elaboration resolved: a bound variable is written `^n`, its de
-//! Bruijn index; an instance of a polymorphic global `f[sort..]`; and an application of a function-sorted value
-//! `(apply f e)`.
+//! Bruijn index; an instance of a polymorphic global or variable `f[sort..]`; and an application of a function-sorted
+//! value `(apply f e)`.
 
 use std::fmt;
 
 use fixpoint_data_structures::Slice;
 
-use super::{Arena, Arith, Binder, Cmp, ExprId, GlobalId, Lit, NodeKind, Sort};
+use super::{Arena, Arith, Binder, Cmp, ExprId, Lit, NodeKind, Sort};
 use crate::syntax::lexer::{escape, fmt_bitvec};
 
 impl Arena {
@@ -54,8 +54,10 @@ impl<'a> Printer<'a> {
         }
         match kind {
             NodeKind::Bound(n) => write!(f, "^{n}"),
-            NodeKind::Var(var) => write!(f, "{}", self.arena.var(var).name),
-            NodeKind::Global { global, inst } => self.fmt_global(f, global, inst),
+            NodeKind::Var { var, inst } => self.fmt_instance(f, self.arena.var(var).name, inst),
+            NodeKind::Global { global, inst } => {
+                self.fmt_instance(f, self.arena.global(global).name, inst)
+            }
             NodeKind::Lit(lit) => self.fmt_lit(f, lit),
             NodeKind::Call => list(f, "", self.operands(id)),
             NodeKind::Indexed(op) => write!(f, "{op}"),
@@ -81,14 +83,13 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// Writes the name of `global`, with the sorts of its instance `inst` if it has parameters.
-    fn fmt_global(
+    /// Writes `name`, of a global or a variable, with the sorts of its instance `inst` if it has parameters.
+    fn fmt_instance(
         self,
         f: &mut fmt::Formatter<'_>,
-        global: GlobalId,
+        name: impl fmt::Display,
         inst: Slice<Sort>,
     ) -> fmt::Result {
-        let name = self.arena.global(global).name;
         let sorts = self.arena.sorts(inst);
         if sorts.is_empty() {
             return write!(f, "{name}");

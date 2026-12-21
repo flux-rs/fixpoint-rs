@@ -10,6 +10,40 @@ use fixpoint_smt::{
     SmtContext, SmtSort, TermArena, TermId,
 };
 
+/// Declares a ground constant of sort `sort` and returns it as a term.
+fn constant(a: &mut TermArena, hint: &str, sort: SmtSort) -> Result<TermId, Error> {
+    let c = a.declare_const(hint, 0, FieldSort::Sort(sort))?;
+    a.instance(c, &[])
+}
+
+/// A quantifier over `vars`, given by hint and ground sort, whose body gets the bound variables as terms.
+#[allow(clippy::type_complexity)]
+fn ground_quant<E: From<Error>>(
+    a: &mut TermArena,
+    q: Quantifier,
+    vars: &[(&str, SmtSort)],
+    body: impl FnOnce(&mut TermArena, &[TermId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
+) -> Result<TermId, E> {
+    let vars: Vec<(&str, u32, FieldSort<TermArena>)> = vars
+        .iter()
+        .map(|&(h, s)| (h, 0, FieldSort::Sort(s)))
+        .collect();
+    a.quant(q, &vars, |a, cs| {
+        let mut ts = Vec::new();
+        for &c in cs {
+            ts.push(a.instance(c, &[])?);
+        }
+        body(a, &ts)
+    })
+}
+
+/// The function sort from `args` to `ret`, curried.
+fn curried(args: Vec<FieldSort<TermArena>>, ret: FieldSort<TermArena>) -> FieldSort<TermArena> {
+    args.into_iter()
+        .rev()
+        .fold(ret, |ret, arg| FieldSort::func(arg, ret))
+}
+
 fn assert_str(a: &TermArena, t: TermId, names: &mut Names) -> String {
     let mut out = b"(assert ".to_vec();
     a.write_term(&mut out, t, names).unwrap();
@@ -92,13 +126,17 @@ fn declarations() {
     let obj = a.app_sort(obj_ctor, &[]).unwrap();
     let int = a.int_sort().unwrap();
     let (list_int, nil, cons) = lists(&mut a);
-    let f = a.declare_fun("f::<T>", &[int, obj], int).unwrap();
+    let args = vec![FieldSort::Sort(int), FieldSort::Sort(obj)];
+    let f_decl = a
+        .declare_const("f::<T>", 0, curried(args, FieldSort::Sort(int)))
+        .unwrap();
+    let f = a.instance(f_decl, &[]).unwrap();
     // A definition, declared when first applied, and one never applied, never declared.
     let g = a.declare_def("g", &[int, obj], int).unwrap();
     a.declare_def("unused", &[int], int).unwrap();
     let vars = [("x", int), ("y", obj)];
-    let axiom = a.quant::<Error>(Quantifier::Forall, &vars, |a, xy| {
-        let gxy = a.apply_def::<Error>(g, xy, |a, ps| a.app(f, ps))?;
+    let axiom = ground_quant::<Error>(&mut a, Quantifier::Forall, &vars, |a, xy| {
+        let gxy = a.apply_def::<Error>(g, xy, |a, ps| a.apply(f, ps))?;
         Ok((a.op(Op::Ge(gxy, xy[0]))?, vec![vec![gxy]]))
     });
     let axiom = axiom.unwrap();
@@ -113,7 +151,7 @@ fn declarations() {
     let lits: Vec<TermId> = lits.into_iter().map(|l| a.lit(l).unwrap()).collect();
     let bv = |a: &mut TermArena, n| a.bitvec_sort(NonZeroU32::new(n).unwrap()).unwrap();
     let bv32 = bv(&mut a, 32);
-    let b = a.declare_const("b", bv32).unwrap();
+    let b = constant(&mut a, "b", bv32).unwrap();
     let lit_sorts = [
         int,
         int,
@@ -122,8 +160,12 @@ fn declarations() {
         a.string_sort().unwrap(),
     ];
     let bool_sort = a.bool_sort().unwrap();
-    let lits_f = a.declare_fun("lits", &lit_sorts, bool_sort).unwrap();
-    let lits = a.app(lits_f, &lits).unwrap();
+    let lit_sorts: Vec<FieldSort<TermArena>> = lit_sorts.into_iter().map(FieldSort::Sort).collect();
+    let lits_f = a
+        .declare_const("lits", 0, curried(lit_sorts, FieldSort::Sort(bool_sort)))
+        .unwrap();
+    let lits_f = a.instance(lits_f, &[]).unwrap();
+    let lits = a.apply(lits_f, &lits).unwrap();
     let extract = a.op(Op::Extract(7, 0, b)).unwrap();
     let array = a.array_sort(int, int).unwrap();
     let zero = a.lit(Lit::int(0)).unwrap();
@@ -135,7 +177,7 @@ fn declarations() {
         Err(Error::NotAnInstance(_))
     ));
     assert!(matches!(
-        a.instantiate(f, list_int),
+        a.instantiate(f_decl, list_int),
         Err(Error::NotAnInstance(_))
     ));
     let empty = a.app(nil_int, &[]).unwrap();
@@ -178,8 +220,8 @@ fn recursive_definition() {
 fn sharing() {
     let mut a = TermArena::new(Dialect::Z3);
     let int = a.int_sort().unwrap();
-    let c = a.declare_const("c", int).unwrap();
-    let d = a.declare_const("d", int).unwrap();
+    let c = constant(&mut a, "c", int).unwrap();
+    let d = constant(&mut a, "d", int).unwrap();
     let mut names = Names::default();
     let mut out = String::new();
 
@@ -192,7 +234,7 @@ fn sharing() {
     // in full there, as is `(+ x x)`, which mentions a bound variable.
     let dd = a.op(Op::Add(d, d)).unwrap();
     let mut body = None;
-    let q = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
+    let q = ground_quant::<Error>(&mut a, Quantifier::Forall, &[("x", int)], |a, x| {
         let xx = a.op(Op::Add(x[0], x[0]))?;
         let lhs = a.op(Op::Add(xx, xx))?;
         let lhs = a.op(Op::Add(lhs, dd))?;
@@ -261,7 +303,7 @@ fn definition_applied_many_times() {
 fn degenerate_operators() {
     let mut a = TermArena::new(Dialect::Z3);
     let bool_sort = a.bool_sort().unwrap();
-    let p = a.declare_const("p", bool_sort).unwrap();
+    let p = constant(&mut a, "p", bool_sort).unwrap();
     let cases = [
         (a.op(Op::And(&[])).unwrap(), "true"),
         (a.op(Op::Or(&[])).unwrap(), "false"),
@@ -356,14 +398,21 @@ fn solvers_accept_output() {
     let mut a = TermArena::new(Dialect::Z3);
     let int = a.int_sort().unwrap();
     let (list_int, _, cons) = lists(&mut a);
-    let f = a.declare_fun("f", &[int], int).unwrap();
-    let c = a.declare_const("c", int).unwrap();
-    let l = a.declare_const("l", list_int).unwrap();
+    let f = a
+        .declare_const(
+            "f",
+            0,
+            FieldSort::func(FieldSort::Sort(int), FieldSort::Sort(int)),
+        )
+        .unwrap();
+    let f = a.instance(f, &[]).unwrap();
+    let c = constant(&mut a, "c", int).unwrap();
+    let l = constant(&mut a, "l", list_int).unwrap();
     let two = a.lit(Lit::int(2)).unwrap();
 
     // forall x. f(x) = 2 * (x + c), with a pattern.
-    let ax = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
-        let fx = a.app(f, x)?;
+    let ax = ground_quant::<Error>(&mut a, Quantifier::Forall, &[("x", int)], |a, x| {
+        let fx = a.apply(f, x)?;
         let xc = a.op(Op::Add(x[0], c))?;
         let rhs = a.op(Op::Mul(two, xc))?;
         Ok((a.eq(fx, rhs)?, vec![vec![fx]]))
@@ -379,7 +428,7 @@ fn solvers_accept_output() {
     let zero = a.lit(Lit::int(0)).unwrap();
     let c_zero = a.eq(c, zero).unwrap();
     let one = a.lit(Lit::int(1)).unwrap();
-    let f1 = a.app(f, &[one]).unwrap();
+    let f1 = a.apply(f, &[one]).unwrap();
     // Definitions applied to several arguments: `dbl` is first applied in the body of `quad`.
     let dbl = a.declare_def("dbl", &[int], int).unwrap();
     let quad = a.declare_def("quad", &[int], int).unwrap();
@@ -392,7 +441,7 @@ fn solvers_accept_output() {
     let six = a.lit(Lit::int(6)).unwrap();
     let quad3 = a.apply_def::<Error>(quad, &[three], quad_body).unwrap();
     let dbl6 = a.apply_def::<Error>(dbl, &[six], dbl_body).unwrap();
-    let differ = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
+    let differ = ground_quant::<Error>(&mut a, Quantifier::Exists, &[("y", int)], |a, y| {
         let d = a.apply_def::<Error>(dbl, y, dbl_body)?;
         let q = a.apply_def::<Error>(quad, y, quad_body)?;
         Ok((a.op(Op::Distinct(&[d, q]))?, vec![]))
@@ -456,7 +505,7 @@ fn sets() {
         let mut a = TermArena::new(dialect);
         let int = a.int_sort().unwrap();
         let set = a.set_sort(int).unwrap();
-        let s = a.declare_const("s", set).unwrap();
+        let s = constant(&mut a, "s", set).unwrap();
         let x = a.lit(Lit::int(1)).unwrap();
         let empty = a.op(Op::SetEmpty(set)).unwrap();
         let sx = a.op(Op::SetSingleton(set, x)).unwrap();

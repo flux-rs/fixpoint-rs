@@ -27,7 +27,9 @@ use std::num::NonZeroU32;
 use cvc5_sys::{self as sys, Kind};
 use rustc_hash::FxHashMap;
 
-use crate::cx::{DataCtor, DatatypeDef, FieldResolver, Lit, LitKind, Op, Quantifier, SmtContext};
+use crate::cx::{
+    DataCtor, DatatypeDef, FieldResolver, FieldSort, Lit, LitKind, Op, Quantifier, SmtContext,
+};
 use crate::{Error, Result, check_arity, sanitize_hint};
 
 /// Calls a cvc5 function, with the term manager of `$cx` first if `tm $cx` is given: its result, or cvc5's error.
@@ -151,6 +153,52 @@ impl Cvc5Cx<'_> {
 }
 
 impl<'id> Cvc5Cx<'id> {
+    /// A quantifier over `vars`, given by hint and ground sort, as each quantifier over sorts with no parameters
+    /// will be. `body` builds the body and multi-patterns over the bound variables.
+    #[expect(dead_code, reason = "`SmtContext::quant` isn't written yet")]
+    #[allow(clippy::type_complexity)]
+    fn quant_ground<E: From<Error>>(
+        &mut self,
+        q: Quantifier,
+        vars: &[(&str, Cvc5Sort<'id>)],
+        body: impl FnOnce(
+            &mut Self,
+            &[Cvc5Term<'id>],
+        ) -> Result<(Cvc5Term<'id>, Vec<Vec<Cvc5Term<'id>>>), E>,
+    ) -> Result<Cvc5Term<'id>, E> {
+        let mut bound = Vec::new();
+        for &(hint, sort) in vars {
+            let name = self.symbol(hint, "x");
+            let v = ffi!(tm self, mk_var(sort.0, name.as_ptr()))?;
+            bound.push(Cvc5Term(v, PhantomData));
+        }
+        let (b, pats) = body(self, &bound)?;
+        match bound.is_empty() {
+            true => Ok(b),
+            false => Ok(Cvc5Term(self.quant_term(q, &bound, b, &pats)?, PhantomData)),
+        }
+    }
+
+    /// Declares the ground function `hint` from `params` to `ret`, as each instance of a declaration will be.
+    #[expect(dead_code, reason = "`SmtContext::instance` isn't written yet")]
+    fn declare_ground(
+        &mut self,
+        hint: &str,
+        params: &[Cvc5Sort<'id>],
+        ret: Cvc5Sort<'id>,
+    ) -> Result<Cvc5Fun<'id>> {
+        let name = self.symbol(hint, "f");
+        let params: Vec<sys::Sort> = params.iter().map(|s| s.0).collect();
+        let sort = match params.is_empty() {
+            true => ret.0,
+            false => ffi!(tm self, mk_fun_sort(params.len(), params.as_ptr(), ret.0))?,
+        };
+        Ok(Cvc5Fun(
+            ffi!(tm self, mk_const(sort, name.as_ptr()))?,
+            PhantomData,
+        ))
+    }
+
     /// A symbol `hint$N`, distinct from all others.
     fn symbol(&mut self, hint: &str, default: &str) -> CString {
         self.next_symbol += 1;
@@ -341,6 +389,7 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
     type Sort = Cvc5Sort<'id>;
     type SortCtor = Cvc5SortCtor<'id>;
     type Fun = Cvc5Fun<'id>;
+    type Const = Cvc5Fun<'id>;
     type Def = ();
 
     fn bool_sort(&mut self) -> Result<Self::Sort> {
@@ -369,6 +418,11 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
 
     fn set_sort(&mut self, a: Self::Sort) -> Result<Self::Sort> {
         Self::wrap_sort(ffi!(tm self, mk_set_sort(a.0)))
+    }
+
+    fn func_sort(&mut self, arg: Self::Sort, ret: Self::Sort) -> Result<Self::Sort> {
+        let _ = (arg, ret);
+        todo!()
     }
 
     fn app_sort(&mut self, c: Self::SortCtor, args: &[Self::Sort]) -> Result<Self::Sort> {
@@ -412,22 +466,29 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
             .collect()
     }
 
-    fn declare_fun(
+    fn declare_const(
         &mut self,
         hint: &str,
-        params: &[Self::Sort],
-        ret: Self::Sort,
-    ) -> Result<Self::Fun> {
-        let name = self.symbol(hint, "f");
-        let params: Vec<sys::Sort> = params.iter().map(|s| s.0).collect();
-        let sort = match params.is_empty() {
-            true => ret.0,
-            false => ffi!(tm self, mk_fun_sort(params.len(), params.as_ptr(), ret.0))?,
-        };
-        Ok(Cvc5Fun(
-            ffi!(tm self, mk_const(sort, name.as_ptr()))?,
-            PhantomData,
-        ))
+        params: u32,
+        sort: FieldSort<Self>,
+    ) -> Result<Self::Const> {
+        let _ = (hint, params, sort);
+        todo!()
+    }
+
+    fn instance(&mut self, c: Self::Const, inst: &[Self::Sort]) -> Result<Self::Term> {
+        let _ = (c, inst);
+        todo!()
+    }
+
+    fn value(&mut self, c: Self::Const) -> Result<Self::Term> {
+        let _ = c;
+        todo!()
+    }
+
+    fn apply(&mut self, fun: Self::Term, args: &[Self::Term]) -> Result<Self::Term> {
+        let _ = (fun, args);
+        todo!()
     }
 
     fn declare_def(&mut self, _hint: &str, _params: &[Self::Sort], _ret: Self::Sort) -> Result<()> {
@@ -591,20 +652,14 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
     fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
-        vars: &[(&str, Self::Sort)],
-        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Self::Term, Vec<Vec<Self::Term>>), E>,
-    ) -> Result<Self::Term, E> {
-        let mut bound = Vec::new();
-        for &(hint, sort) in vars {
-            let name = self.symbol(hint, "x");
-            let v = ffi!(tm self, mk_var(sort.0, name.as_ptr()))?;
-            bound.push(Cvc5Term(v, PhantomData));
-        }
-        let (b, pats) = body(self, &bound)?;
-        match bound.is_empty() {
-            true => Ok(b),
-            false => Ok(Cvc5Term(self.quant_term(q, &bound, b, &pats)?, PhantomData)),
-        }
+        vars: &[(&str, u32, FieldSort<Self>)],
+        body: impl FnOnce(
+            &mut Self,
+            &[Self::Const],
+        ) -> Result<(Cvc5Term<'id>, Vec<Vec<Cvc5Term<'id>>>), E>,
+    ) -> Result<Cvc5Term<'id>, E> {
+        let _ = (q, vars, body);
+        todo!()
     }
 }
 
@@ -617,7 +672,9 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver, hard};
+    use crate::test_util::{
+        answers, assert_problem, check_problem, check_solver, constant, ground_quant, hard,
+    };
     use crate::{Dialect, SatResult, Solver};
 
     /// Runs `f` on a new solver, with a timeout of 2s per check.
@@ -717,18 +774,21 @@ mod tests {
         Cvc5Cx::with(|mut a| {
             let int = a.int_sort().unwrap();
             let boolean = a.bool_sort().unwrap();
-            let f = a.declare_fun("f", &[int], int).unwrap();
+            let f = a
+                .declare_const("f", 0, FieldSort::func(FieldSort::Int, FieldSort::Int))
+                .unwrap();
+            let f = a.instance(f, &[]).unwrap();
             let obj = a.declare_sort("Obj").unwrap();
             let obj = a.app_sort(obj, &[]).unwrap();
-            let o = a.declare_const("o", obj).unwrap();
-            let p = a.declare_const("p", boolean).unwrap();
+            let o = constant(&mut a, "o", obj).unwrap();
+            let p = constant(&mut a, "p", boolean).unwrap();
             let one = a.lit(Lit::int(1)).unwrap();
             let half = a.lit(Lit::real_decimal("0.5").unwrap()).unwrap();
-            fails(a.app(f, &[o]));
-            fails(a.app(f, &[]));
-            fails(a.app(f, &[one, one]));
-            let c = a.declare_fun("c", &[], int).unwrap();
-            fails(a.app(c, &[one]));
+            fails(a.apply(f, &[o]));
+            fails(a.apply(f, &[one, one]));
+            let c = a.declare_const("c", 0, FieldSort::Int).unwrap();
+            let c = a.instance(c, &[]).unwrap();
+            fails(a.apply(c, &[one]));
             fails(a.op(Op::Add(one, p)));
             fails(a.op(Op::Eq(one, p)));
             fails(a.op(Op::IntDiv(one, half)));
@@ -736,20 +796,29 @@ mod tests {
             fails(a.op(Op::Ite(one, one, one)));
             fails(a.op(Op::Ite(p, one, p)));
             let bv8 = a.bitvec_sort(8.try_into().unwrap()).unwrap();
-            let b8 = a.declare_const("b", bv8).unwrap();
+            let b8 = constant(&mut a, "b", bv8).unwrap();
             fails(a.op(Op::Extract(8, 0, b8)));
             fails(a.op(Op::Extract(2, 3, b8)));
             fails(a.op(Op::Extract(3, 0, one)));
             let array = a.array_sort(int, int).unwrap();
-            let c = a.app(c, &[]).unwrap();
             fails(a.op(Op::ConstArray(int, one)));
             fails(a.op(Op::ConstArray(array, p)));
             // cvc5 takes only a value, unlike SMT-LIB.
             fails(a.op(Op::ConstArray(array, c)));
             // Quantifiers: an `Int` body, an empty pattern.
             let forall = Quantifier::Forall;
-            fails(a.quant::<Error>(forall, &[("x", int)], |_, x| Ok((x[0], vec![]))));
-            fails(a.quant::<Error>(forall, &[("x", int)], |_, _| Ok((p, vec![vec![]]))));
+            fails(ground_quant::<_, Error>(
+                &mut a,
+                forall,
+                &[("x", int)],
+                |_, x| Ok((x[0], vec![])),
+            ));
+            fails(ground_quant::<_, Error>(
+                &mut a,
+                forall,
+                &[("x", int)],
+                |_, _| Ok((p, vec![vec![]])),
+            ));
         });
     }
 
@@ -759,9 +828,9 @@ mod tests {
         with_solver(|s| {
             let a = s.cx();
             let int = a.int_sort().unwrap();
-            let c = a.declare_const("c", int).unwrap();
+            let c = constant(a, "c", int).unwrap();
             let mut escaped = None;
-            let q = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
+            let q = ground_quant::<_, Error>(a, Quantifier::Forall, &[("x", int)], |a, x| {
                 escaped = Some(x[0]);
                 Ok((a.op(Op::Gt(x[0], c))?, vec![vec![x[0]]]))
             });
@@ -805,7 +874,7 @@ mod tests {
             let cons = l[1].ctor;
             let head = l[1].selectors[0];
             let one = a.lit(Lit::int(1)).unwrap();
-            let p = a.declare_const("p", boolean).unwrap();
+            let p = constant(&mut a, "p", boolean).unwrap();
             let nil_int = a.instantiate(nil, list_int).unwrap();
             let empty = a.app(nil_int, &[]).unwrap();
             fails(a.app(nil, &[]));

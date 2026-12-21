@@ -11,7 +11,7 @@ pub struct S;
 impl Lang for S {
     type Var = &'static str;
     type KVar = &'static str;
-    type Sort = &'static str;
+    type Scheme = &'static str;
     type Expr = &'static str;
     type Tag = &'static str;
     type Qual = Q;

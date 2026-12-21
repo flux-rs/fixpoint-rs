@@ -8,8 +8,8 @@
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError};
 
-use super::{process, script};
-use crate::{Dialect, Error, Op, Quantifier, Result, SmtContext, Solver};
+use super::{constant, ground_quant, process, script};
+use crate::{Dialect, Error, FieldSort, Op, Quantifier, Result, SmtContext, Solver};
 
 /// The decisions of one call of the generator, and those of the calls it makes.
 #[derive(Clone, Debug)]
@@ -67,7 +67,7 @@ pub(crate) fn fail(e: Error) -> TestCaseError {
 /// Builds random Boolean terms over `f: Int -> Int`, `c: Int` and the definition `g`, with quantifiers, patterns and
 /// much sharing.
 pub(crate) struct Gen<C: SmtContext> {
-    f: C::Fun,
+    f: C::Term,
     c: C::Term,
     int: C::Sort,
     /// `g(x, y) = (< (f x) (+ y c))`.
@@ -80,8 +80,13 @@ impl<C: SmtContext> Gen<C> {
     /// One Boolean term for each of `roots`, the same for every backend.
     pub(crate) fn roots(a: &mut C, roots: &[Choices]) -> Result<Vec<C::Term>> {
         let int = a.int_sort()?;
-        let f = a.declare_fun("f", &[int], int)?;
-        let c = a.declare_const("c", int)?;
+        let f = a.declare_const(
+            "f",
+            0,
+            FieldSort::func(FieldSort::Sort(int), FieldSort::Sort(int)),
+        )?;
+        let f = a.instance(f, &[])?;
+        let c = constant(a, "c", int)?;
         let boolean = a.bool_sort()?;
         let g = a.declare_def("g", &[int, int], boolean)?;
         let mut gen_ = Gen {
@@ -113,7 +118,7 @@ impl<C: SmtContext> Gen<C> {
             16..96 => return Ok(self.reuse(ch.pick, env, false).unwrap_or(self.c)),
             96..144 => {
                 let x = self.int(a, ch.kid(0), env)?;
-                a.app(self.f, &[x])?
+                a.apply(self.f, &[x])?
             }
             144..200 => {
                 let x = self.int(a, ch.kid(0), env)?;
@@ -150,12 +155,12 @@ impl<C: SmtContext> Gen<C> {
             }
             144..200 => {
                 let vars = [("v", self.int)];
-                a.quant::<Error>(Quantifier::Forall, &vars, |a, vs| {
+                ground_quant::<_, Error>(a, Quantifier::Forall, &vars, |a, vs| {
                     let inner: Vec<C::Term> = env.iter().chain(vs).copied().collect();
                     let body = self.bool(a, ch.kid(0), &inner)?;
                     let patterns = match ch.pick % 2 {
                         0 => vec![],
-                        _ => vec![vec![a.app(self.f, vs)?]],
+                        _ => vec![vec![a.apply(self.f, vs)?]],
                     };
                     Ok((body, patterns))
                 })?
@@ -166,7 +171,7 @@ impl<C: SmtContext> Gen<C> {
                 let f = self.f;
                 let c = self.c;
                 a.apply_def::<Error>(self.g, &[x, y], |a, ps| {
-                    let fx = a.app(f, &ps[..1])?;
+                    let fx = a.apply(f, &ps[..1])?;
                     let yc = a.op(Op::Add(ps[1], c))?;
                     a.op(Op::Lt(fx, yc))
                 })?

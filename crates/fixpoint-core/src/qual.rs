@@ -38,7 +38,7 @@ pub trait Qualifier<L: Lang + ?Sized>: Debug {
 
     /// Checks whether parameter `i` can take an argument of sort `s`, given what earlier parameters bound in `su`.
     /// If it can, records what it binds in `su`.
-    fn match_param(&self, lang: &L, i: usize, s: &L::Sort, su: &mut Self::Subst) -> bool;
+    fn match_param(&self, lang: &L, i: usize, s: &L::Scheme, su: &mut Self::Subst) -> bool;
 }
 
 /// What matching the parameters of `L`'s qualifiers binds.

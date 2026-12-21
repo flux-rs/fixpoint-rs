@@ -6,7 +6,8 @@ use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::cx::{
-    DataCtor, DataCtorDef, DatatypeDef, FieldResolver, Lit, LitKind, Op, Quantifier, SmtContext,
+    DataCtor, DataCtorDef, DatatypeDef, FieldResolver, FieldSort, Lit, LitKind, Op, Quantifier,
+    SmtContext,
 };
 use crate::{Dialect, Error, Result, check_arity, sanitize_hint};
 
@@ -163,6 +164,33 @@ impl TermArena {
         }
     }
 
+    /// A quantifier over `vars`, given by hint and ground sort, as each quantifier over sorts with no parameters
+    /// will be. `body` builds the body and multi-patterns over the bound variables.
+    #[expect(dead_code, reason = "`SmtContext::quant` isn't written yet")]
+    #[allow(clippy::type_complexity)]
+    fn quant_ground<E: From<Error>>(
+        &mut self,
+        q: Quantifier,
+        vars: &[(&str, SmtSort)],
+        body: impl FnOnce(&mut Self, &[TermId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
+    ) -> Result<TermId, E> {
+        let vars: Vec<TermId> = vars.iter().map(|&(h, s)| self.var(h, s)).collect();
+        let (body, patterns) = body(self, &vars)?;
+        if vars.is_empty() {
+            return Ok(body);
+        }
+        let patterns = patterns.into_iter().map(Into::into).collect();
+        Ok(self.intern(TermKind::Quant(q, vars.into(), body, patterns)))
+    }
+
+    /// Declares the ground function `hint` from `params` to `ret`, as each instance of a declaration will be.
+    #[expect(dead_code, reason = "`SmtContext::instance` isn't written yet")]
+    fn declare_ground(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> FunId {
+        let f = self.push_fun(hint, "f", FunKind::Declared(params.into(), ret));
+        self.decls.push(Decl::Fun(f));
+        f
+    }
+
     /// Returns the dialect of the solver the arena is for.
     pub fn dialect(&self) -> Dialect {
         self.dialect
@@ -277,6 +305,7 @@ impl SmtContext for TermArena {
     type Sort = SmtSort;
     type SortCtor = SortCtorId;
     type Fun = FunId;
+    type Const = FunId;
     type Def = DefId;
 
     fn bool_sort(&mut self) -> Result<SmtSort> {
@@ -312,6 +341,11 @@ impl SmtContext for TermArena {
             }
             Dialect::Cvc5 => self.theory_sort("Set", &[], &[a]),
         })
+    }
+
+    fn func_sort(&mut self, arg: SmtSort, ret: SmtSort) -> Result<SmtSort> {
+        let _ = (arg, ret);
+        todo!()
     }
 
     fn app_sort(&mut self, c: SortCtorId, args: &[SmtSort]) -> Result<SmtSort> {
@@ -364,10 +398,24 @@ impl SmtContext for TermArena {
         Ok(result)
     }
 
-    fn declare_fun(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> Result<FunId> {
-        let f = self.push_fun(hint, "f", FunKind::Declared(params.into(), ret));
-        self.decls.push(Decl::Fun(f));
-        Ok(f)
+    fn declare_const(&mut self, hint: &str, params: u32, sort: FieldSort<Self>) -> Result<FunId> {
+        let _ = (hint, params, sort);
+        todo!()
+    }
+
+    fn instance(&mut self, c: FunId, inst: &[SmtSort]) -> Result<TermId> {
+        let _ = (c, inst);
+        todo!()
+    }
+
+    fn value(&mut self, c: FunId) -> Result<TermId> {
+        let _ = c;
+        todo!()
+    }
+
+    fn apply(&mut self, fun: TermId, args: &[TermId]) -> Result<TermId> {
+        let _ = (fun, args);
+        todo!()
     }
 
     fn declare_def(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> Result<DefId> {
@@ -464,15 +512,10 @@ impl SmtContext for TermArena {
     fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
-        vars: &[(&str, SmtSort)],
-        body: impl FnOnce(&mut Self, &[TermId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
+        vars: &[(&str, u32, FieldSort<Self>)],
+        body: impl FnOnce(&mut Self, &[FunId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
     ) -> Result<TermId, E> {
-        let vars: Vec<TermId> = vars.iter().map(|&(h, s)| self.var(h, s)).collect();
-        let (body, patterns) = body(self, &vars)?;
-        if vars.is_empty() {
-            return Ok(body);
-        }
-        let patterns = patterns.into_iter().map(Into::into).collect();
-        Ok(self.intern(TermKind::Quant(q, vars.into(), body, patterns)))
+        let _ = (q, vars, body);
+        todo!()
     }
 }

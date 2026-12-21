@@ -34,7 +34,7 @@ pub use constraint::{
 pub use dep::Dep;
 pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
-pub use encode::{Encoder, Env};
+pub use encode::{Encoder, Env, Scheme};
 pub use fix::{Assignment, CandId, solve};
 pub use partition::Partition;
 pub use qual::{Candidate, QualId, Qualifier, Subst, candidates};
@@ -50,8 +50,9 @@ pub trait Lang {
     type Var: Clone + Eq + Hash + Debug;
     /// The name of a kvar.
     type KVar: Debug;
-    /// A sort, of binders and of the arguments of kvars.
-    type Sort: Debug;
+    /// The sort of a binder or of an argument of a kvar, possibly polymorphic: over sort parameters, which each use of
+    /// a binder instantiates.
+    type Scheme: Debug;
     /// An expression: a Boolean predicate, or an argument of a kvar.
     type Expr: Debug;
     /// What names a head in reports.
@@ -64,7 +65,7 @@ pub trait Lang {
 
     /// Checks whether `s` is a function sort. Qualifier parameters take function-sorted arguments only if
     /// higher-order qualifiers are allowed.
-    fn is_func_sort(&self, s: &Self::Sort) -> bool;
+    fn is_func_sort(&self, s: &Self::Scheme) -> bool;
 }
 
 /// Result type of this crate.

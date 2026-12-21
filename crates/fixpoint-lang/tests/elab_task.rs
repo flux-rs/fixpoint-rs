@@ -10,7 +10,7 @@ use fixpoint_core::{
 };
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{Arena, Domain, Options, Sort, SortKind, Task, VarId};
+use fixpoint_lang::ir::{Arena, Domain, Options, Scheme, Sort, SortKind, Task, VarId};
 use fixpoint_lang::syntax::{Scrape, parse};
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
@@ -194,6 +194,71 @@ fn check_candidates(task: &Task) {
                 assert!(q.match_param(&task.arena, i, &decl.sorts[a as usize], &mut su));
             }
         }
+    }
+}
+
+/// The variable of a `forall` may be polymorphic: each use is at an instance of its sort, inferred as a global's is.
+#[test]
+fn polymorphic_binder() {
+    let src = "(constraint (forall ((f (func 1 (@(0)) @(0)))) ((= (f 1) (if (f true) 1 0)))))";
+    let task = elaborate(src).unwrap();
+    let c = &task.constraint;
+    let printed = c.display(c.root(), &task.arena).to_string();
+    let expected = concat!(
+        "(and (forall ((f (func 1 (@(0)) @(0)))) ",
+        "(tag (= (apply f[Int] 1) (if (apply f[Bool] true) 1 0)) _)))",
+    );
+    assert_eq!(printed, expected);
+}
+
+/// The variable of a quantifier or an axiom is ground: its sort's parameters would nest in a qualifier's.
+#[test]
+fn polymorphic_local() {
+    let msg =
+        "a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter";
+    let src = "(axiom (forall ((g (func 1 (@(0)) @(0)))) (= (g 1) 1)))";
+    assert_eq!(error(src), format!("1:20: {msg}"));
+    let src = "(constraint (forall ((x Int)) ((exists ((g (func 1 (@(0)) @(0)))) (= (g x) x)))))";
+    assert_eq!(error(src), format!("1:44: {msg}"));
+}
+
+/// A kvar's parameter may be polymorphic: its argument is a `forall`'s variable or a constant of the same sort,
+/// passed whole, and no qualifier parameter matches it.
+#[test]
+fn polymorphic_kvar_param() {
+    let decls = "(var $k ((func 1 (@(0)) @(0)) Int))
+                 (declare-const id (func 1 (@(0)) @(0)))
+                 (qualif Q ((v ?a)) (= v v))";
+    let src = format!(
+        "{decls}
+         (constraint (forall ((f (func 1 (@(0)) @(0)))) (and ((= (f 1) 1)) ($k f 1) ($k id (f 2)))))"
+    );
+    let task = elaborate(&src).unwrap();
+    let c = &task.constraint;
+    let printed = c.display(c.root(), &task.arena).to_string();
+    let expected = concat!(
+        "(and (forall ((f (func 1 (@(0)) @(0)))) (and (tag (= (apply f[Int] 1) 1) _) ",
+        "(tag ($k f 1) _) (tag ($k id (apply f[Int] 2)) _))))",
+    );
+    assert_eq!(printed, expected);
+    let k = c.kvar(KVarId::new(0));
+    let q = &task.qualifiers[0];
+    assert!(!q.match_param(&task.arena, 0, &k.sorts[0], &mut q.empty_subst()));
+    assert!(q.match_param(&task.arena, 0, &k.sorts[1], &mut q.empty_subst()));
+    // The same sort up to the names of its parameters.
+    let src = "(var $k ((func 2 (@(1)) (P @(0) @(1)))))
+               (constraint (forall ((g (func 2 (@(0)) (P @(1) @(0))))) ($k g)))";
+    elaborate(src).unwrap();
+    let src = "(var $k ((func 2 (@(1)) (P @(0) @(1)))))
+               (constraint (forall ((g (func 2 (@(0)) (P @(0) @(0))))) ($k g)))";
+    assert!(elaborate(src).is_err());
+    let msg = "expected a variable of the polymorphic sort `(func 1 (@(0)) @(0))`";
+    for arg in ["g", "(g 1)", "x"] {
+        let src = format!(
+            "(var $k ((func 1 (@(0)) @(0))))
+             (constraint (forall ((x Int)) (forall ((g (func 1 (@(0)) Int))) ($k {arg}))))"
+        );
+        assert_eq!(error(&src), format!("2:82: {msg}"), "{arg}");
     }
 }
 
@@ -427,7 +492,7 @@ fn holes() {
     assert_eq!(sorts, ["Real", "Real"]);
     let task = elaborate("(constraint (forall ((x ?a)) ((= x 1))))").unwrap();
     let var = task.arena.var(VarId::new(0));
-    assert_eq!(task.arena.display_sort(var.sort).to_string(), "Int");
+    assert_eq!(task.arena.display_scheme(var.sort).to_string(), "Int");
     let src = "(axiom (forall ((x ?a)) (= x x)))";
     assert_eq!(error(src), "1:20: cannot infer the sort `?a`");
     assert_eq!(
@@ -460,7 +525,10 @@ fn inferred_qualifier_params() {
     };
     let int_bool = task.arena.app(ctor, &[Sort::INT, Sort::BOOL]).unwrap();
     let q = &task.qualifiers[0];
-    let matches = |i: usize, sort: Sort| q.match_param(&task.arena, i, &sort, &mut q.empty_subst());
+    let matches = |i: usize, sort: Sort| {
+        let sort = Scheme { params: 0, sort };
+        q.match_param(&task.arena, i, &sort, &mut q.empty_subst())
+    };
     assert!(matches(1, int_bool));
     assert!(!matches(1, Sort::INT));
 }
@@ -471,7 +539,10 @@ fn bounded_qualifier_params() {
     let src = "(qualif Q (par (A) ((v A))) (>= v 0))";
     let task = elaborate(src).unwrap();
     let q = &task.qualifiers[0];
-    let matches = |sort: Sort| q.match_param(&task.arena, 0, &sort, &mut q.empty_subst());
+    let matches = |sort: Sort| {
+        let sort = Scheme { params: 0, sort };
+        q.match_param(&task.arena, 0, &sort, &mut q.empty_subst())
+    };
     assert!(matches(Sort::INT));
     assert!(matches(Sort::REAL));
     assert!(!matches(Sort::BOOL));

@@ -111,12 +111,12 @@ fn lowering_errors() {
         (
             "(func 0 ((func 1 () @(0))) int)",
             0,
-            "1:10: a polymorphic sort can only be the sort of a constant",
+            "1:10: a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter",
         ),
         (
             "(func 1 (@(0)) int)",
             0,
-            "1:1: a polymorphic sort can only be the sort of a constant",
+            "1:1: a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter",
         ),
     ];
     for (src, params, err) in cases {

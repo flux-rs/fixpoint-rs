@@ -50,7 +50,7 @@ use fixpoint_data_structures::Idx;
 use rustc_hash::FxHashMap;
 
 use crate::ir::{
-    self, Binder, GlobalId, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortVar,
+    self, Binder, Domain, GlobalId, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortVar,
 };
 use crate::symbol::Symbol;
 use crate::syntax::NodeId;
@@ -84,8 +84,9 @@ pub struct ItemCx<'a> {
     vars: InPlaceUnificationTable<SortVar>,
     /// The variables in scope where elaboration is.
     scope: scope::Scope,
-    /// The number of sort parameters `@(n)` the item may mention: those of a qualifier, none for other items.
-    sort_params: u32,
+    /// The sort parameters `@(n)` the item may mention, those of a qualifier, none for other items: the domain
+    /// of each, the sorts it may be instantiated at, as the body needs.
+    sort_params: Vec<Domain>,
     /// The sort of each node.
     node_sorts: NodeMap<NodeSort>,
     /// What each variable refers to.
@@ -197,7 +198,7 @@ impl<'a> ItemCx<'a> {
             cx,
             vars: InPlaceUnificationTable::new(),
             scope: scope::Scope::default(),
-            sort_params,
+            sort_params: vec![Domain::Any; sort_params as usize],
             node_sorts: NodeMap::new(nodes.clone()),
             node_vars: NodeMap::new(nodes.clone()),
             node_calls: NodeMap::new(nodes.clone()),

@@ -10,7 +10,7 @@ use fixpoint_core::{
 };
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{Arena, Options, Task};
+use fixpoint_lang::ir::{Arena, Domain, Options, Sort, Task};
 use fixpoint_lang::syntax::{Scrape, parse};
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
@@ -311,24 +311,49 @@ fn kvars() {
     assert_eq!(error(src), "2:13: `$k` takes 2 arguments, found 1");
 }
 
-/// A qualifier's sort parameters stay abstract in its body: each unifies only with itself, and is not a number
-/// (LF checks each instance instead).
+/// A qualifier's sort parameters stay abstract in its body: each unifies only with itself. One used as a number or
+/// a bitvector is bounded by that domain, which its instances must be in (LF checks each instance instead).
 #[test]
 fn qualifiers() {
     let src = "(qualif Q ((v @(0)) (z @(1)) (w Int)) (and (= v v) (>= w 0)))";
     let task = elaborate(src).unwrap();
     let q = &task.qualifiers[0];
-    assert_eq!(q.sort_params, 2);
+    assert_eq!(*q.sort_params, [Domain::Any, Domain::Any]);
     let body = task.arena.display(q.body).to_string();
     assert_eq!(body, "(and (= ^2 ^2) (>= ^0 0))");
-    let src = "(qualif Q ((v @(0))) (>= v 0))";
-    assert_eq!(error(src), "1:26: expected a number, found `@(0)`");
+    let domains = |src: &str| elaborate(src).unwrap().qualifiers[0].sort_params.to_vec();
+    let src = "(qualif Q ((v @(0)) (z @(1))) (and (>= v 0) (= z z)))";
+    assert_eq!(domains(src), [Domain::Numeric, Domain::Any]);
+    let src = "(qualif Q ((v @(0)) (z @(1))) (= (+ v v) (/ v v)))";
+    assert_eq!(domains(src), [Domain::Numeric, Domain::Any]);
+    let src = "(qualif Q ((v @(0))) (= (bvadd v v) v))";
+    assert_eq!(domains(src), [Domain::BitVec]);
+    let src = "(qualif Q ((v @(0))) (= (bvadd v v) (+ v 1)))";
+    assert_eq!(
+        error(src),
+        "1:40: cannot unify `@(0)` with `?1`: a bitvector is never a number"
+    );
+    let src = "(qualif Q ((v @(0))) (= (mod v 2) 0))";
+    assert_eq!(error(src), "1:30: cannot unify `@(0)` with `Int`");
     let src = "(qualif Q ((v @(0)) (z @(1))) (= v z))";
     assert_eq!(error(src), "1:31: cannot unify `@(0)` with `@(1)`");
     assert_eq!(
         error("(qualif Q ((v Int)) (+ v 1))"),
         "1:21: cannot unify `Int` with `Bool`"
     );
+}
+
+/// A sort parameter bounded by a domain matches the sorts in that domain only.
+#[test]
+fn bounded_qualifier_params() {
+    let src = "(qualif Q ((v @(0))) (>= v 0))";
+    let task = elaborate(src).unwrap();
+    let q = &task.qualifiers[0];
+    let matches = |sort: Sort| q.match_param(&task.arena, 0, &sort, &mut q.empty_subst());
+    assert!(matches(Sort::INT));
+    assert!(matches(Sort::REAL));
+    assert!(!matches(Sort::BOOL));
+    assert!(!matches(Sort::STRING));
 }
 
 /// A function defined by `define-fun` is a global, whose body is at its result sort.

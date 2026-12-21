@@ -216,7 +216,7 @@ impl ItemCx<'_> {
         let name = q.name.name;
         Ok(Qualifier {
             name,
-            sort_params: self.sort_params,
+            sort_params: self.sort_params.clone().into(),
             params,
             body,
         })

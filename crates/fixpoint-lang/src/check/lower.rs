@@ -91,7 +91,7 @@ impl Context {
 impl ItemCx<'_> {
     /// The sort written `sort` in the item, which may mention the item's sort parameters.
     pub(crate) fn lower_item_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
-        let params = self.sort_params;
+        let params = self.sort_params.len() as u32;
         self.lower_sort(sort, params)
     }
 }

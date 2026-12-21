@@ -4,7 +4,8 @@
 //!
 //! Wherever the context expects a sort, the node's sort is unified with it at the node's span. Numbers follow
 //! flux's rule ([`super::unify`]): an integer literal is of a fresh numeric sort, the operands of arithmetic and
-//! comparisons share one numeric sort, and `mod` takes `Int`s. A sort parameter `@(n)` is not a number.
+//! comparisons share one numeric sort, and `mod` takes `Int`s. A sort parameter `@(n)` that a numeric sort is bound
+//! to stays a parameter, but the item records that it is a number (see [`super::unify`]).
 
 use std::slice;
 

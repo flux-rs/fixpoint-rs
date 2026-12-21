@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 
 use super::GlobalId;
-use super::{Arena, Binder, ExprId};
+use super::{Arena, Binder, Domain, ExprId};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Scrape, TaskOption};
 
@@ -81,8 +81,9 @@ impl Default for Options {
 pub struct Qualifier {
     /// Its name.
     pub name: Symbol,
-    /// The number of sort parameters `@(n)` that the sorts of the parameters may mention, which stay abstract.
-    pub sort_params: u32,
+    /// The sort parameters `@(n)` that the sorts of the parameters may mention, which stay abstract: the domain of
+    /// each, the sorts it may be instantiated at.
+    pub sort_params: Box<[Domain]>,
     /// The parameters.
     pub params: Vec<QualParam>,
     /// The body, a Boolean.

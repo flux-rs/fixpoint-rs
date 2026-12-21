@@ -28,7 +28,9 @@
 //!
 //! Numbers don't mix: the operands of arithmetic and comparisons are all `Int` or all `Real`, so the sort of an
 //! operand says whether an operation is on integers or reals. A sort parameter `@(n)`, in the body of a qualifier,
-//! stays abstract: it unifies only with itself, and is not a number.
+//! stays abstract: it unifies only with itself. It may be used as a number or a bitvector, and then the qualifier
+//! is instantiated only at sorts of that [`Domain`]; whether an operation on it is on integers or reals depends on
+//! the instance.
 
 mod encode;
 mod env;
@@ -40,7 +42,8 @@ mod theory;
 pub use encode::{ArenaEncoder, EncodeError};
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
 pub use sort::{
-    Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst, SortVar,
+    Domain, Scheme, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst,
+    SortVar,
 };
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
 pub use theory::{Indexed, TheoryFun};
@@ -96,11 +99,11 @@ impl core::Qualifier<Arena> for Qualifier {
     }
 
     fn empty_subst(&self) -> SortSubst {
-        SortSubst::new(self.sort_params)
+        SortSubst::new(self.sort_params.len())
     }
 
     fn match_param(&self, arena: &Arena, i: usize, s: &Sort, su: &mut SortSubst) -> bool {
-        arena.match_sort(self.params[i].binder.sort, *s, su)
+        arena.match_sort(self.params[i].binder.sort, *s, &self.sort_params, su)
     }
 }
 

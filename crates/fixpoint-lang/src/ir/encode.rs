@@ -737,7 +737,7 @@ impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {
         cx: &mut C,
     ) -> Result<C::Term, EncodeError> {
         let mut params = Vec::new();
-        for n in 0..q.sort_params {
+        for n in 0..q.sort_params.len() as u32 {
             let Some(s) = su.get(n) else {
                 return Err(EncodeError::UnboundSortParam(n));
             };

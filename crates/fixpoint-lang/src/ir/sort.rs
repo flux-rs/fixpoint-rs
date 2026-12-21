@@ -139,6 +139,38 @@ pub struct Scheme {
     pub sort: Sort,
 }
 
+/// A domain: the sorts that an unbound inference variable may be bound to, or that a qualifier's sort parameter may
+/// be instantiated at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Domain {
+    /// Any sort.
+    Any,
+    /// `Int` or `Real`.
+    Numeric,
+    /// A `(_ BitVec n)`.
+    BitVec,
+}
+
+impl Domain {
+    /// Returns the domain of the sorts in both `self` and `other`. `None` if no sort is in both.
+    pub(crate) fn meet(self, other: Domain) -> Option<Domain> {
+        match (self, other) {
+            (Domain::Any, c) | (c, Domain::Any) => Some(c),
+            (a, b) if a == b => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Returns what a sort in the domain is, for errors.
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Domain::Any => "a sort",
+            Domain::Numeric => "a number",
+            Domain::BitVec => "a bitvector",
+        }
+    }
+}
+
 /// The sorts that the sort parameters `@(n)` of a qualifier are bound to, by matching its parameters' sorts against
 /// the sorts of a kvar's arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,8 +178,8 @@ pub struct SortSubst(Vec<Option<Sort>>);
 
 impl SortSubst {
     /// Returns the substitution that binds none of `params` sort parameters.
-    pub fn new(params: u32) -> SortSubst {
-        SortSubst(vec![None; params as usize])
+    pub fn new(params: usize) -> SortSubst {
+        SortSubst(vec![None; params])
     }
 
     /// Returns the sort that `@(n)` is bound to, if any.
@@ -169,11 +201,29 @@ impl SortSubst {
 }
 
 impl Arena {
+    /// Whether `sort` is in `domain`.
+    pub(crate) fn in_domain(&self, sort: Sort, domain: Domain) -> bool {
+        match domain {
+            Domain::Any => true,
+            Domain::Numeric => sort == Sort::INT || sort == Sort::REAL,
+            Domain::BitVec => matches!(self.sort_kind(sort), SortKind::BitVec(_)),
+        }
+    }
+
     /// Checks whether `pat`, which may mention the sort parameters `@(n)`, matches `sort`, which doesn't, given the
-    /// bindings in `su`. If it does, adds the bindings it needs to `su`.
-    pub(crate) fn match_sort(&self, pat: Sort, sort: Sort, su: &mut SortSubst) -> bool {
+    /// bindings in `su`, binding each `@(n)` to a sort in `domains[n]` only. If it does, adds the bindings it needs
+    /// to `su`.
+    pub(crate) fn match_sort(
+        &self,
+        pat: Sort,
+        sort: Sort,
+        domains: &[Domain],
+        su: &mut SortSubst,
+    ) -> bool {
         match (self.sort_kind(pat), self.sort_kind(sort)) {
-            (SortKind::Param(n), _) => su.bind(n, sort),
+            (SortKind::Param(n), _) => {
+                self.in_domain(sort, domains[n as usize]) && su.bind(n, sort)
+            }
             (SortKind::Int, SortKind::Int)
             | (SortKind::Bool, SortKind::Bool)
             | (SortKind::Real, SortKind::Real)
@@ -186,10 +236,10 @@ impl Arena {
                         .args(ps)
                         .iter()
                         .zip(self.args(ss))
-                        .all(|(&p, &s)| self.match_sort(p, s, su))
+                        .all(|(&p, &s)| self.match_sort(p, s, domains, su))
             }
             (SortKind::Func { arg: pa, ret: pr }, SortKind::Func { arg: sa, ret: sr }) => {
-                self.match_sort(pa, sa, su) && self.match_sort(pr, sr, su)
+                self.match_sort(pa, sa, domains, su) && self.match_sort(pr, sr, domains, su)
             }
             // Inference variables are resolved by elaboration, so none is left in a qualifier or a kvar.
             _ => false,

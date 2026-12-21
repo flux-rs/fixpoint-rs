@@ -122,6 +122,9 @@ def expr(e):
         return [head, binders(e[1]), expr(e[2])]
     if head == '!':
         return ['!', expr(e[1])] + [x if isinstance(x, str) else [expr(p) for p in x] for x in e[2:]]
+    if head == 'cast' and len(e) == 3:
+        # LF's sort annotation `(cast e sort)`, which LF's encoding erases; LH's are all on values of that sort.
+        return expr(e[1])
     if head == 'Set_empty' and len(e) == 2:
         return 'set.empty'
     if head == 'Set_emp' and len(e) == 2:

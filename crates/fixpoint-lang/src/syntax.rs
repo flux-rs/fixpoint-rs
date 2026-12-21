@@ -78,7 +78,7 @@
 //!              | '(' 'var' kvar '(' sort* ')' (':self' numeral)? ')'  a kvar and its sorts
 //!              | '(' 'constraint' constraint ')'
 //!              | '(' 'declare-const' name sort ')'
-//!              | '(' 'distinct' name sort ')'                     a constant distinct from the other distinct ones
+//!              | '(' 'distinct' name name+ ')'                    constants that are pairwise distinct
 //!              | '(' 'define-fun' name '(' binder* ')' sort expr ')'
 //!              | '(' 'declare-datatype' name datatype ')'
 //!              | '(' 'cut' kvar ')'
@@ -110,7 +110,8 @@
 //! inside expressions, and a predicate `(and p..)` is flattened into its conjuncts.
 //!
 //! `declare-const`, `define-fun` and `declare-datatype` are SMT-LIB's commands, over the sorts and expressions
-//! above. As in SMT-LIB, the sort parameters of a datatype are named by `par`, and its fields refer to them by name,
+//! above, and `(distinct x y..)` is SMT-LIB's `(assert (distinct x y..))` over constants that `declare-const`
+//! declares, of one sort that is neither polymorphic nor a function sort. As in SMT-LIB, the sort parameters of a datatype are named by `par`, and its fields refer to them by name,
 //! never as `@(n)`; the parser replaces the `i`th parameter by `@(i)`.
 //!
 //! An item not in the grammar is an error, `define` and `match` (which only PLE uses), LF's `numeric` and LF's

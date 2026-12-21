@@ -49,7 +49,7 @@ fn items() {
             "(declare-const len (func 1 ((list @(0))) Int))",
             "(declare-const len (func 1 ((list @(0))) Int))",
         ),
-        ("(distinct red Color)", "(distinct red Color)"),
+        ("(distinct red green blue)", "(distinct red green blue)"),
         (
             "(define-fun f ((x Int)) Int (+ x 1))",
             "(define-fun f ((x Int)) Int (+ x 1))",
@@ -278,6 +278,11 @@ fn errors() {
         (
             "(declare-const ! Int)",
             "1:16: expected an identifier, found the keyword `!`",
+        ),
+        ("(distinct red)", "1:1: expected `(distinct x y..)`"),
+        (
+            "(distinct red (f x))",
+            "1:15: expected an identifier, found a list",
         ),
         ("(constraint)", "1:1: expected `(constraint c)`"),
         ("(constraint x)", "1:13: expected a constraint, found `x`"),

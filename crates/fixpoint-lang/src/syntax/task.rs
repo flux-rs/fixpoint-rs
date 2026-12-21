@@ -43,8 +43,8 @@ pub enum ItemKind {
     Constraint(Constraint),
     /// `(declare-const x sort)`
     Constant(ConstDecl),
-    /// `(distinct x sort)`: a constant distinct from the other `distinct` constants.
-    Distinct(ConstDecl),
+    /// `(distinct x y..)`: constants that are pairwise distinct, as SMT-LIB's `(assert (distinct x y..))`.
+    Distinct(Vec<Ident>),
     /// `(define-fun f ((x sort)..) sort e)`
     DefineFun(DefineFun),
     /// `(declare-datatype Name ((ctor (field sort)..)..))`, or with sort parameters
@@ -244,7 +244,7 @@ const USAGE: &[(Symbol, &str)] = &[
     (sym::var, "(var $k (sort..))` or `(var $k (sort..) :self n)"),
     (sym::constraint, "(constraint c)"),
     (sym::declare_const, "(declare-const x sort)"),
-    (sym::distinct, "(distinct x sort)"),
+    (sym::distinct, "(distinct x y..)"),
     (sym::define_fun, "(define-fun f ((x sort)..) sort e)"),
     (
         sym::declare_datatype,
@@ -311,7 +311,10 @@ impl<'a> Parser<'a> {
             (sym::var, [k, sorts, rest @ ..]) => ItemKind::KVar(self.kvar_decl(k, sorts, rest)?),
             (sym::constraint, [c]) => ItemKind::Constraint(self.constraint(c)?),
             (sym::declare_const, [x, sort]) => ItemKind::Constant(self.const_decl(x, sort)?),
-            (sym::distinct, [x, sort]) => ItemKind::Distinct(self.const_decl(x, sort)?),
+            (sym::distinct, names @ [_, _, ..]) => {
+                let names = names.iter().map(|x| self.ident(x));
+                ItemKind::Distinct(names.collect::<Result<_>>()?)
+            }
             (sym::define_fun, [f, params, sort, body]) => ItemKind::DefineFun(DefineFun {
                 name: self.ident(f)?,
                 params: self.binders(params)?,
@@ -390,7 +393,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The parts of `(declare-const x sort)` or `(distinct x sort)`.
+    /// The parts of `(declare-const x sort)`.
     fn const_decl(&self, x: &SExpr, sort: &'a SExpr) -> Result<ConstDecl> {
         Ok(ConstDecl {
             name: self.ident(x)?,
@@ -559,7 +562,10 @@ impl fmt::Display for Item {
             ItemKind::KVar(k) => write!(f, "{k}"),
             ItemKind::Constraint(c) => write!(f, "(constraint {c})"),
             ItemKind::Constant(c) => write!(f, "(declare-const {} {})", c.name, c.sort),
-            ItemKind::Distinct(c) => write!(f, "(distinct {} {})", c.name, c.sort),
+            ItemKind::Distinct(names) => {
+                let names: Vec<String> = names.iter().map(|x| x.to_string()).collect();
+                write!(f, "(distinct {})", names.join(" "))
+            }
             ItemKind::DefineFun(d) => write!(f, "{d}"),
             ItemKind::Datatype(d) => write!(f, "{d}"),
             ItemKind::Cut(k) => write!(f, "(cut ${k})"),

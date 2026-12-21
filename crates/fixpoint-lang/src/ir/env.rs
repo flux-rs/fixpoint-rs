@@ -28,8 +28,6 @@ pub struct Global {
 pub enum GlobalKind {
     /// A constant or function of the task.
     Constant,
-    /// A constant of the task declared `distinct`: distinct from the other `distinct` constants.
-    Distinct,
     /// A function of the task defined by `define-fun`, whose definition is in [`Task::defines`](super::Task::defines).
     Define,
     /// A function of a theory, such as `select`.

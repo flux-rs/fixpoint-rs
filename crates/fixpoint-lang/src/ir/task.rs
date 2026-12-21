@@ -22,6 +22,9 @@ pub struct Task {
     pub defines: IndexMap<GlobalId, DefineFun, FxBuildHasher>,
     /// The axioms, in order.
     pub axioms: Vec<Axiom>,
+    /// The constants of each `distinct` item, in order: different constants of one sort, which is neither
+    /// polymorphic nor a function sort, that are pairwise distinct.
+    pub distinct: Vec<Box<[GlobalId]>>,
     /// The constraint, with the kvars: the conjunction of the task's `constraint` items, `(and)` if there are none.
     /// A head of several conjuncts is an `and` of heads, one per conjunct, with the same tag.
     pub constraint: Constraint<Arena>,

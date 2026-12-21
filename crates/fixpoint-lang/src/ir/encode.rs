@@ -127,7 +127,7 @@ impl<C: SmtContext> Scope<'_, C> {
 impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     /// Declares in `cx` what `task` needs: its datatypes, in groups of mutually recursive ones, its constants that
     /// are `distinct`, and its definitions. Other constants are declared when first used. Returns the encoder,
-    /// and the assertions to make before any `push`: the `distinct` assertion and the axioms.
+    /// and the assertions to make before any `push`: one per `distinct` item, and the axioms.
     pub fn new(task: &'a Task, cx: &mut C) -> Result<(Self, Vec<C::Term>), EncodeError> {
         let arena = &task.arena;
         let mut this = ArenaEncoder {
@@ -155,15 +155,8 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         }
 
         let mut assertions = Vec::new();
-        let mut distinct = Vec::new();
-        for (g, global) in arena.globals() {
-            if global.kind == GlobalKind::Distinct {
-                let f = this.fun(g, Vec::new(), cx)?;
-                distinct.push(cx.app(f, &[])?);
-            }
-        }
-        if distinct.len() > 1 {
-            assertions.push(cx.op(Op::Distinct(&distinct))?);
+        for globals in &task.distinct {
+            assertions.push(this.distinct(globals, cx)?);
         }
         for axiom in &task.axioms {
             assertions.push(this.axiom(axiom, cx)?);
@@ -537,6 +530,16 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         })
     }
 
+    /// The assertion that the constants `globals` are pairwise distinct.
+    fn distinct(&mut self, globals: &[GlobalId], cx: &mut C) -> Result<C::Term, EncodeError> {
+        let mut terms = Vec::new();
+        for &g in globals {
+            let f = self.fun(g, Vec::new(), cx)?;
+            terms.push(cx.app(f, &[])?);
+        }
+        Ok(cx.op(Op::Distinct(&terms))?)
+    }
+
     /// Encodes the global `global` of the node `e`, instantiated at `inst`, applied to `args`.
     fn global(
         &mut self,
@@ -563,7 +566,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             return unsupported("a function-sorted value", span);
         }
         Ok(match g.kind {
-            GlobalKind::Constant | GlobalKind::Distinct => {
+            GlobalKind::Constant => {
                 let f = self.fun(global, sorts, cx)?;
                 cx.app(f, args)?
             }

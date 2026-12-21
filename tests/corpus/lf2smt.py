@@ -197,7 +197,7 @@ def item(it):
     if head == 'constant':
         return [['declare-const', it[1], sort(it[2])]]
     if head == 'distinct':
-        return [['distinct', it[1], sort(it[2])]]
+        return [['declare-const', it[1], sort(it[2])]]
     if head == 'define_fun':
         return [['define-fun', it[1], binders(it[2]), sort(it[3]), expr(it[4])]]
     if head == 'datatype':
@@ -238,21 +238,42 @@ def show_constraint(c, depth):
     return pad + show(c)
 
 
+def is_function_sort(s):
+    """Whether LF's sort `s` is a function sort as LF's `functionSort` has it: a `func` with sort parameters or
+    arguments, so that a polymorphic constant is one too."""
+    return isinstance(s, list) and s[:1] == ['func'] and (s[1] != '0' or s[2] != [])
+
+
+def distinct_groups(items):
+    """The `distinct` items of LF, as ours: the constants of each sort that isn't a function sort, if there are two
+    or more, in order. LF asserts the others distinct as nothing: no function, and a constant alone."""
+    groups = {}
+    for it in items:
+        if it[:1] == ['distinct'] and not is_function_sort(it[2]):
+            groups.setdefault(show(sort(it[2])), []).append(it[1])
+    return [['distinct', *xs] for xs in groups.values() if len(xs) > 1]
+
+
 def convert(text):
     items = read(text)
-    # LF declares a distinct constant with `constant` too, and `distinct` only makes it distinct; here `distinct`
-    # declares it.
-    distinct = {it[1] for it in items if it[:1] == ['distinct']}
+    # LF's `distinct` declares a constant, as `constant` does, which may declare it too, and makes it distinct from
+    # the other `distinct` constants of its sort; here `declare-const` declares it, once, and our `distinct` items
+    # make them distinct, after LF's last `distinct`.
+    constants = {it[1] for it in items if it[:1] == ['constant']}
+    last = max((i for i, it in enumerate(items) if it[:1] == ['distinct']), default=None)
     out = []
-    for it in items:
-        if it[:1] == ['constant'] and it[1] in distinct:
-            continue
-        for new in item(it):
-            if new[0] == 'constraint':
-                out.append('(constraint\n' + show_constraint(new[1], 1) + ')')
-            else:
-                out.append(show(new))
+    for i, it in enumerate(items):
+        if not (it[:1] == ['distinct'] and it[1] in constants):
+            out += [show_item(new) for new in item(it)]
+        if i == last:
+            out += [show(group) for group in distinct_groups(items)]
     return '\n'.join(out) + '\n'
+
+
+def show_item(it):
+    if it[0] == 'constraint':
+        return '(constraint\n' + show_constraint(it[1], 1) + ')'
+    return show(it)
 
 
 def main():

@@ -94,6 +94,26 @@ fn corpus() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Each `distinct` item is an assertion of its own, so `distinct` constants of different sorts are well-sorted, and
+/// constants of different items may be equal.
+#[test]
+fn distinct() {
+    let decls = "(declare-const a Int)\n(declare-const b Int)\n(declare-const p Bool)\n(declare-const q Bool)
+(distinct a b)\n(distinct p q)\n";
+    let cases = [
+        ("((not (= a b)))", true),
+        ("((not (= p q)))", true),
+        ("((not (= a 0)))", false),
+    ];
+    for (head, safe) in cases {
+        let src = format!("{decls}(constraint {head})");
+        let task = Context::new().elaborate(&parse(&src).unwrap()).unwrap();
+        for dialect in [Dialect::Z3, Dialect::Cvc5] {
+            assert_eq!(verdict(&task, dialect), Ok(safe), "{head}, {dialect:?}");
+        }
+    }
+}
+
 /// A definition applied in its own body is an error, not a loop.
 #[test]
 fn recursive_define() {

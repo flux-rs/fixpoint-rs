@@ -116,7 +116,8 @@ impl<'a> Walker<'a> {
     fn top(&mut self, head: Option<&str>, items: &'a [SExpr]) {
         let file = self.file;
         match (head, items) {
-            (Some("declare-const" | "distinct"), [_, _, s]) => self.one(Walk::Sort, s),
+            (Some("declare-const"), [_, _, s]) => self.one(Walk::Sort, s),
+            (Some("distinct"), _) => {}
             (Some("var"), [_, _, sorts, ..]) => self.all(Walk::Sort, file.items(sorts)),
             (Some("qualif"), [_, _, binds, body]) => {
                 self.all(Walk::Binders, file.items(binds));

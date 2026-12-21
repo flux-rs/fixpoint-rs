@@ -3,7 +3,7 @@
 //! 1. the sort constructors of `declare-datatype` items, before any sort is lowered, and then the
 //!    constructors, selectors and testers of the datatypes;
 //! 2. constants, the signatures of definitions, and kvars;
-//! 3. the bodies of definitions, qualifiers and axioms;
+//! 3. the bodies of definitions, qualifiers and axioms, and the constants of `distinct` items;
 //! 4. the constraints.
 //!
 //! Each definition, qualifier, axiom and constraint is one item of [`super::elab`], elaborated by an [`ItemCx`] of
@@ -33,6 +33,7 @@ impl Context {
         let mut qualifiers = Vec::new();
         let mut defines = IndexMap::default();
         let mut axioms = Vec::new();
+        let mut distinct = Vec::new();
         let mut options = ir::Options::default();
         for item in &task.items {
             let nodes = item.nodes.clone();
@@ -47,6 +48,7 @@ impl Context {
                     qualifiers.push(cx.elab_qualifier(q)?);
                 }
                 ItemKind::Axiom(a) => axioms.push(ItemCx::new(&mut self, nodes, 0).elab_axiom(a)?),
+                ItemKind::Distinct(names) => distinct.push(self.elab_distinct(names)?),
                 ItemKind::Cut(k) => self.cut(*k)?,
                 ItemKind::Option(o) => options.set(*o),
                 _ => {}
@@ -72,6 +74,7 @@ impl Context {
             qualifiers,
             defines,
             axioms,
+            distinct,
             constraint,
             options,
         })
@@ -120,7 +123,6 @@ impl Context {
     fn declare_item(&mut self, item: &ItemKind) -> Result<()> {
         match item {
             ItemKind::Constant(c) => self.declare_constant(c, GlobalKind::Constant),
-            ItemKind::Distinct(c) => self.declare_constant(c, GlobalKind::Distinct),
             ItemKind::DefineFun(d) => {
                 let sort = self.define_sort(d)?;
                 let kind = GlobalKind::Define;
@@ -129,6 +131,47 @@ impl Context {
             ItemKind::KVar(k) => self.declare_kvar(k),
             _ => Ok(()),
         }
+    }
+
+    /// Elaborates `(distinct names..)`: the constants named, which must be different constants of one sort.
+    fn elab_distinct(&mut self, names: &[Ident]) -> Result<Box<[GlobalId]>> {
+        let globals = names.iter().map(|&x| self.distinct_constant(x));
+        let globals = globals.collect::<Result<Box<[_]>>>()?;
+        let sort = self.global(globals[0]).sort.sort;
+        for (i, &g) in globals.iter().enumerate().skip(1) {
+            let x = names[i];
+            if globals[..i].contains(&g) {
+                return Err(Error::new(x.span, format!("`{x}` is repeated")));
+            }
+            let found = self.global(g).sort.sort;
+            if found != sort {
+                let [found, sort] = [found, sort].map(|s| self.display_sort(s).to_string());
+                let first = names[0];
+                let msg = format!("`{x}` is of sort `{found}`, but `{first}` is of sort `{sort}`");
+                return Err(Error::new(x.span, msg));
+            }
+        }
+        Ok(globals)
+    }
+
+    /// The constant `x` of a `distinct` item: declared by `declare-const`, of a sort that is neither polymorphic nor a
+    /// function sort, as only such constants can be distinct in SMT-LIB.
+    fn distinct_constant(&self, x: Ident) -> Result<GlobalId> {
+        let Some(g) = self.global_id(x.name) else {
+            return Err(Error::new(x.span, format!("unbound variable `{x}`")));
+        };
+        let global = self.global(g);
+        let problem = if global.kind != GlobalKind::Constant {
+            "is not declared by `declare-const`"
+        } else if global.sort.params > 0 {
+            "is polymorphic"
+        } else if matches!(self.sort_kind(global.sort.sort), ir::SortKind::Func { .. }) {
+            "is a function"
+        } else {
+            return Ok(g);
+        };
+        let msg = format!("`{x}` {problem}, so it can't be `distinct`");
+        Err(Error::new(x.span, msg))
     }
 
     /// Declares the constant `c`, a global of `kind`.

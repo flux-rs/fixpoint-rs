@@ -356,6 +356,46 @@ fn bounded_qualifier_params() {
     assert!(!matches(Sort::STRING));
 }
 
+/// A `distinct` item names different constants of one sort, declared by `declare-const`, that are neither
+/// polymorphic nor functions.
+#[test]
+fn distinct() {
+    let decls = "(declare-const a Int)\n(declare-const b Int)\n(declare-const p Bool)\n\
+                 (declare-const f (func 0 (Int) Int))\n(declare-const nil (func 1 () (list @(0))))\n\
+                 (declare-datatype D ((d)))\n";
+    let task = elaborate(&format!("{decls}(distinct a b)\n(distinct p)")).err();
+    assert_eq!(task, Some("8:1: expected `(distinct x y..)`".to_string()));
+    let task = elaborate(&format!("{decls}(distinct a b)")).unwrap();
+    let names: Vec<_> = task.distinct[0]
+        .iter()
+        .map(|&g| task.arena.global(g).name.as_str())
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+    let cases = [
+        (
+            "(distinct a p)",
+            "7:13: `p` is of sort `Bool`, but `a` is of sort `Int`",
+        ),
+        ("(distinct a b a)", "7:15: `a` is repeated"),
+        ("(distinct a c)", "7:13: unbound variable `c`"),
+        (
+            "(distinct a f)",
+            "7:13: `f` is a function, so it can't be `distinct`",
+        ),
+        (
+            "(distinct nil nil)",
+            "7:11: `nil` is polymorphic, so it can't be `distinct`",
+        ),
+        (
+            "(distinct d d)",
+            "7:11: `d` is not declared by `declare-const`, so it can't be `distinct`",
+        ),
+    ];
+    for (item, expected) in cases {
+        assert_eq!(error(&format!("{decls}{item}")), expected, "{item}");
+    }
+}
+
 /// A function defined by `define-fun` is a global, whose body is at its result sort.
 #[test]
 fn defines() {
@@ -401,8 +441,8 @@ fn item_order() {
 fn defined_twice() {
     let cases = [
         (
-            "(declare-const c int)\n(distinct c int)",
-            "2:11: `c` is defined twice",
+            "(declare-const c int)\n(declare-const c Int)",
+            "2:16: `c` is defined twice",
         ),
         (
             "(declare-const c int)\n(define-fun c () int 0)",

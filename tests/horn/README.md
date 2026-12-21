@@ -15,8 +15,12 @@
   and `--elimBound`; and `--no-string-theory`, as a query that holds with uninterpreted strings holds with SMT-LIB's.
 - LF's `constant`, `define_fun` and `datatype` items are written with SMT-LIB's names, `declare-const`, `define-fun`
   and `declare-datatype`, and a datatype with SMT-LIB's syntax: `(declare-datatype List (par (T) ((nil) (cons (head T)
-  (tail (List T))))))` for LF's `(datatype (List 1) ((nil ()) (cons ((head @(0)) (tail (List @(0)))))))`. A
-  `constant` that a `distinct` item declares too is left out, as `distinct` declares it here.
+  (tail (List T))))))` for LF's `(datatype (List 1) ((nil ()) (cons ((head @(0)) (tail (List @(0)))))))`.
+- LF's `(distinct x sort)` declares `x`, as `constant` does, and makes it distinct from the other `distinct`
+  constants of its sort, unless the sort is a function sort (polymorphic ones included). Here `x` is declared by one
+  `declare-const`, even if a `constant` declares it too, and the `distinct` constants of each sort that isn't a
+  function sort, if there are two or more, are one SMT-LIB-style `(distinct x y..)` item, after LF's last
+  `distinct`.
 - LF's map theory is written with SMT-LIB's array names, uncurried: `(Array k v)` for `(Map_t k v)`, `(select m i)`
   for `((Map_select m) i)`, `(store m i v)` for `(Map_store m i v)`, and `((as const (Array k v)) x)` for
   `(Map_default x)`.

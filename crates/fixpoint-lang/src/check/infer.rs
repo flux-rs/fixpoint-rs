@@ -43,7 +43,6 @@ impl ItemCx<'_> {
             ExprKind::Quant(_, binders, body) => self.check_quant(e.id, binders, body),
             ExprKind::Lam(binder, body) => self.check_lam(e.id, binder, body),
             ExprKind::Let(x, es) => self.check_let(x.name, &es[0], &es[1]),
-            ExprKind::Coerce(sorts, a) => self.check_coerce(sorts, a),
             ExprKind::As(x, sort) => self.check_as(e.id, *x, sort, e.span),
             ExprKind::Indexed(..) => Err(Error::new(
                 e.span,
@@ -272,13 +271,6 @@ impl ItemCx<'_> {
         let sort = self.check(body)?;
         self.scope.pop(1);
         Ok(sort)
-    }
-
-    /// `(coerce from to e)`: `e` must be of `from`.
-    fn check_coerce(&mut self, sorts: &[syntax::Sort; 2], e: &Expr) -> Result<Sort> {
-        let [from, to] = [&sorts[0], &sorts[1]].map(|sort| self.lower_sort(sort));
-        self.check_expect(e, from?)?;
-        to
     }
 
     /// `(as x sort)`, the node `id`: the variable `x`, whose result, once applied to all the arguments its sort

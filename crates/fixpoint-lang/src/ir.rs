@@ -234,8 +234,6 @@ pub enum NodeKind {
     Lam(Binder),
     /// The second operand with the variable named here bound to the first.
     Let(Symbol),
-    /// `(coerce from to e)`: its one operand, of the sort `from`, at the node's sort `to`.
-    Coerce,
 }
 
 /// A node: what it is, and its operands.

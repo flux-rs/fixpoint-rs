@@ -300,10 +300,8 @@ pub fn expr() -> impl Strategy<Value = Expr> {
                     mk_expr(ExprKind::Quant(q, bs, Box::new(body)))
                 }),
             (binder(), e.clone()).prop_map(|(b, body)| mk_expr(ExprKind::Lam(b, Box::new(body)))),
-            (var(), e.clone(), e.clone())
+            (var(), e.clone(), e)
                 .prop_map(|(x, v, body)| mk_expr(ExprKind::Let(x, Box::new([v, body])))),
-            (sort(), sort(), e)
-                .prop_map(|(a, b, e)| mk_expr(ExprKind::Coerce(Box::new([a, b]), Box::new(e)))),
         ]
     })
 }

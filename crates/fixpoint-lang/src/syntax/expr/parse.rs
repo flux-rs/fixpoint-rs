@@ -19,7 +19,6 @@ const USAGE: &[(Symbol, &str)] = &[
     (sym::exists, "(exists ((x sort)..) e)"),
     (sym::lam, "(lam (x sort) e)"),
     (sym::r#let, "(let ((x e)) e)"),
-    (sym::coerce, "(coerce sort sort e)"),
     (sym::r#as, "(as f sort)"),
     (sym::underscore, "(_ f n..)"),
 ];
@@ -141,16 +140,11 @@ impl<'a> Parser<'a> {
         Ok(Some(kind))
     }
 
-    /// `(word args..)`, if it is a form with sorts or literal text, at the right number of arguments. The sorts are
-    /// parsed before the expression.
+    /// `(word args..)`, if it is a form with sorts or literal text, at the right number of arguments.
     fn sort_form(&self, word: Symbol, args: &'a [SExpr]) -> Result<Option<ExprKind>> {
         let kind = match (word, args) {
             (sym::underscore, [f, indices @ ..]) if !indices.is_empty() => {
                 self.indexed(f, indices)?
-            }
-            (sym::coerce, [from, to, e]) => {
-                let sorts = Box::new([self.sort(from)?, self.sort(to)?]);
-                ExprKind::Coerce(sorts, self.boxed(e)?)
             }
             (sym::r#as, [f, sort]) => ExprKind::As(self.ident(f)?.name, Box::new(self.sort(sort)?)),
             _ => return Ok(None),

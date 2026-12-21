@@ -338,7 +338,7 @@ fn qualifiers() {
     assert_eq!(error(src), "1:37: cannot unify `@(0)` with `Int`");
     let src = "(qualif Q (par (A B) ((v A) (z B))) (= v z))";
     assert_eq!(error(src), "1:37: cannot unify `@(0)` with `@(1)`");
-    let src = "(qualif Q (par (A) ((v A))) (= v (+ (coerce A Int v) 1)))";
+    let src = "(qualif Q (par (A) ((v A))) (= (as v A) v))";
     assert!(
         elaborate(src).is_err(),
         "a sort parameter is named only in the parameters' sorts"
@@ -411,7 +411,7 @@ fn qualifier_holes() {
     assert_eq!(error(src), "1:32: cannot infer the sort `?b`");
 }
 
-/// A hole is a sort to infer, wherever it is: in a binder, `as` or `coerce`, inferred from the expressions of the
+/// A hole is a sort to infer, wherever it is: in a binder or `as`, inferred from the expressions of the
 /// item. One still open once the item is checked is an error, as a hole in a declaration always is.
 #[test]
 fn holes() {
@@ -428,10 +428,6 @@ fn holes() {
     let task = elaborate("(constraint (forall ((x ?a)) ((= x 1))))").unwrap();
     let var = task.arena.var(VarId::new(0));
     assert_eq!(task.arena.display_sort(var.sort).to_string(), "Int");
-    assert!(
-        elaborate("(axiom (= (coerce ?a Int 1) 1))").is_ok(),
-        "`?a` is the literal's `Int`"
-    );
     let src = "(axiom (forall ((x ?a)) (= x x)))";
     assert_eq!(error(src), "1:20: cannot infer the sort `?a`");
     assert_eq!(

@@ -49,7 +49,6 @@ fn parses_and_prints() {
         ("(exists () false)", "(exists () false)"),
         ("(lam (x int) (+ x 1))", "(lam (x Int) (+ x 1))"),
         ("(let ((y 2)) (+ y 1))", "(let ((y 2)) (+ y 1))"),
-        ("(coerce Int real x)", "(coerce Int Real x)"),
         (
             "((as const (Array int bool)) true)",
             "((as const (Array Int Bool)) true)",
@@ -163,7 +162,6 @@ fn errors() {
             "(let (x 1) x)",
             "1:6: expected one binder `((x e))`, found a list",
         ),
-        ("(coerce Int x)", "1:1: expected `(coerce sort sort e)`"),
         ("(as const)", "1:1: expected `(as f sort)`"),
         ("(as (f) Int)", "1:5: expected an identifier, found a list"),
         (

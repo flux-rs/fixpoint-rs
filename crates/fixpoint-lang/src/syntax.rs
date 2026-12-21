@@ -57,7 +57,6 @@
 //!          | '(' ('forall' | 'exists') '(' binder* ')' expr ')'
 //!          | '(' 'lam' binder expr ')'
 //!          | '(' 'let' '(' '(' name expr ')' ')' expr ')'
-//!          | '(' 'coerce' sort sort expr ')'
 //!          | '(' 'as' name sort ')'                 `name`, whose result is of `sort`, as in SMT-LIB
 //!          | '(' '(' '_' name numeral+ ')' expr ')' an indexed function, such as ((_ extract 7 0) x)
 //!          | '(' expr expr+ ')'                     an application
@@ -143,7 +142,7 @@
 //!
 //! # Keywords
 //!
-//! The words with a meaning in the grammar of expressions can't be names: `true false if let coerce as _ not and or
+//! The words with a meaning in the grammar of expressions can't be names: `true false if let as _ not and or
 //! forall exists lam mod func`, and the operators `+ - * / = != < <= > >= => <=>`. Nor can `!`, which marks the
 //! patterns of an axiom. The words that start items, and `tag`, can.
 

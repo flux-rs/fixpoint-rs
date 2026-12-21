@@ -59,8 +59,6 @@ pub enum ExprKind {
     Lam(Binder, Box<Expr>),
     /// `(let ((x e1)) e2)`: `e2` with `x` bound to `e1`.
     Let(Ident, Box<[Expr; 2]>),
-    /// `(coerce from to e)`
-    Coerce(Box<[Sort; 2]>, Box<Expr>),
     /// `(as f sort)`: the variable, constant or function `f`, whose result is of `sort`, as in SMT-LIB.
     As(Symbol, Box<Sort>),
     /// `(_ f n..)`: the function `f` of a theory, indexed by numbers, as in `(_ extract 7 0)`.

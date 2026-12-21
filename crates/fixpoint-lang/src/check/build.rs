@@ -36,7 +36,6 @@ impl ItemCx<'_> {
             }
             ExprKind::Lam(..) => NodeKind::Lam(self.node_binders[e.id][0]),
             ExprKind::Let(x, _) => NodeKind::Let(x.name),
-            ExprKind::Coerce(..) => NodeKind::Coerce,
             ExprKind::Indexed(name, indices) => NodeKind::Indexed(
                 Indexed::new(name.as_str(), indices)
                     .expect("the check step checks indexed functions"),
@@ -85,7 +84,7 @@ fn operands(e: &Expr) -> Vec<&Expr> {
         | ExprKind::App(..)
         | ExprKind::As(..)
         | ExprKind::Indexed(..) => Vec::new(),
-        ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::Coerce(_, a) => vec![a],
+        ExprKind::Neg(a) | ExprKind::Not(a) => vec![a],
         ExprKind::Quant(_, _, body) | ExprKind::Lam(_, body) => vec![body],
         ExprKind::And(es) | ExprKind::Or(es) => es.iter().collect(),
         ExprKind::Bin(_, es) | ExprKind::Let(_, es) => es.iter().collect(),

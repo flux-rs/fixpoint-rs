@@ -524,9 +524,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 let body = self.encode_expr(ops[1], scope, cx);
                 scope.locals.pop();
                 body?
-            }
-            // A coercion changes the sort only for elaboration, as in LF.
-            NodeKind::Coerce => self.encode_expr(ops[0], scope, cx)?,
+            } // A coercion changes the sort only for elaboration, as in LF.
         })
     }
 

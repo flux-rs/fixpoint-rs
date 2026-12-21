@@ -52,7 +52,6 @@ impl<'a> Printer<'a> {
         if let Some(head) = head(kind) {
             return list(f, head, self.operands(id));
         }
-        let sort = self.arena.display_sort(self.arena.sort(id));
         match kind {
             NodeKind::Bound(n) => write!(f, "^{n}"),
             NodeKind::Var(var) => write!(f, "{}", self.arena.var(var).name),
@@ -60,11 +59,6 @@ impl<'a> Printer<'a> {
             NodeKind::Lit(lit) => self.fmt_lit(f, lit),
             NodeKind::Call => list(f, "", self.operands(id)),
             NodeKind::Indexed(op) => write!(f, "{op}"),
-            NodeKind::Coerce => {
-                let from = self.arena.sort(self.arena.operands(id)[0]);
-                let from = self.arena.display_sort(from);
-                write!(f, "(coerce {from} {sort} {})", self.operand(id, 0))
-            }
             _ => self.fmt_binder(f, id),
         }
     }

@@ -225,17 +225,6 @@ fn binders() {
     assert_eq!(sort("(lam (y Int) (> y 0))", None), "(func 0 (Int) Bool)");
 }
 
-/// A coercion is unchecked but for its source.
-#[test]
-fn coercions() {
-    let cases = [("(coerce Int Bool i)", "(coerce Int Bool i)")];
-    let errors = [(
-        "(coerce Int Bool b)",
-        "1:18: cannot unify `Bool` with `Int`",
-    )];
-    check(&cases, &errors);
-}
-
 /// Literals: strings are of sort `String`, and solver literals of the sort they are written with.
 #[test]
 fn literals() {

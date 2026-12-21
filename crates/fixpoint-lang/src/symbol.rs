@@ -164,7 +164,6 @@ symbols! {
         r#if: "if",
         r#let: "let",
         underscore: "_",
-        coerce: "coerce",
         r#as: "as",
         not: "not",
         and: "and",

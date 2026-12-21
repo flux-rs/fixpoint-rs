@@ -6,6 +6,11 @@ Where fixpoint-rs behaves differently from LF. **LF bug** marks what LF should f
   numeric (e.g. a type variable with a `Num` instance). **LF bug:** LF's encoding then erases casts, so
   `(cast x Int)` with `x : Real` is an ill-sorted SMT term. LF should reject it, or encode `to_int`/`to_real`.
 - **No `cast`.** The corpus converter drops it: every cast LH writes annotates a value of that sort.
+- **No `~~`.** LF's unsorted equality only requires that both sides, or neither, be `Bool`, and is encoded as `=`.
+  **LF bug:** with sides that encode differently, e.g. `(List Int)` and `Str`, z3 rejects the query. The corpus
+  converter writes `~~` as `=` at one sort, as `(= v (unpack x))` for a list of `Char` and a string, and refuses
+  the rest.
+- **Strings aren't lists.** LF identifies `(list Char)` with `Str`, in unification and in the encoding.
 - **No `coerce`.** LF's is erased where both sorts encode to one SMT sort, else an uninterpreted function: its
   `(coerce Int Real x)` is not `to_real x`.
 - **Occurs check.** Unifying a variable with a sort it occurs in fails. **LF bug:** LF loops

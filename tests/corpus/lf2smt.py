@@ -248,6 +248,103 @@ def item(it, infer=False):
     raise Unsupported(f"item `{head}`")
 
 
+# --- LF's unsorted equality ---------------------------------------------------------------------------------------
+
+# The list of characters of a string, GHC's `unpackCString#`, declared in a query that needs it.
+UNPACK = 'unpack'
+UNPACK_SORT = ['func', '0', ['Str'], ['list', 'Char']]
+
+
+def rewrite_ueqs(items):
+    """`items` with LF's unsorted equalities `(~~ a b)` as equalities: `(= a b)` if `a` and `b` have one sort, or
+    `(= a (unpack b))` if `a` is a list of `Char` and `b` a string, as LF encodes both as strings. With `unpack`
+    declared first, if they need it."""
+    env = {it[1]: it[2] for it in items if it[:1] in (['constant'], ['distinct'])}
+    out = [rewrite_ueq_item(it, env) for it in items]
+    if occurrences(UNPACK, out) == occurrences(UNPACK, items):
+        return out
+    if occurrences(UNPACK, items):
+        raise Unsupported(f"`{UNPACK}`, which `~~` needs, is a name in the query")
+    return [['constant', UNPACK, UNPACK_SORT]] + out
+
+
+def occurrences(name, e):
+    if isinstance(e, str):
+        return int(e == name)
+    return sum(occurrences(name, x) for x in e)
+
+
+def rewrite_ueq_item(it, env):
+    head = it[0]
+    if head == 'qualif':
+        return it[:3] + [rewrite_ueq_expr(it[3], bind(env, it[2]))]
+    if head == 'define_fun':
+        return it[:4] + [rewrite_ueq_expr(it[4], bind(env, it[2]))]
+    if head == 'axiom':
+        return [head, rewrite_ueq_expr(it[1], env)]
+    if head == 'constraint':
+        return [head, rewrite_ueq_constraint(it[1], env)]
+    return it
+
+
+def bind(env, binders):
+    """`env` with the binders `((x sort)..)`."""
+    return {**env, **{b[0]: b[1] for b in binders}}
+
+
+def rewrite_ueq_constraint(c, env):
+    if isinstance(c, list) and c:
+        head = c[0]
+        if head == 'and':
+            return [head] + [rewrite_ueq_constraint(x, env) for x in c[1:]]
+        if head == 'forall' and len(c) == 3 and len(c[1]) == 2:
+            inner = bind(env, [c[1][0]])
+            return [head, [c[1][0], rewrite_ueq_expr(c[1][1], inner)], rewrite_ueq_constraint(c[2], inner)]
+        if head == 'tag' and len(c) == 3:
+            return [head, rewrite_ueq_constraint(c[1], env), c[2]]
+    return rewrite_ueq_expr(c, env)
+
+
+def rewrite_ueq_expr(e, env):
+    if not isinstance(e, list) or not e:
+        return e
+    head = e[0]
+    if head in ('forall', 'exists') and len(e) == 3:
+        return [head, e[1], rewrite_ueq_expr(e[2], bind(env, e[1]))]
+    if head == '!~':
+        raise Unsupported("`!~`")
+    if head == '~~' and len(e) == 3:
+        return ueq(rewrite_ueq_expr(e[1], env), rewrite_ueq_expr(e[2], env), env)
+    return [rewrite_ueq_expr(x, env) for x in e]
+
+
+def ueq(a, b, env):
+    """LF's `(~~ a b)` as an equality."""
+    sa = ueq_side_sort(a, env)
+    sb = ueq_side_sort(b, env)
+    if sa is not None and sa == sb:
+        return ['=', a, b]
+    if (sa, sb) == ('(list Char)', 'Str'):
+        return ['=', a, [UNPACK, b]]
+    if (sa, sb) == ('Str', '(list Char)'):
+        return ['=', [UNPACK, a], b]
+    raise Unsupported(f"`~~` between `{sa}` and `{sb}`")
+
+
+def ueq_side_sort(e, env):
+    """The LF sort, printed, of `e`, a side of `~~`, or None if it isn't a name, a literal or an annotation."""
+    if isinstance(e, str):
+        if e.startswith('"'):
+            return 'Str'
+        if re.fullmatch(r'\d+', e):
+            return 'Int'
+        return show(env[e]) if e in env else None
+    if e[:1] == ['cast'] and len(e) == 3 or e[:1] == ['coerce'] and len(e) == 4:
+        # `(cast e sort)` and `(coerce from sort e)`
+        return show(e[2])
+    return None
+
+
 # --- Printing ------------------------------------------------------------------------------------------------------
 
 def show(e):
@@ -319,6 +416,7 @@ def convert(text, infer=False):
     items = read(text)
     if ['fixpoint', '"--allowho"'] not in items:
         items = drop_function_params(items)
+    items = rewrite_ueqs(items)
     # LF's `distinct` declares a constant, as `constant` does, which may declare it too, and makes it distinct from
     # the other `distinct` constants of its sort; here `declare-const` declares it, once, and our `distinct` items
     # make them distinct, after LF's last `distinct`.

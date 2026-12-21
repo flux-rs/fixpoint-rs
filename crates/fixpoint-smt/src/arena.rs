@@ -4,7 +4,7 @@ use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::cx::{
-    DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, LitKind, Op, Quantifier, SmtContext,
+    DataCtor, DataCtorDef, DatatypeDecl, DatatypeDef, Lit, LitKind, Op, Quantifier, SmtContext,
     SortDesc,
 };
 use crate::{Dialect, Error, Result, check_arity, sanitize_hint};
@@ -69,6 +69,7 @@ pub(crate) enum SortKind {
 pub(crate) struct SortCtor {
     pub symbol: Box<str>,
     pub arity: u32,
+    /// Its constructors: none for an uninterpreted sort, or a datatype not defined yet.
     pub ctors: Box<[FunId]>,
 }
 
@@ -105,16 +106,6 @@ pub(crate) fn for_each_child(kind: &TermKind, mut f: impl FnMut(TermId, bool)) {
         }
     }
 }
-
-/// The datatypes being defined, for the sorts of the fields of the `dt`-th one. The first one will be
-/// `sort_ctors[base]`.
-struct Defining<'a, 'b> {
-    defs: &'a [DatatypeDef<'b, TermArena>],
-    dt: usize,
-    base: u32,
-}
-
-const NOT_DEFINING: &str = "only field sorts mention `Rec` or parameters";
 
 /// Hash-consed terms and sorts, and an append-only list of declarations, for one problem, in the dialect of one
 /// solver: the theories SMT-LIB lacks are built as that solver has them.
@@ -207,61 +198,51 @@ impl TermArena {
 
     /// The sorts of the fields of each constructor of each datatype of `defs`.
     fn field_sorts(&mut self, defs: &[DatatypeDef<'_, Self>]) -> Result<Vec<Vec<Box<[SmtSort]>>>> {
-        let base = to_u32(self.sort_ctors.len());
         let mut sorts = Vec::new();
-        for (dt, def) in defs.iter().enumerate() {
-            let defining = Defining { defs, dt, base };
+        for def in defs {
             let ctors = def.ctors.iter().map(|c| {
-                let fields = c.fields.iter().map(|(_, fs)| fs);
-                self.translate_all(fields, Some(&defining))
+                let fields = c.fields.iter().map(|(_, d)| d);
+                self.translate_all(fields, Some(def.datatype))
             });
             sorts.push(ctors.collect::<Result<_>>()?);
         }
         Ok(sorts)
     }
 
-    /// The sort `fs` describes; `defining` resolves `Rec` and `Param` in the sort of a field.
-    fn translate(
-        &mut self,
-        fs: &FieldSort<Self>,
-        defining: Option<&Defining<'_, '_>>,
-    ) -> Result<SmtSort> {
+    /// The sort `d` describes, in a field of the datatype `defining` if it is given: only there may it mention the
+    /// datatype's parameters.
+    fn translate(&mut self, d: &SortDesc<Self>, defining: Option<SortCtorId>) -> Result<SmtSort> {
         let theory = |name, indices: &[u32], args| SortKind::Builtin(name, indices.into(), args);
-        let kind = match fs {
-            FieldSort::Bool => theory("Bool", &[], [].into()),
-            FieldSort::Int => theory("Int", &[], [].into()),
-            FieldSort::Real => theory("Real", &[], [].into()),
-            FieldSort::String => theory("String", &[], [].into()),
-            FieldSort::BitVec(n) => theory("BitVec", &[n.get()], [].into()),
-            FieldSort::Array(kv) => theory("Array", &[], self.translate_all(&**kv, defining)?),
-            FieldSort::Set(a) => {
+        let kind = match d {
+            SortDesc::Bool => theory("Bool", &[], [].into()),
+            SortDesc::Int => theory("Int", &[], [].into()),
+            SortDesc::Real => theory("Real", &[], [].into()),
+            SortDesc::String => theory("String", &[], [].into()),
+            SortDesc::BitVec(n) => theory("BitVec", &[n.get()], [].into()),
+            SortDesc::Array(kv) => theory("Array", &[], self.translate_all(&**kv, defining)?),
+            SortDesc::Set(a) => {
                 let a = self.translate(a, defining)?;
                 match self.dialect {
                     Dialect::Z3 => theory(
                         "Array",
                         &[],
-                        [a, self.translate(&FieldSort::Bool, None)?].into(),
+                        [a, self.translate(&SortDesc::Bool, None)?].into(),
                     ),
                     Dialect::Cvc5 => theory("Set", &[], [a].into()),
                 }
             }
-            FieldSort::App(c, args) => {
+            SortDesc::App(c, args) => {
                 let ctor = &self.sort_ctors[c.0 as usize];
                 check_arity(&ctor.symbol, ctor.arity, args.len())?;
                 SortKind::Ctor(c.0, self.translate_all(args, defining)?)
             }
-            FieldSort::Rec(i, args) => {
-                let dts = defining.expect(NOT_DEFINING);
-                let Some(def) = dts.defs.get(*i) else {
-                    return Err(Error::NoSuchRec(dts.defs[dts.dt].hint.to_string(), *i));
+            SortDesc::Param(i) => {
+                let Some(dt) = defining else {
+                    return Err(Error::Param(*i));
                 };
-                check_arity(def.hint, def.arity, args.len())?;
-                SortKind::Ctor(dts.base + to_u32(*i), self.translate_all(args, defining)?)
-            }
-            FieldSort::Param(i) => {
-                let dts = defining.expect(NOT_DEFINING);
-                if *i >= dts.defs[dts.dt].arity {
-                    return Err(Error::NoSuchParam(dts.defs[dts.dt].hint.to_string(), *i));
+                let ctor = &self.sort_ctors[dt.0 as usize];
+                if *i >= ctor.arity {
+                    return Err(Error::NoSuchParam(ctor.symbol.to_string(), *i));
                 }
                 SortKind::Param(*i)
             }
@@ -269,13 +250,13 @@ impl TermArena {
         Ok(self.intern_sort(kind))
     }
 
-    fn translate_all<'f>(
+    fn translate_all<'d>(
         &mut self,
-        fss: impl IntoIterator<Item = &'f FieldSort<Self>>,
-        defining: Option<&Defining<'_, '_>>,
+        ds: impl IntoIterator<Item = &'d SortDesc<Self>>,
+        defining: Option<SortCtorId>,
     ) -> Result<Box<[SmtSort]>> {
-        fss.into_iter()
-            .map(|fs| self.translate(fs, defining))
+        ds.into_iter()
+            .map(|d| self.translate(d, defining))
             .collect()
     }
 
@@ -317,7 +298,7 @@ impl SmtContext for TermArena {
     type Def = DefId;
 
     fn sort(&mut self, d: &SortDesc<Self>) -> Result<SmtSort> {
-        self.translate(&d.clone().into(), None)
+        self.translate(d, None)
     }
 
     fn declare_sort(&mut self, hint: &str) -> Result<SortCtorId> {
@@ -331,36 +312,40 @@ impl SmtContext for TermArena {
         Ok(SortCtorId(c))
     }
 
+    /// The datatypes are registered, but not printed until they are defined.
+    fn declare_datatypes(&mut self, decls: &[DatatypeDecl<'_>]) -> Result<Vec<SortCtorId>> {
+        let mut dts = Vec::new();
+        for decl in decls {
+            let symbol = self.symbol(decl.hint, "S", '$');
+            dts.push(SortCtorId(self.push_sort_ctor(SortCtor {
+                symbol,
+                arity: decl.arity,
+                ctors: [].into(),
+            })));
+        }
+        Ok(dts)
+    }
+
     fn define_datatypes(
         &mut self,
         defs: &[DatatypeDef<'_, Self>],
-    ) -> Result<Vec<(SortCtorId, Vec<DataCtor<FunId>>)>> {
+    ) -> Result<Vec<Vec<DataCtor<FunId>>>> {
         // The arena may outlive a failed query and print all its declarations, so a failed definition must add
         // nothing: translate all field sorts before anything is pushed.
         let field_sorts = self.field_sorts(defs)?;
-        // Datatype symbols come first, then each constructor's and its selectors'.
-        let symbols: Vec<Box<str>> = defs
-            .iter()
-            .map(|def| self.symbol(def.hint, "S", '$'))
-            .collect();
-        let mut dts = Vec::new();
         let mut result = Vec::new();
-        for ((def, symbol), sorts) in defs.iter().zip(symbols).zip(field_sorts) {
+        for (def, sorts) in defs.iter().zip(field_sorts) {
             let ctors: Vec<DataCtor<FunId>> = def
                 .ctors
                 .iter()
                 .zip(sorts)
                 .map(|(c, sorts)| self.push_ctor(c, sorts))
                 .collect();
-            let dt = self.push_sort_ctor(SortCtor {
-                symbol,
-                arity: def.arity,
-                ctors: ctors.iter().map(|c| c.ctor).collect(),
-            });
-            dts.push(dt);
-            result.push((SortCtorId(dt), ctors));
+            self.sort_ctors[def.datatype.0 as usize].ctors = ctors.iter().map(|c| c.ctor).collect();
+            result.push(ctors);
         }
-        self.decls.push(Decl::Datatypes(dts.into()));
+        let dts = defs.iter().map(|def| def.datatype.0).collect();
+        self.decls.push(Decl::Datatypes(dts));
         Ok(result)
     }
 

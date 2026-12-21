@@ -26,7 +26,7 @@ pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
 #[cfg(feature = "cvc5-api")]
 pub use cvc5::{Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
 pub use cx::{
-    DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, Op, Quantifier, SmtContext, SortDesc,
+    DataCtor, DataCtorDef, DatatypeDecl, DatatypeDef, Lit, Op, Quantifier, SmtContext, SortDesc,
 };
 pub use print::Names;
 pub use process::{Dialect, ProcessConfig, ProcessSolver};
@@ -58,9 +58,9 @@ pub enum Error {
     /// A field over a parameter its datatype doesn't have.
     #[error("datatype `{0}` has no parameter {1}")]
     NoSuchParam(String, u32),
-    /// A field of a datatype over a datatype of its `define_datatypes` call that doesn't exist.
-    #[error("datatype `{0}` refers to datatype {1} of its definition, which doesn't exist")]
-    NoSuchRec(String, usize),
+    /// A sort parameter outside the fields of a datatype.
+    #[error("sort parameter {0} outside the fields of a datatype")]
+    Param(u32),
     /// A declared sort applied to the wrong number of sorts: its name, its arity and the number of sorts.
     #[error("sort `{0}` takes {1} arguments, not {2}")]
     WrongArity(String, u32, usize),

@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::process::{Command, Stdio};
 
 use fixpoint_smt::{
-    DataCtorDef, DatatypeDef, Dialect, Error, FieldSort, FunId, Lit, Names, Op, Quantifier,
+    DataCtorDef, DatatypeDecl, DatatypeDef, Dialect, Error, FunId, Lit, Names, Op, Quantifier,
     SmtContext, SmtSort, SortDesc, TermArena, TermId,
 };
 
@@ -36,32 +36,34 @@ fn doubling(a: &mut TermArena, mut t: TermId, n: usize) -> TermId {
 
 /// A parametric list, then mutually recursive trees and forests; returns `List Int`, `nil` and `cons`.
 fn lists(a: &mut TermArena) -> (SmtSort, FunId, FunId) {
-    let t0 = || FieldSort::Param(0);
-    let list_t0 = FieldSort::Rec(0, vec![t0()]);
+    let decl = |hint, arity| DatatypeDecl { hint, arity };
+    let list = a.declare_datatypes(&[decl("List", 1)]).unwrap()[0];
+    let t0 = || SortDesc::Param(0);
     let nil = DataCtorDef {
         hint: "nil",
         fields: vec![],
     };
     let cons = DataCtorDef {
         hint: "cons",
-        fields: vec![("head", t0()), ("tail", list_t0)],
+        fields: vec![("head", t0()), ("tail", SortDesc::App(list, vec![t0()]))],
     };
-    let [(list, ctors)] = a
+    let ctors = a
         .define_datatypes(&[DatatypeDef {
-            hint: "List",
-            arity: 1,
+            datatype: list,
             ctors: vec![nil, cons],
         }])
         .unwrap()
-        .try_into()
-        .unwrap();
+        .remove(0);
     let list_int = SortDesc::App(list, vec![SortDesc::Int]);
 
-    let tree_s = || FieldSort::Rec(0, vec![]);
-    let forest_s = || FieldSort::Rec(1, vec![]);
+    let dts = a
+        .declare_datatypes(&[decl("Tree", 0), decl("Forest", 0)])
+        .unwrap();
+    let tree_s = || SortDesc::App(dts[0], vec![]);
+    let forest_s = || SortDesc::App(dts[1], vec![]);
     let node = DataCtorDef {
         hint: "node",
-        fields: vec![("kids", forest_s()), ("items", list_int.clone().into())],
+        fields: vec![("kids", forest_s()), ("items", list_int.clone())],
     };
     let leaf = DataCtorDef {
         hint: "leaf",
@@ -73,13 +75,11 @@ fn lists(a: &mut TermArena) -> (SmtSort, FunId, FunId) {
     };
     let defs = [
         DatatypeDef {
-            hint: "Tree",
-            arity: 0,
+            datatype: dts[0],
             ctors: vec![node],
         },
         DatatypeDef {
-            hint: "Forest",
-            arity: 0,
+            datatype: dts[1],
             ctors: vec![leaf, grow],
         },
     ];
@@ -279,16 +279,17 @@ fn degenerate_operators() {
 #[test]
 fn datatype_field_sorts() {
     let mut a = TermArena::new(Dialect::Z3);
+    let decl = |hint, arity| DatatypeDecl { hint, arity };
     // A field over a theory sort applied to its own datatype and a parameter. Only printed: cvc5 accepts such
     // nested recursion only with `--dt-nested-rec`.
-    let kids = FieldSort::array(FieldSort::Int, FieldSort::Rec(0, vec![FieldSort::Param(0)]));
+    let tree = a.declare_datatypes(&[decl("Tree", 1)]).unwrap()[0];
+    let kids = SortDesc::array(SortDesc::Int, SortDesc::App(tree, vec![SortDesc::Param(0)]));
     let node = DataCtorDef {
         hint: "node",
-        fields: vec![("kids", kids), ("val", FieldSort::Param(0))],
+        fields: vec![("kids", kids), ("val", SortDesc::Param(0))],
     };
     let def = DatatypeDef {
-        hint: "Tree",
-        arity: 1,
+        datatype: tree,
         ctors: vec![
             DataCtorDef {
                 hint: "leaf",
@@ -297,29 +298,30 @@ fn datatype_field_sorts() {
             node,
         ],
     };
-    let tree = a.define_datatypes(&[def]).unwrap()[0].0;
+    a.define_datatypes(&[def]).unwrap();
     sort(&mut a, SortDesc::App(tree, vec![SortDesc::Int]));
 
-    // Errors, which define nothing: a parameter the datatype doesn't have, a datatype not being defined, and
-    // datatypes at the wrong number of sorts.
-    let other = |hint, fs: Option<FieldSort<_>>| DatatypeDef {
-        hint: "Other",
-        arity: 0,
+    // Errors, which define nothing: a parameter the datatype doesn't have, datatypes at the wrong number of
+    // sorts.
+    let other = a.declare_datatypes(&[decl("Other", 0)]).unwrap()[0];
+    let def = |hint, d: Option<SortDesc<_>>| DatatypeDef {
+        datatype: other,
         ctors: vec![DataCtorDef {
             hint,
-            fields: fs.into_iter().map(|fs| ("f", fs)).collect(),
+            fields: d.into_iter().map(|d| ("f", d)).collect(),
         }],
     };
-    let no_param = a.define_datatypes(&[other("bad", Some(FieldSort::Param(0)))]);
+    let no_param = a.define_datatypes(&[def("bad", Some(SortDesc::Param(0)))]);
     assert!(matches!(no_param, Err(Error::NoSuchParam(_, 0))));
-    let no_datatype = a.define_datatypes(&[other("bad", Some(FieldSort::Rec(1, vec![])))]);
-    assert!(matches!(no_datatype, Err(Error::NoSuchRec(_, 1))));
     let own_arity =
-        a.define_datatypes(&[other("bad", Some(FieldSort::Rec(0, vec![FieldSort::Int])))]);
+        a.define_datatypes(&[def("bad", Some(SortDesc::App(other, vec![SortDesc::Int])))]);
     assert!(matches!(own_arity, Err(Error::WrongArity(_, 0, 1))));
-    let tree_arity = a.define_datatypes(&[other("bad", Some(FieldSort::App(tree, vec![])))]);
+    let tree_arity = a.define_datatypes(&[def("bad", Some(SortDesc::App(tree, vec![])))]);
     assert!(matches!(tree_arity, Err(Error::WrongArity(_, 1, 0))));
-    a.define_datatypes(&[other("mk", None)]).unwrap();
+    // A parameter is only for the field of a datatype.
+    assert!(matches!(a.sort(&SortDesc::Param(0)), Err(Error::Param(0))));
+    a.define_datatypes(&[def("mk", None)]).unwrap();
+    sort(&mut a, SortDesc::App(other, vec![]));
     assert_eq!(
         decls(&a, &mut Names::default()),
         "(declare-datatypes ((Tree$0 1)) ((par ($T0) ((leaf$1) (node$2 (kids$3 (Array Int (Tree$0 $T0))) \
@@ -334,15 +336,20 @@ fn sort_arity() {
     let obj = a.declare_sort("Obj").unwrap();
     let r = a.sort(&SortDesc::App(obj, vec![SortDesc::Int]));
     assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
+    let boxed = a
+        .declare_datatypes(&[DatatypeDecl {
+            hint: "Box",
+            arity: 1,
+        }])
+        .unwrap()[0];
     let def = DatatypeDef {
-        hint: "Box",
-        arity: 1,
+        datatype: boxed,
         ctors: vec![DataCtorDef {
             hint: "mk",
-            fields: vec![("get", FieldSort::Param(0))],
+            fields: vec![("get", SortDesc::Param(0))],
         }],
     };
-    let boxed = a.define_datatypes(&[def]).unwrap()[0].0;
+    a.define_datatypes(&[def]).unwrap();
     for args in [vec![], vec![SortDesc::Int, SortDesc::Int]] {
         let n = args.len();
         let r = a.sort(&SortDesc::array(SortDesc::Int, SortDesc::App(boxed, args)));

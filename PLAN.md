@@ -112,8 +112,9 @@ trait Inspect: Lang { /* conjuncts(e), literals(e), build a qualifier body from 
 ```
 
 `SmtContext` (in fixpoint-smt) builds terms, sorts and declarations in the backend's representation: `sort` from a
-`SortDesc`, `declare_sort`, `define_datatypes`, `declare_fun`, `declare_def` and `apply_def`, `lit`, `op` for
-theory operators, `app`, `instantiate` (a constructor at an instance of its datatype), `tester` and `quant`.
+`SortDesc`, `declare_sort`, `declare_datatypes` and `define_datatypes`, `declare_fun`, `declare_def` and `apply_def`,
+`lit`, `op` for theory operators, `app`, `instantiate` (a constructor at an instance of its datatype), `tester` and
+`quant`.
 
 Rules that follow:
 
@@ -560,8 +561,8 @@ the solvers differ: sets in z3 are `(Array T Bool)`, with `union`, `intersection
 `select` for membership and `store` into a constant `false` array for singletons. Both solvers read `int2bv` and
 `bv2nat`, and cvc5 1.2 doesn't read SMT-LIB 2.7's `int_to_bv` and `ubv_to_int`, so the solver layer prints the
 former for both, and the lang names the latter. It lives here so external languages can use it too:
-`SmtContext` builds theory operations in its backend's dialect. Each theory adds its `Op` and `SortDesc` (and
-`FieldSort`) variants. A `TermArena` is made for one dialect, and builds each operation as that solver has it, so
+`SmtContext` builds theory operations in its backend's dialect. Each theory adds its `Op` and `SortDesc`
+variants. A `TermArena` is made for one dialect, and builds each operation as that solver has it, so
 printing needs no dialect; `ProcessSolver::new` makes the arena of its own.
 
 *Refs:* LF `Smt/Theories.hs`, `Types/Theories.hs`.

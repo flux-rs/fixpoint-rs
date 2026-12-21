@@ -7,7 +7,7 @@ pub(crate) mod random;
 use std::time::Duration;
 
 use crate::{
-    DataCtorDef, DatatypeDef, Dialect, Error, FieldSort, Lit, Names, Op, ProcessConfig,
+    DataCtorDef, DatatypeDecl, DatatypeDef, Dialect, Error, Lit, Names, Op, ProcessConfig,
     ProcessSolver, Quantifier, Result, SatResult, SmtContext, Solver, SortDesc, Term, TermArena,
     TermId,
 };
@@ -27,38 +27,43 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let ctor = |hint, fields| DataCtorDef { hint, fields };
 
     // A parametric list, alone, then mutually recursive trees and forests.
-    let t0 = || FieldSort::Param(0);
+    let decl = |hint, arity| DatatypeDecl { hint, arity };
+    let list = a.declare_datatypes(&[decl("List", 1)])?[0];
+    let t0 = || SortDesc::Param(0);
     let ctors = vec![
         ctor("nil", vec![]),
         ctor(
             "cons",
-            vec![("head", t0()), ("tail", FieldSort::Rec(0, vec![t0()]))],
+            vec![("head", t0()), ("tail", SortDesc::App(list, vec![t0()]))],
         ),
     ];
-    let l = a.define_datatypes(&[DatatypeDef {
-        hint: "List",
-        arity: 1,
-        ctors,
-    }])?;
-    let (list, l) = &l[0];
+    let l = a
+        .define_datatypes(&[DatatypeDef {
+            datatype: list,
+            ctors,
+        }])?
+        .remove(0);
     let nil = l[0].ctor;
     let cons = l[1].ctor;
     let head = l[1].selectors[0];
     let tail = l[1].selectors[1];
-    let list_int_desc = SortDesc::App(*list, vec![SortDesc::Int]);
+    let list_int_desc = SortDesc::App(list, vec![SortDesc::Int]);
     let list_int = a.sort(&list_int_desc)?;
-    let tree_s = || FieldSort::Rec(0, vec![]);
-    let forest_s = || FieldSort::Rec(1, vec![]);
-    let items = list_int_desc.into();
+    let dts = a.declare_datatypes(&[decl("Tree", 0), decl("Forest", 0)])?;
+    let tree = dts[0];
+    let forest = dts[1];
+    let tree_s = || SortDesc::App(tree, vec![]);
+    let forest_s = || SortDesc::App(forest, vec![]);
     let defs = [
         DatatypeDef {
-            hint: "Tree",
-            arity: 0,
-            ctors: vec![ctor("node", vec![("kids", forest_s()), ("items", items)])],
+            datatype: tree,
+            ctors: vec![ctor(
+                "node",
+                vec![("kids", forest_s()), ("items", list_int_desc)],
+            )],
         },
         DatatypeDef {
-            hint: "Forest",
-            arity: 0,
+            datatype: forest,
             ctors: vec![
                 ctor("leaf", vec![]),
                 ctor("grow", vec![("first", tree_s()), ("rest", forest_s())]),
@@ -66,30 +71,28 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
         },
     ];
     let t = a.define_datatypes(&defs)?;
-    let node = t[0].1[0].ctor;
-    let kids = t[0].1[0].selectors[0];
-    let leaf = t[1].1[0].ctor;
-    let grow = t[1].1[1].ctor;
-    let forest_s = a.sort(&SortDesc::App(t[1].0, vec![]))?;
+    let node = t[0][0].ctor;
+    let kids = t[0][0].selectors[0];
+    let leaf = t[1][0].ctor;
+    let grow = t[1][1].ctor;
+    let forest_s = a.sort(&forest_s())?;
     // A nested-recursive datatype: rose trees, whose children are an array of rose trees.
-    let children = FieldSort::array(FieldSort::Int, FieldSort::Rec(0, vec![]));
-    let r = a.define_datatypes(&[DatatypeDef {
-        hint: "Rose",
-        arity: 0,
-        ctors: vec![
-            ctor("bud", vec![]),
-            ctor("branch", vec![("children", children)]),
-        ],
-    }])?;
-    let (rose, r) = &r[0];
+    let rose = a.declare_datatypes(&[decl("Rose", 0)])?[0];
+    let children = SortDesc::array(SortDesc::Int, SortDesc::App(rose, vec![]));
+    let r = a
+        .define_datatypes(&[DatatypeDef {
+            datatype: rose,
+            ctors: vec![
+                ctor("bud", vec![]),
+                ctor("branch", vec![("children", children)]),
+            ],
+        }])?
+        .remove(0);
     let bud = r[0].ctor;
     let branch = r[1].ctor;
     let children = r[1].selectors[0];
-    let rose_s = a.sort(&SortDesc::App(*rose, vec![]))?;
-    let roses = a.sort(&SortDesc::array(
-        SortDesc::Int,
-        SortDesc::App(*rose, vec![]),
-    ))?;
+    let rose_s = a.sort(&SortDesc::App(rose, vec![]))?;
+    let roses = a.sort(&SortDesc::array(SortDesc::Int, SortDesc::App(rose, vec![])))?;
 
     // Declarations and quantified axioms with a pattern.
     let f = a.declare_fun("f", &[int], int)?;

@@ -25,7 +25,7 @@ use rustc_hash::FxHashMap;
 use z3_sys::*;
 
 use crate::cx::{
-    DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, LitKind, Op, Quantifier, SmtContext,
+    DataCtor, DataCtorDef, DatatypeDecl, DatatypeDef, Lit, LitKind, Op, Quantifier, SmtContext,
     SortDesc,
 };
 use crate::{Error, Result, check_arity, sanitize_hint};
@@ -66,22 +66,14 @@ pub struct Z3Fun<'id>(Z3_func_decl, Brand<'id>);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Z3SortCtor<'id>(usize, Brand<'id>);
 
-/// A declared sort symbol: its name, its arity, and its sort if it is uninterpreted.
+/// A declared sort symbol: its name, its arity, and its sort if it is uninterpreted. A datatype is referred to by
+/// name, from when it is declared.
 struct DeclaredSort {
     name: String,
     symbol: Z3_symbol,
     arity: u32,
     sort: Option<Z3_sort>,
 }
-
-/// The datatypes being defined, named `names`, for the sorts of the fields of the `dt`-th one.
-struct Defining<'a, 'b, 'id> {
-    defs: &'a [DatatypeDef<'b, Z3Cx<'id>>],
-    names: &'a [Z3_symbol],
-    dt: usize,
-}
-
-const NOT_DEFINING: &str = "only field sorts mention `Rec` or parameters";
 
 /// A z3 context. Every AST it hands out stays alive until it is dropped, so equal handles are equal terms.
 pub struct Z3Cx<'id> {
@@ -180,38 +172,34 @@ impl<'id> Z3Cx<'id> {
         Ok(Z3Fun(self.check(f)?, PhantomData))
     }
 
-    /// The sort `fs` describes; `defining` resolves `Rec` and `Param` in the sort of a field. Parameter `i` is the
-    /// type variable `$Ti`, and a datatype is referred to by name.
-    fn translate(
-        &self,
-        fs: &FieldSort<Self>,
-        defining: Option<&Defining<'_, '_, 'id>>,
-    ) -> Result<Z3Sort<'id>> {
-        let datatype_sort = |name, args: &[FieldSort<Self>]| {
-            let args = args.iter().map(|fs| self.translate(fs, defining));
+    /// The sort `d` describes, in a field of the datatype `defining` if it is given: only there may it mention the
+    /// datatype's parameters. Parameter `i` is the type variable `$Ti`, and a datatype is referred to by name.
+    fn translate(&self, d: &SortDesc<Self>, defining: Option<usize>) -> Result<Z3Sort<'id>> {
+        let datatype_sort = |name, args: &[SortDesc<Self>]| {
+            let args = args.iter().map(|d| self.translate(d, defining));
             let args = args.collect::<Result<Vec<_>>>()?;
             self.wrap_sort(ffi!(
                 self,
                 Z3_mk_datatype_sort(name, len(&args), args.as_ptr().cast())
             ))
         };
-        self.wrap_sort(match fs {
-            FieldSort::Bool => ffi!(self, Z3_mk_bool_sort()),
-            FieldSort::Int => ffi!(self, Z3_mk_int_sort()),
-            FieldSort::Real => ffi!(self, Z3_mk_real_sort()),
-            FieldSort::String => ffi!(self, Z3_mk_string_sort()),
-            FieldSort::BitVec(n) => ffi!(self, Z3_mk_bv_sort(n.get())),
-            FieldSort::Array(kv) => {
+        self.wrap_sort(match d {
+            SortDesc::Bool => ffi!(self, Z3_mk_bool_sort()),
+            SortDesc::Int => ffi!(self, Z3_mk_int_sort()),
+            SortDesc::Real => ffi!(self, Z3_mk_real_sort()),
+            SortDesc::String => ffi!(self, Z3_mk_string_sort()),
+            SortDesc::BitVec(n) => ffi!(self, Z3_mk_bv_sort(n.get())),
+            SortDesc::Array(kv) => {
                 let [k, v] = &**kv;
                 let k = self.translate(k, defining)?;
                 let v = self.translate(v, defining)?;
                 ffi!(self, Z3_mk_array_sort(k.0, v.0))
             }
-            FieldSort::Set(a) => {
+            SortDesc::Set(a) => {
                 let a = self.translate(a, defining)?;
                 ffi!(self, Z3_mk_set_sort(a.0))
             }
-            FieldSort::App(c, args) => {
+            SortDesc::App(c, args) => {
                 let d = &self.sort_ctors[c.0];
                 check_arity(&d.name, d.arity, args.len())?;
                 return match d.sort {
@@ -219,18 +207,13 @@ impl<'id> Z3Cx<'id> {
                     None => datatype_sort(d.symbol, args),
                 };
             }
-            FieldSort::Rec(i, args) => {
-                let dts = defining.expect(NOT_DEFINING);
-                let Some(def) = dts.defs.get(*i) else {
-                    return Err(Error::NoSuchRec(dts.defs[dts.dt].hint.to_string(), *i));
+            SortDesc::Param(i) => {
+                let Some(dt) = defining else {
+                    return Err(Error::Param(*i));
                 };
-                check_arity(def.hint, def.arity, args.len())?;
-                return datatype_sort(dts.names[*i], args);
-            }
-            FieldSort::Param(i) => {
-                let dts = defining.expect(NOT_DEFINING);
-                if *i >= dts.defs[dts.dt].arity {
-                    return Err(Error::NoSuchParam(dts.defs[dts.dt].hint.to_string(), *i));
+                let d = &self.sort_ctors[dt];
+                if *i >= d.arity {
+                    return Err(Error::NoSuchParam(d.name.clone(), *i));
                 }
                 return self.type_variable(*i);
             }
@@ -307,16 +290,9 @@ impl<'id> Z3Cx<'id> {
         }
     }
 
-    /// A z3 constructor for `c`, in a datatype of `defining`, for a [`CtorGuard`] to free.
-    fn constructor(
-        &mut self,
-        c: &DataCtorDef<'_, Self>,
-        defining: &Defining<'_, '_, 'id>,
-    ) -> Result<Z3_constructor> {
-        let sorts = c
-            .fields
-            .iter()
-            .map(|(_, fs)| self.translate(fs, Some(defining)));
+    /// A z3 constructor for `c`, a constructor of the datatype `dt`, for a [`CtorGuard`] to free.
+    fn constructor(&mut self, c: &DataCtorDef<'_, Self>, dt: usize) -> Result<Z3_constructor> {
+        let sorts = c.fields.iter().map(|(_, d)| self.translate(d, Some(dt)));
         let sorts = sorts.collect::<Result<Vec<_>>>()?;
         let name = self.symbol(c.hint, "C")?;
         let is = self.symbol(c.hint, "C")?;
@@ -355,16 +331,20 @@ impl<'id> Z3Cx<'id> {
         Z3SortCtor(self.sort_ctors.len() - 1, PhantomData)
     }
 
-    /// Declares `defs`, named `names`, whose z3 constructors are `ctor_lists`: a lone datatype, possibly parametric,
-    /// or mutually recursive monomorphic ones (checked by the caller).
-    fn declare_datatypes(
+    /// Makes the datatypes `defs` in z3, whose z3 constructors are `ctor_lists`: a lone datatype, possibly
+    /// parametric, or mutually recursive monomorphic ones (checked when they were declared).
+    fn make_datatypes(
         &self,
         defs: &[DatatypeDef<'_, Self>],
-        names: &[Z3_symbol],
         ctor_lists: &mut [CtorGuard<Z3_constructor>],
     ) -> Result<()> {
+        let names: Vec<Z3_symbol> = defs
+            .iter()
+            .map(|def| self.sort_ctors[def.datatype.0].symbol)
+            .collect();
         if let ([def], [ctors]) = (defs, &mut *ctor_lists) {
-            let params = (0..def.arity).map(|i| self.type_variable(i).map(|s| s.0));
+            let arity = self.sort_ctors[def.datatype.0].arity;
+            let params = (0..arity).map(|i| self.type_variable(i).map(|s| s.0));
             let mut params = params.collect::<Result<Vec<Z3_sort>>>()?;
             self.check(ffi!(
                 self,
@@ -378,7 +358,7 @@ impl<'id> Z3Cx<'id> {
             ))?;
             Ok(())
         } else {
-            self.declare_mutual(names, ctor_lists)
+            self.declare_mutual(&names, ctor_lists)
         }
     }
 
@@ -453,7 +433,7 @@ impl<'id> SmtContext for Z3Cx<'id> {
     type Def = ();
 
     fn sort(&mut self, d: &SortDesc<Self>) -> Result<Self::Sort> {
-        self.translate(&d.clone().into(), None)
+        self.translate(d, None)
     }
 
     fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor> {
@@ -463,40 +443,40 @@ impl<'id> SmtContext for Z3Cx<'id> {
         Ok(self.push_sort_ctor(name, symbol, 0, Some(sort.0)))
     }
 
-    fn define_datatypes(
-        &mut self,
-        defs: &[DatatypeDef<'_, Self>],
-    ) -> Result<Vec<(Self::SortCtor, Vec<DataCtor<Self::Fun>>)>> {
-        if defs.len() > 1 && defs.iter().any(|d| d.arity > 0) {
+    /// A datatype is referred to by name, so declaring one makes nothing in z3 but its symbol.
+    fn declare_datatypes(&mut self, decls: &[DatatypeDecl<'_>]) -> Result<Vec<Self::SortCtor>> {
+        if decls.len() > 1 && decls.iter().any(|d| d.arity > 0) {
             return Err(Error::Z3(
                 "a parametric datatype among mutually recursive ones".into(),
             ));
         }
-        let names: Vec<String> = defs.iter().map(|d| self.fresh_name(d.hint, "S")).collect();
+        let names: Vec<String> = decls.iter().map(|d| self.fresh_name(d.hint, "S")).collect();
         let symbols = names.iter().map(|n| self.symbol_str(n));
         let symbols = symbols.collect::<Result<Vec<Z3_symbol>>>()?;
+        let declared = decls.iter().zip(names.into_iter().zip(symbols));
+        let dts = declared
+            .map(|(decl, (name, symbol))| self.push_sort_ctor(name, symbol, decl.arity, None))
+            .collect();
+        Ok(dts)
+    }
+
+    fn define_datatypes(
+        &mut self,
+        defs: &[DatatypeDef<'_, Self>],
+    ) -> Result<Vec<Vec<DataCtor<Self::Fun>>>> {
         let mut ctor_lists = Vec::new();
-        for (dt, def) in defs.iter().enumerate() {
-            let defining = Defining {
-                defs,
-                names: &symbols,
-                dt,
-            };
+        for def in defs {
             let mut ctors = CtorGuard::new(self.ctx, Z3_del_constructor);
             for c in &def.ctors {
-                ctors.raw.push(self.constructor(c, &defining)?);
+                ctors.raw.push(self.constructor(c, def.datatype.0)?);
             }
             ctor_lists.push(ctors);
         }
-        // Nothing is registered until the datatypes are declared: if that fails, it leaves only unused z3 symbols.
-        self.declare_datatypes(defs, &symbols, &mut ctor_lists)?;
-        let declared = defs.iter().zip(names.into_iter().zip(symbols));
-        declared
+        // If making them fails, it leaves only unused z3 symbols.
+        self.make_datatypes(defs, &mut ctor_lists)?;
+        defs.iter()
             .zip(&ctor_lists)
-            .map(|((def, (name, symbol)), ctors)| {
-                let dt = self.push_sort_ctor(name, symbol, def.arity, None);
-                Ok((dt, self.read_ctors(def, &ctors.raw)?))
-            })
+            .map(|(def, ctors)| self.read_ctors(def, &ctors.raw))
             .collect()
     }
 
@@ -760,15 +740,19 @@ mod tests {
     fn parametric_selector() {
         with_solver(|s| {
             let cx = s.cx();
-            let def = DatatypeDef {
+            let decl = DatatypeDecl {
                 hint: "Pair",
                 arity: 2,
+            };
+            let pair = cx.declare_datatypes(&[decl]).unwrap()[0];
+            let def = DatatypeDef {
+                datatype: pair,
                 ctors: vec![DataCtorDef {
                     hint: "mk",
-                    fields: vec![("fst", FieldSort::Param(0)), ("snd", FieldSort::Param(1))],
+                    fields: vec![("fst", SortDesc::Param(0)), ("snd", SortDesc::Param(1))],
                 }],
             };
-            let (pair, ctors) = cx.define_datatypes(&[def]).unwrap().remove(0);
+            let ctors = cx.define_datatypes(&[def]).unwrap().remove(0);
             let snd = ctors[0].selectors[1];
             let inst = cx
                 .sort(&SortDesc::App(pair, vec![SortDesc::Int, SortDesc::Bool]))
@@ -812,36 +796,34 @@ mod tests {
             ] {
                 assert!(matches!(a.op(op), Err(Error::Z3(_))), "{op:?}");
             }
-            // Datatypes.
-            let def = |hint, arity, field| DatatypeDef {
-                hint,
-                arity,
+            // Datatypes: z3 can't define a parametric datatype among mutually recursive ones.
+            let decl = |hint, arity| DatatypeDecl { hint, arity };
+            let def = |datatype, field| DatatypeDef {
+                datatype,
                 ctors: vec![DataCtorDef {
                     hint: "k",
                     fields: vec![("x", field)],
                 }],
             };
-            let defs = [
-                def("List", 1, FieldSort::Param(0)),
-                def("Other", 0, FieldSort::Int),
-            ];
-            assert!(matches!(a.define_datatypes(&defs), Err(Error::Z3(_))));
-            let r = a.define_datatypes(&[def("Other", 0, FieldSort::Param(0))]);
+            let r = a.declare_datatypes(&[decl("List", 1), decl("Other", 0)]);
+            assert!(matches!(r, Err(Error::Z3(_))));
+            let other = a.declare_datatypes(&[decl("Other", 0)]).unwrap()[0];
+            let r = a.define_datatypes(&[def(other, SortDesc::Param(0))]);
             assert!(matches!(r, Err(Error::NoSuchParam(_, 0))));
-            let r = a.define_datatypes(&[def("Other", 0, FieldSort::Rec(1, vec![]))]);
-            assert!(matches!(r, Err(Error::NoSuchRec(_, 1))));
-            let r = a.define_datatypes(&[def("Other", 0, FieldSort::Rec(0, vec![FieldSort::Int]))]);
+            let r = a.define_datatypes(&[def(other, SortDesc::App(other, vec![SortDesc::Int]))]);
             assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
-            let other = a.define_datatypes(&[def("Other", 0, FieldSort::Int)]);
-            a.sort(&SortDesc::App(other.unwrap()[0].0, vec![])).unwrap();
+            a.define_datatypes(&[def(other, SortDesc::Int)]).unwrap();
+            a.sort(&SortDesc::App(other, vec![])).unwrap();
             // Declared sorts at the wrong number of sorts.
-            let list = a.define_datatypes(&[def("List", 1, FieldSort::Param(0))]);
-            let list = list.unwrap()[0].0;
+            let list = a.declare_datatypes(&[decl("List", 1)]).unwrap()[0];
+            a.define_datatypes(&[def(list, SortDesc::Param(0))])
+                .unwrap();
             let r = a.sort(&SortDesc::App(obj_ctor, vec![SortDesc::Int]));
             assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
             let r = a.sort(&SortDesc::App(list, vec![]));
             assert!(matches!(r, Err(Error::WrongArity(_, 1, 0))));
-            let r = a.define_datatypes(&[def("Other", 0, FieldSort::App(list, vec![]))]);
+            let bad = a.declare_datatypes(&[decl("Bad", 0)]).unwrap()[0];
+            let r = a.define_datatypes(&[def(bad, SortDesc::App(list, vec![]))]);
             assert!(matches!(r, Err(Error::WrongArity(_, 1, 0))));
             a.sort(&SortDesc::App(list, vec![SortDesc::App(obj_ctor, vec![])]))
                 .unwrap();

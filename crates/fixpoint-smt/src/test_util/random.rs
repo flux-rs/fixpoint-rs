@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError};
 
 use super::{process, script};
-use crate::{Dialect, Error, Op, Quantifier, Result, SmtContext, Solver, SortDesc};
+use crate::{Dialect, Error, Op, Quantifier, Result, SmtContext, Solver};
 
 /// The decisions of one call of the generator, and those of the calls it makes.
 #[derive(Clone, Debug)]
@@ -79,10 +79,10 @@ pub(crate) struct Gen<C: SmtContext> {
 impl<C: SmtContext> Gen<C> {
     /// One Boolean term for each of `roots`, the same for every backend.
     pub(crate) fn roots(a: &mut C, roots: &[Choices]) -> Result<Vec<C::Term>> {
-        let int = a.sort(&SortDesc::Int)?;
+        let int = a.int_sort()?;
         let f = a.declare_fun("f", &[int], int)?;
         let c = a.declare_const("c", int)?;
-        let boolean = a.sort(&SortDesc::Bool)?;
+        let boolean = a.bool_sort()?;
         let g = a.declare_def("g", &[int, int], boolean)?;
         let mut gen_ = Gen {
             f,

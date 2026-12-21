@@ -7,9 +7,8 @@ pub(crate) mod random;
 use std::time::Duration;
 
 use crate::{
-    DataCtorDef, DatatypeDecl, DatatypeDef, Dialect, Error, Lit, Names, Op, ProcessConfig,
-    ProcessSolver, Quantifier, Result, SatResult, SmtContext, Solver, SortDesc, Term, TermArena,
-    TermId,
+    DataCtorDef, DatatypeDef, Dialect, Error, FieldSort, Lit, Names, Op, ProcessConfig,
+    ProcessSolver, Quantifier, Result, SatResult, SmtContext, Solver, Term, TermArena, TermId,
 };
 
 /// Axioms, asserted first, and goals with their expected answers.
@@ -20,50 +19,44 @@ struct Problem<T> {
 
 /// The terms of S1's tests. Axioms say `c = 0` and `f(x) = 2 * (x + c)`.
 fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
-    let int = a.sort(&SortDesc::Int)?;
-    let boolean = a.sort(&SortDesc::Bool)?;
-    let bv32 = a.sort(&SortDesc::BitVec(32.try_into().unwrap()))?;
-    let array = a.sort(&SortDesc::array(SortDesc::Int, SortDesc::Int))?;
+    let int = a.int_sort()?;
+    let boolean = a.bool_sort()?;
+    let bv32 = a.bitvec_sort(32.try_into().unwrap())?;
+    let array = a.array_sort(int, int)?;
     let ctor = |hint, fields| DataCtorDef { hint, fields };
 
     // A parametric list, alone, then mutually recursive trees and forests.
-    let decl = |hint, arity| DatatypeDecl { hint, arity };
-    let list = a.declare_datatypes(&[decl("List", 1)])?[0];
-    let t0 = || SortDesc::Param(0);
+    let t0 = || FieldSort::Param(0);
     let ctors = vec![
         ctor("nil", vec![]),
         ctor(
             "cons",
-            vec![("head", t0()), ("tail", SortDesc::App(list, vec![t0()]))],
+            vec![("head", t0()), ("tail", FieldSort::Rec(0, vec![t0()]))],
         ),
     ];
-    let l = a
-        .define_datatypes(&[DatatypeDef {
-            datatype: list,
-            ctors,
-        }])?
-        .remove(0);
+    let l = a.define_datatypes(&[DatatypeDef {
+        hint: "List",
+        arity: 1,
+        ctors,
+    }])?;
+    let (list, l) = &l[0];
     let nil = l[0].ctor;
     let cons = l[1].ctor;
     let head = l[1].selectors[0];
     let tail = l[1].selectors[1];
-    let list_int_desc = SortDesc::App(list, vec![SortDesc::Int]);
-    let list_int = a.sort(&list_int_desc)?;
-    let dts = a.declare_datatypes(&[decl("Tree", 0), decl("Forest", 0)])?;
-    let tree = dts[0];
-    let forest = dts[1];
-    let tree_s = || SortDesc::App(tree, vec![]);
-    let forest_s = || SortDesc::App(forest, vec![]);
+    let list_int = a.app_sort(*list, &[int])?;
+    let tree_s = || FieldSort::Rec(0, vec![]);
+    let forest_s = || FieldSort::Rec(1, vec![]);
+    let items = FieldSort::App(*list, vec![FieldSort::Int]);
     let defs = [
         DatatypeDef {
-            datatype: tree,
-            ctors: vec![ctor(
-                "node",
-                vec![("kids", forest_s()), ("items", list_int_desc)],
-            )],
+            hint: "Tree",
+            arity: 0,
+            ctors: vec![ctor("node", vec![("kids", forest_s()), ("items", items)])],
         },
         DatatypeDef {
-            datatype: forest,
+            hint: "Forest",
+            arity: 0,
             ctors: vec![
                 ctor("leaf", vec![]),
                 ctor("grow", vec![("first", tree_s()), ("rest", forest_s())]),
@@ -71,28 +64,27 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
         },
     ];
     let t = a.define_datatypes(&defs)?;
-    let node = t[0][0].ctor;
-    let kids = t[0][0].selectors[0];
-    let leaf = t[1][0].ctor;
-    let grow = t[1][1].ctor;
-    let forest_s = a.sort(&forest_s())?;
+    let node = t[0].1[0].ctor;
+    let kids = t[0].1[0].selectors[0];
+    let leaf = t[1].1[0].ctor;
+    let grow = t[1].1[1].ctor;
+    let forest_s = a.app_sort(t[1].0, &[])?;
     // A nested-recursive datatype: rose trees, whose children are an array of rose trees.
-    let rose = a.declare_datatypes(&[decl("Rose", 0)])?[0];
-    let children = SortDesc::array(SortDesc::Int, SortDesc::App(rose, vec![]));
-    let r = a
-        .define_datatypes(&[DatatypeDef {
-            datatype: rose,
-            ctors: vec![
-                ctor("bud", vec![]),
-                ctor("branch", vec![("children", children)]),
-            ],
-        }])?
-        .remove(0);
+    let children = FieldSort::array(FieldSort::Int, FieldSort::Rec(0, vec![]));
+    let r = a.define_datatypes(&[DatatypeDef {
+        hint: "Rose",
+        arity: 0,
+        ctors: vec![
+            ctor("bud", vec![]),
+            ctor("branch", vec![("children", children)]),
+        ],
+    }])?;
+    let (rose, r) = &r[0];
     let bud = r[0].ctor;
     let branch = r[1].ctor;
     let children = r[1].selectors[0];
-    let rose_s = a.sort(&SortDesc::App(rose, vec![]))?;
-    let roses = a.sort(&SortDesc::array(SortDesc::Int, SortDesc::App(rose, vec![])))?;
+    let rose_s = a.app_sort(*rose, &[])?;
+    let roses = a.array_sort(int, rose_s)?;
 
     // Declarations and quantified axioms with a pattern.
     let f = a.declare_fun("f", &[int], int)?;
@@ -184,7 +176,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let read = a.op(Op::Select(k0, c))?;
     goals.push((a.eq(read, one)?, "unsat"));
     // Sets: each operation once in a valid goal, and once in an invalid one.
-    let set = a.sort(&SortDesc::Set(Box::new(SortDesc::Int)))?;
+    let set = a.set_sort(int)?;
     let (s, t) = (a.declare_const("s", set)?, a.declare_const("t", set)?);
     let empty = a.op(Op::SetEmpty(set))?;
     let sc = a.op(Op::SetSingleton(set, c))?;
@@ -205,7 +197,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     goals.push((a.op(Op::SetMember(c, minus))?, "sat"));
     goals.push((a.op(Op::SetMember(c, sc))?, "valid"));
     // Strings: each operation once in a valid goal, and once in an invalid one.
-    let string = a.sort(&SortDesc::String)?;
+    let string = a.string_sort()?;
     let (u, w) = (a.declare_const("u", string)?, a.declare_const("w", string)?);
     let lit = |a: &mut C, s: &str| a.lit(Lit::string(s)?);
     let num = |a: &mut C, n: i128| a.lit(Lit::int(n));
@@ -403,7 +395,7 @@ pub(crate) fn check_problem(dialect: Dialect, answers: Vec<String>) {
 /// Tests of what [`Solver`] promises, the same on every backend.
 pub(crate) fn check_solver<S: Solver>(s: &mut S) {
     let a = s.cx();
-    let int = a.sort(&SortDesc::Int).unwrap();
+    let int = a.int_sort().unwrap();
     let x = a.declare_const("x", int).unwrap();
     let zero = a.lit(Lit::int(0)).unwrap();
     let x_pos = a.op(Op::Gt(x, zero)).unwrap();
@@ -425,7 +417,7 @@ pub(crate) fn check_solver<S: Solver>(s: &mut S) {
 
 /// `x^3 + y^3 = z^3` over positive integers: no solver decides it.
 pub(crate) fn hard<C: SmtContext>(a: &mut C) -> Result<C::Term> {
-    let int = a.sort(&SortDesc::Int)?;
+    let int = a.int_sort()?;
     let zero = a.lit(Lit::int(0))?;
     let mut cubes = Vec::new();
     let mut parts = Vec::new();

@@ -22,13 +22,12 @@
 
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 
 use cvc5_sys::{self as sys, Kind};
 use rustc_hash::FxHashMap;
 
-use crate::cx::{
-    DataCtor, DatatypeDecl, DatatypeDef, Lit, LitKind, Op, Quantifier, SmtContext, SortDesc,
-};
+use crate::cx::{DataCtor, DatatypeDef, FieldResolver, Lit, LitKind, Op, Quantifier, SmtContext};
 use crate::{Error, Result, check_arity, sanitize_hint};
 
 /// Calls a cvc5 function, with the term manager of `$cx` first if `tm $cx` is given: its result, or cvc5's error.
@@ -88,8 +87,31 @@ struct DeclaredSort {
     name: String,
     /// Its parameters, as cvc5 sort parameters.
     params: Vec<sys::Sort>,
-    /// Its sort, or its unresolved sort while a datatype is declared and not defined yet.
+    /// Its sort, or its unresolved sort while a datatype is being defined.
     sort: sys::Sort,
+}
+
+/// The datatypes being defined, with their unresolved sorts, for the sorts of the fields of the `dt`-th one.
+struct Cvc5FieldResolver<'a, 'b, 'id> {
+    defs: &'a [DatatypeDef<'b, Cvc5Cx<'id>>],
+    sorts: &'a [DeclaredSort],
+    dt: usize,
+}
+
+impl<'id> FieldResolver<Cvc5Cx<'id>> for Cvc5FieldResolver<'_, '_, 'id> {
+    fn rec(&self, cx: &mut Cvc5Cx<'id>, i: usize, args: &[Cvc5Sort<'id>]) -> Result<Cvc5Sort<'id>> {
+        let Some(d) = self.sorts.get(i) else {
+            return Err(Error::NoSuchRec(self.defs[self.dt].hint.to_string(), i));
+        };
+        cx.apply_dt(d, args)
+    }
+
+    fn param(&self, _: &mut Cvc5Cx<'id>, i: u32) -> Result<Cvc5Sort<'id>> {
+        match self.sorts[self.dt].params.get(i as usize) {
+            Some(&p) => Ok(Cvc5Sort(p, PhantomData)),
+            None => Err(Error::NoSuchParam(self.defs[self.dt].hint.to_string(), i)),
+        }
+    }
 }
 
 /// A constructor, or a constructor at an instance.
@@ -138,47 +160,21 @@ impl<'id> Cvc5Cx<'id> {
     }
 
     /// The sort of declared sort `d` (or its unresolved sort) applied to `args`.
-    fn apply_dt(&self, d: &DeclaredSort, args: &[sys::Sort]) -> Result<sys::Sort> {
-        match (d.params.is_empty(), args) {
-            (true, []) => Ok(d.sort),
-            _ => ffi!(sort_instantiate(d.sort, args.len(), args.as_ptr())),
-        }
+    fn apply_dt(&self, d: &DeclaredSort, args: &[Cvc5Sort<'id>]) -> Result<Cvc5Sort<'id>> {
+        check_arity(&d.name, d.params.len() as u32, args.len())?;
+        let sort = match args {
+            [] => d.sort,
+            _ => {
+                let args: Vec<sys::Sort> = args.iter().map(|s| s.0).collect();
+                ffi!(sort_instantiate(d.sort, args.len(), args.as_ptr()))?
+            }
+        };
+        Ok(Cvc5Sort(sort, PhantomData))
     }
 
-    /// The cvc5 sort `d` describes, in a field of the datatype `defining` if it is given: only there may it
-    /// mention the datatype's parameters. A datatype not defined yet is its unresolved sort.
-    fn translate(&self, d: &SortDesc<Self>, defining: Option<usize>) -> Result<sys::Sort> {
-        match d {
-            SortDesc::Bool => ffi!(tm self, get_boolean_sort()),
-            SortDesc::Int => ffi!(tm self, get_integer_sort()),
-            SortDesc::Real => ffi!(tm self, get_real_sort()),
-            SortDesc::String => ffi!(tm self, get_string_sort()),
-            SortDesc::BitVec(n) => ffi!(tm self, mk_bv_sort(n.get())),
-            SortDesc::Array(kv) => {
-                let [k, v] = &**kv;
-                let k = self.translate(k, defining)?;
-                let v = self.translate(v, defining)?;
-                ffi!(tm self, mk_array_sort(k, v))
-            }
-            SortDesc::Set(a) => {
-                let a = self.translate(a, defining)?;
-                ffi!(tm self, mk_set_sort(a))
-            }
-            SortDesc::App(c, args) => {
-                let d = &self.sort_ctors[c.0];
-                check_arity(&d.name, d.params.len() as u32, args.len())?;
-                let args = args.iter().map(|a| self.translate(a, defining));
-                self.apply_dt(d, &args.collect::<Result<Vec<_>>>()?)
-            }
-            SortDesc::Param(i) => {
-                let Some(dt) = defining else {
-                    return Err(Error::Param(*i));
-                };
-                let d = &self.sort_ctors[dt];
-                (d.params.get(*i as usize).copied())
-                    .ok_or_else(|| Error::NoSuchParam(d.name.clone(), *i))
-            }
-        }
+    /// A sort that cvc5 made.
+    fn wrap_sort(sort: Result<sys::Sort>) -> Result<Cvc5Sort<'id>> {
+        Ok(Cvc5Sort(sort?, PhantomData))
     }
 
     fn sort_of(&self, t: sys::Term) -> Result<sys::Sort> {
@@ -213,31 +209,39 @@ impl<'id> Cvc5Cx<'id> {
         Cvc5SortCtor(self.sort_ctors.len() - 1, PhantomData)
     }
 
-    /// The datatype `decl`, with its unresolved sort, by which fields refer to it until it is defined.
-    fn unresolved_dt(&mut self, decl: &DatatypeDecl<'_>) -> Result<DeclaredSort> {
-        let name = self.symbol(decl.hint, "S");
-        let params = (0..decl.arity).map(|i| {
+    /// The name of datatype `def`, and its unresolved sort, by which fields refer to it until it is defined.
+    fn unresolved_dt(&mut self, def: &DatatypeDef<'_, Self>) -> Result<(CString, DeclaredSort)> {
+        let name = self.symbol(def.hint, "S");
+        let params = (0..def.arity).map(|i| {
             let p = CString::new(format!("$T{i}")).unwrap_or_default();
             ffi!(tm self, mk_param_sort(p.as_ptr()))
         });
         let params = params.collect::<Result<Vec<_>>>()?;
         let sort = ffi!(tm self, mk_unresolved_dt_sort(name.as_ptr(), params.len()))?;
-        let name = name.to_string_lossy().into_owned();
-        Ok(DeclaredSort { name, params, sort })
+        let dt_name = name.to_string_lossy().into_owned();
+        let declared = DeclaredSort {
+            name: dt_name,
+            params,
+            sort,
+        };
+        Ok((name, declared))
     }
 
-    /// cvc5's declaration of the datatype `def`.
-    fn dt_decl(&mut self, def: &DatatypeDef<'_, Self>) -> Result<sys::DatatypeDecl> {
-        let dt = def.datatype.0;
-        // `name` has no NUL.
-        let name = CString::new(self.sort_ctors[dt].name.as_str()).unwrap_or_default();
-        let params = &self.sort_ctors[dt].params;
-        let decl = ffi!(tm self, mk_dt_decl_with_params(name.as_ptr(), params.len(), params.as_ptr(), false))?;
-        for c in &def.ctors {
+    /// cvc5's declaration of the datatype whose fields `resolver` is for, named `name`.
+    fn dt_decl(
+        &mut self,
+        name: &CStr,
+        resolver: &Cvc5FieldResolver<'_, '_, 'id>,
+    ) -> Result<sys::DatatypeDecl> {
+        let name = name.as_ptr();
+        let params = &resolver.sorts[resolver.dt].params;
+        let decl =
+            ffi!(tm self, mk_dt_decl_with_params(name, params.len(), params.as_ptr(), false))?;
+        for c in &resolver.defs[resolver.dt].ctors {
             let name = self.symbol(c.hint, "C");
             let ctor = ffi!(tm self, mk_dt_cons_decl(name.as_ptr()))?;
-            for (hint, d) in &c.fields {
-                let sort = self.translate(d, Some(dt))?;
+            for (hint, fs) in &c.fields {
+                let sort = fs.build(self, resolver)?.0;
                 let name = self.symbol(hint, "sel");
                 ffi!(dt_cons_decl_add_selector(ctor, name.as_ptr(), sort))?;
             }
@@ -339,12 +343,38 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
     type Fun = Cvc5Fun<'id>;
     type Def = ();
 
-    fn sort(&mut self, d: &SortDesc<Self>) -> Result<Self::Sort> {
-        let sort = self.translate(d, None)?;
-        if let SortDesc::App(c, _) = d {
-            self.dt_sorts.insert(sort, c.0);
-        }
-        Ok(Cvc5Sort(sort, PhantomData))
+    fn bool_sort(&mut self) -> Result<Self::Sort> {
+        Self::wrap_sort(ffi!(tm self, get_boolean_sort()))
+    }
+
+    fn int_sort(&mut self) -> Result<Self::Sort> {
+        Self::wrap_sort(ffi!(tm self, get_integer_sort()))
+    }
+
+    fn real_sort(&mut self) -> Result<Self::Sort> {
+        Self::wrap_sort(ffi!(tm self, get_real_sort()))
+    }
+
+    fn string_sort(&mut self) -> Result<Self::Sort> {
+        Self::wrap_sort(ffi!(tm self, get_string_sort()))
+    }
+
+    fn bitvec_sort(&mut self, width: NonZeroU32) -> Result<Self::Sort> {
+        Self::wrap_sort(ffi!(tm self, mk_bv_sort(width.get())))
+    }
+
+    fn array_sort(&mut self, k: Self::Sort, v: Self::Sort) -> Result<Self::Sort> {
+        Self::wrap_sort(ffi!(tm self, mk_array_sort(k.0, v.0)))
+    }
+
+    fn set_sort(&mut self, a: Self::Sort) -> Result<Self::Sort> {
+        Self::wrap_sort(ffi!(tm self, mk_set_sort(a.0)))
+    }
+
+    fn app_sort(&mut self, c: Self::SortCtor, args: &[Self::Sort]) -> Result<Self::Sort> {
+        let sort = self.apply_dt(&self.sort_ctors[c.0], args)?;
+        self.dt_sorts.insert(sort.0, c.0);
+        Ok(sort)
     }
 
     fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor> {
@@ -355,29 +385,29 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
         Ok(self.push_sort_ctor(DeclaredSort { name, params, sort }))
     }
 
-    fn declare_datatypes(&mut self, decls: &[DatatypeDecl<'_>]) -> Result<Vec<Self::SortCtor>> {
-        let unresolved = decls.iter().map(|d| self.unresolved_dt(d));
-        let unresolved = unresolved.collect::<Result<Vec<_>>>()?;
-        let dts = unresolved
-            .into_iter()
-            .map(|d| self.push_sort_ctor(d))
-            .collect();
-        Ok(dts)
-    }
-
     fn define_datatypes(
         &mut self,
         defs: &[DatatypeDef<'_, Self>],
-    ) -> Result<Vec<Vec<DataCtor<Self::Fun>>>> {
-        let decls = defs.iter().map(|def| self.dt_decl(def));
+    ) -> Result<Vec<(Self::SortCtor, Vec<DataCtor<Self::Fun>>)>> {
+        let unresolved = defs.iter().map(|d| self.unresolved_dt(d));
+        let (names, sorts): (Vec<CString>, Vec<DeclaredSort>) =
+            unresolved.collect::<Result<_>>()?;
+        let decls = names.iter().enumerate().map(|(dt, name)| {
+            let resolver = Cvc5FieldResolver {
+                defs,
+                sorts: &sorts,
+                dt,
+            };
+            self.dt_decl(name, &resolver)
+        });
         let decls = decls.collect::<Result<Vec<_>>>()?;
         let defined = ffi!(tm self, mk_dt_sorts(decls.len(), decls.as_ptr()))?;
         let defined = copy_sorts(defined, decls.len());
-        defs.iter()
-            .zip(defined)
-            .map(|(def, sort)| {
-                self.sort_ctors[def.datatype.0].sort = sort;
-                self.read_ctors(def.datatype.0, sort)
+        let defined = sorts.into_iter().zip(defined);
+        defined
+            .map(|(d, sort)| {
+                let dt = self.push_sort_ctor(DeclaredSort { sort, ..d });
+                Ok((dt, self.read_ctors(dt.0, sort)?))
             })
             .collect()
     }
@@ -583,7 +613,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::DataCtorDef;
+    use crate::{DataCtorDef, FieldSort};
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
@@ -639,21 +669,19 @@ mod tests {
     fn parametric_mutual() {
         let answers = with_solver(|s| {
             let a = s.cx();
-            let decl = |hint| DatatypeDecl { hint, arity: 1 };
-            let dts = a
-                .declare_datatypes(&[decl("Tree"), decl("Forest")])
-                .unwrap();
-            let p = || SortDesc::Param(0);
-            let tree_p = || SortDesc::App(dts[0], vec![p()]);
-            let forest_p = || SortDesc::App(dts[1], vec![p()]);
+            let p = || FieldSort::Param(0);
+            let tree_p = || FieldSort::Rec(0, vec![p()]);
+            let forest_p = || FieldSort::Rec(1, vec![p()]);
             let ctor = |hint, fields| DataCtorDef { hint, fields };
             let defs = [
                 DatatypeDef {
-                    datatype: dts[0],
+                    hint: "Tree",
+                    arity: 1,
                     ctors: vec![ctor("node", vec![("val", p()), ("kids", forest_p())])],
                 },
                 DatatypeDef {
-                    datatype: dts[1],
+                    hint: "Forest",
+                    arity: 1,
                     ctors: vec![
                         ctor("leaf", vec![]),
                         ctor("grow", vec![("first", tree_p()), ("rest", forest_p())]),
@@ -661,10 +689,11 @@ mod tests {
                 },
             ];
             let t = a.define_datatypes(&defs).unwrap();
-            let node = t[0][0].ctor;
-            let val = t[0][0].selectors[0];
-            let leaf = t[1][0].ctor;
-            let forest_int = a.sort(&SortDesc::App(dts[1], vec![SortDesc::Int])).unwrap();
+            let node = t[0].1[0].ctor;
+            let val = t[0].1[0].selectors[0];
+            let leaf = t[1].1[0].ctor;
+            let int = a.int_sort().unwrap();
+            let forest_int = a.app_sort(t[1].0, &[int]).unwrap();
             let leaf = a.instantiate(leaf, forest_int).unwrap();
             let one = a.lit(Lit::int(1)).unwrap();
             let leaf = a.app(leaf, &[]).unwrap();
@@ -686,11 +715,11 @@ mod tests {
     #[test]
     fn errors() {
         Cvc5Cx::with(|mut a| {
-            let int = a.sort(&SortDesc::Int).unwrap();
-            let boolean = a.sort(&SortDesc::Bool).unwrap();
+            let int = a.int_sort().unwrap();
+            let boolean = a.bool_sort().unwrap();
             let f = a.declare_fun("f", &[int], int).unwrap();
             let obj = a.declare_sort("Obj").unwrap();
-            let obj = a.sort(&SortDesc::App(obj, vec![])).unwrap();
+            let obj = a.app_sort(obj, &[]).unwrap();
             let o = a.declare_const("o", obj).unwrap();
             let p = a.declare_const("p", boolean).unwrap();
             let one = a.lit(Lit::int(1)).unwrap();
@@ -706,14 +735,12 @@ mod tests {
             fails(a.op(Op::Not(one)));
             fails(a.op(Op::Ite(one, one, one)));
             fails(a.op(Op::Ite(p, one, p)));
-            let bv8 = a.sort(&SortDesc::BitVec(8.try_into().unwrap())).unwrap();
+            let bv8 = a.bitvec_sort(8.try_into().unwrap()).unwrap();
             let b8 = a.declare_const("b", bv8).unwrap();
             fails(a.op(Op::Extract(8, 0, b8)));
             fails(a.op(Op::Extract(2, 3, b8)));
             fails(a.op(Op::Extract(3, 0, one)));
-            let array = a
-                .sort(&SortDesc::array(SortDesc::Int, SortDesc::Int))
-                .unwrap();
+            let array = a.array_sort(int, int).unwrap();
             let c = a.app(c, &[]).unwrap();
             fails(a.op(Op::ConstArray(int, one)));
             fails(a.op(Op::ConstArray(array, p)));
@@ -731,7 +758,7 @@ mod tests {
     fn escaped_variable() {
         with_solver(|s| {
             let a = s.cx();
-            let int = a.sort(&SortDesc::Int).unwrap();
+            let int = a.int_sort().unwrap();
             let c = a.declare_const("c", int).unwrap();
             let mut escaped = None;
             let q = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
@@ -748,33 +775,32 @@ mod tests {
     #[test]
     fn datatype_errors() {
         Cvc5Cx::with(|mut a| {
-            let int = a.sort(&SortDesc::Int).unwrap();
-            let boolean = a.sort(&SortDesc::Bool).unwrap();
+            let int = a.int_sort().unwrap();
+            let boolean = a.bool_sort().unwrap();
             let ctor = |hint, fields| DataCtorDef { hint, fields };
-            let decl = |hint, arity| DatatypeDecl { hint, arity };
-            let list = a.declare_datatypes(&[decl("List", 1)]).unwrap()[0];
-            let t0 = || SortDesc::Param(0);
+            let t0 = || FieldSort::Param(0);
             let ctors = vec![
                 ctor("nil", vec![]),
                 ctor(
                     "cons",
-                    vec![("head", t0()), ("tail", SortDesc::App(list, vec![t0()]))],
+                    vec![("head", t0()), ("tail", FieldSort::Rec(0, vec![t0()]))],
                 ),
             ];
             let def = DatatypeDef {
-                datatype: list,
+                hint: "List",
+                arity: 1,
                 ctors,
             };
-            let l = a.define_datatypes(&[def]).unwrap().remove(0);
+            let (list, l) = a.define_datatypes(&[def]).unwrap().remove(0);
             // Declared sorts at the wrong number of sorts.
-            let r = a.sort(&SortDesc::App(list, vec![]));
+            let r = a.app_sort(list, &[]);
             assert!(matches!(r, Err(Error::WrongArity(_, 1, 0))));
-            let r = a.sort(&SortDesc::App(list, vec![SortDesc::Int, SortDesc::Int]));
+            let r = a.app_sort(list, &[int, int]);
             assert!(matches!(r, Err(Error::WrongArity(_, 1, 2))));
             let obj = a.declare_sort("Obj").unwrap();
-            let r = a.sort(&SortDesc::App(obj, vec![SortDesc::Int]));
+            let r = a.app_sort(obj, &[int]);
             assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
-            let list_int = a.sort(&SortDesc::App(list, vec![SortDesc::Int])).unwrap();
+            let list_int = a.app_sort(list, &[int]).unwrap();
             let nil = l[0].ctor;
             let cons = l[1].ctor;
             let head = l[1].selectors[0];
@@ -792,19 +818,20 @@ mod tests {
             assert!(a.instantiate(nil, int).is_err());
             assert!(a.instantiate(head, list_int).is_err());
             // Datatypes that cvc5 rejects: not well-founded, without constructors. And those this module rejects:
-            // with a parameter it doesn't have, over datatypes at the wrong number of sorts. Each failure defines
-            // nothing, so `D` can still be defined.
-            let d = a.declare_datatypes(&[decl("D", 0)]).unwrap()[0];
-            let def = |s| DatatypeDef {
-                datatype: d,
-                ctors: vec![ctor("k", vec![("x", s)])],
+            // with a parameter it doesn't have, over a datatype not being defined, over datatypes at the wrong
+            // number of sorts.
+            let def = |fs| DatatypeDef {
+                hint: "D",
+                arity: 0,
+                ctors: vec![ctor("k", vec![("x", fs)])],
             };
             assert!(matches!(
-                a.define_datatypes(&[def(SortDesc::App(d, vec![]))]),
+                a.define_datatypes(&[def(FieldSort::Rec(0, vec![]))]),
                 Err(Error::Cvc5(_))
             ));
             let empty = DatatypeDef {
-                datatype: d,
+                hint: "D",
+                arity: 0,
                 ctors: vec![],
             };
             assert!(matches!(a.define_datatypes(&[empty]), Err(Error::Cvc5(_))));
@@ -813,21 +840,28 @@ mod tests {
                 Err(Error::NoSuchParam(_, 0))
             ));
             assert!(matches!(
-                a.define_datatypes(&[def(SortDesc::App(list, vec![t0()]))]),
+                a.define_datatypes(&[def(FieldSort::Rec(1, vec![]))]),
+                Err(Error::NoSuchRec(_, 1))
+            ));
+            assert!(matches!(
+                a.define_datatypes(&[def(FieldSort::App(list, vec![t0()]))]),
                 Err(Error::NoSuchParam(_, 0))
             ));
             assert!(matches!(
-                a.define_datatypes(&[def(SortDesc::App(list, vec![]))]),
+                a.define_datatypes(&[def(FieldSort::App(list, vec![]))]),
                 Err(Error::WrongArity(_, 1, 0))
             ));
             assert!(matches!(
-                a.define_datatypes(&[def(SortDesc::App(d, vec![SortDesc::Int]))]),
+                a.define_datatypes(&[def(FieldSort::Rec(0, vec![FieldSort::Int]))]),
                 Err(Error::WrongArity(_, 0, 1))
             ));
-            let k = a.define_datatypes(&[def(SortDesc::Int)]).unwrap().remove(0);
+            let (d, k) = a
+                .define_datatypes(&[def(FieldSort::Int)])
+                .unwrap()
+                .remove(0);
             let k = k[0].ctor;
-            let ds = a.sort(&SortDesc::App(d, vec![])).unwrap();
-            let r = a.sort(&SortDesc::App(d, vec![SortDesc::Int]));
+            let ds = a.app_sort(d, &[]).unwrap();
+            let r = a.app_sort(d, &[int]);
             assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
             // A constructor at another datatype's sort.
             assert!(a.instantiate(nil, ds).is_err());

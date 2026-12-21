@@ -111,10 +111,10 @@ struct Env<L: Lang, C: SmtContext> { vars: FxHashMap<L::Var, C::Term> }
 trait Inspect: Lang { /* conjuncts(e), literals(e), build a qualifier body from an expression */ }
 ```
 
-`SmtContext` (in fixpoint-smt) builds terms, sorts and declarations in the backend's representation: `sort` from a
-`SortDesc`, `declare_sort`, `declare_datatypes` and `define_datatypes`, `declare_fun`, `declare_def` and `apply_def`,
-`lit`, `op` for theory operators, `app`, `instantiate` (a constructor at an instance of its datatype), `tester` and
-`quant`.
+`SmtContext` (in fixpoint-smt) builds terms, sorts and declarations in the backend's representation: a method per sort
+(`int_sort`, `array_sort`, `app_sort`, ...), `declare_sort`, `define_datatypes`, `declare_fun`, `declare_def` and
+`apply_def`, `lit`, `op` for theory operators, `app`, `instantiate` (a constructor at an instance of its datatype),
+`tester` and `quant`.
 
 Rules that follow:
 
@@ -401,9 +401,9 @@ The directives are needed because LF only checks exit codes, so in LF several `n
 ### S1. SMT terms and printing — M
 *Depends on: P1.*
 
-- The `SmtContext` trait (1.4): operators, literals, `(_ f n)` identifiers, constructors at an instance
-  (`(as f s)`), sorts from `SortDesc` descriptions, declarations of sorts, datatypes and functions, and the
-  binders, quantifiers with patterns and definitions, which take closures (1.4, rule 8). No `let`. Terms are built
+- The `SmtContext` trait (1.4): operators, literals, `(_ f n)` identifiers, constructors at an instance (`(as f s)`),
+  sorts (a method each, and `FieldSort` descriptions in datatypes), declarations of sorts, datatypes and functions, and
+  the binders, quantifiers with patterns and definitions, which take closures (1.4, rule 8). No `let`. Terms are built
   as given, without simplification. Every method returns `Result` (1.4, rule 7).
 - The arena that implements it for the process backends: hash-consed terms (`TermId`), interned sorts, and an
   append-only registry of declarations with generated, escaped symbols. The representation is private to
@@ -426,7 +426,7 @@ Done right after S1, to check that `SmtContext` works on a backend with its own 
   for equal terms. The context isn't reference counted (`Z3_mk_context`): every AST lives until the context is
   deleted (1.4, lifetime), so a pointer is never reused while handles to it exist. Solvers, params and models are
   still reference counted.
-- Each `SortDesc` and `Op` variant maps to its `Z3_mk_*`; S3 adds variants for each theory.
+- Each sort method and `Op` variant maps to its `Z3_mk_*`; S3 adds them for each theory.
 - Handles are tied to their context by a lifetime brand (the context is used through a closure), so mixing contexts or
   using a handle after its context is dropped doesn't compile.
 - An ill-sorted term, or any other error z3 reports, is returned where it is built (1.4, rule 7).
@@ -453,7 +453,7 @@ The same as S4 for cvc5, so that both solvers can be used without a process.
 - Cargo feature `cvc5-api` of `fixpoint-smt`, off by default, using `cvc5-sys` (cvc5's official crate, whose
   bindings are generated from cvc5's C API header). Implements `SmtContext` by building cvc5 terms directly: a term
   is a `Cvc5Term`, hash-consed by cvc5's term manager. Terms are never released before the term manager is dropped.
-- As in S4: `SortDesc` and `Op` variants mapped to cvc5's kinds and sorts, handles tied to their term manager by a
+- As in S4: sort methods and `Op` variants mapped to cvc5's kinds and sorts, handles tied to their term manager by a
   lifetime brand, errors returned where they happen (1.4, rule 7), definitions by `apply_def`'s default expansion, a
   constructor at an instance from cvc5 (`getInstantiatedTerm` in the C++ API), and the `unsafe` code confined to the
   module.
@@ -561,8 +561,8 @@ the solvers differ: sets in z3 are `(Array T Bool)`, with `union`, `intersection
 `select` for membership and `store` into a constant `false` array for singletons. Both solvers read `int2bv` and
 `bv2nat`, and cvc5 1.2 doesn't read SMT-LIB 2.7's `int_to_bv` and `ubv_to_int`, so the solver layer prints the
 former for both, and the lang names the latter. It lives here so external languages can use it too:
-`SmtContext` builds theory operations in its backend's dialect. Each theory adds its `Op` and `SortDesc`
-variants. A `TermArena` is made for one dialect, and builds each operation as that solver has it, so
+`SmtContext` builds theory operations in its backend's dialect. Each theory adds its `Op` variants, sort methods
+and `FieldSort` variants. A `TermArena` is made for one dialect, and builds each operation as that solver has it, so
 printing needs no dialect; `ProcessSolver::new` makes the arena of its own.
 
 *Refs:* LF `Smt/Theories.hs`, `Types/Theories.hs`.

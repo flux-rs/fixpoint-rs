@@ -12,7 +12,7 @@ use crate::{Error, Result};
 pub trait SmtContext {
     /// A term.
     type Term: Copy + Eq + Hash + Debug;
-    /// A sort, made only by [`sort`](Self::sort).
+    /// A sort, made by the `*_sort` methods.
     type Sort: Copy + Eq + Hash + Debug;
     /// A declared sort symbol: an uninterpreted sort (of arity 0) or a datatype.
     type SortCtor: Copy + Eq + Hash + Debug;
@@ -21,22 +21,33 @@ pub trait SmtContext {
     /// A definition.
     type Def: Copy + Eq + Hash + Debug;
 
-    /// The sort `d` describes; the only way to get a [`Sort`](Self::Sort). A declared sort applied to the wrong
-    /// number of sorts and a [`SortDesc::Param`] are errors.
-    fn sort(&mut self, d: &SortDesc<Self>) -> Result<Self::Sort>;
+    /// `Bool`.
+    fn bool_sort(&mut self) -> Result<Self::Sort>;
+    /// `Int`.
+    fn int_sort(&mut self) -> Result<Self::Sort>;
+    /// `Real`.
+    fn real_sort(&mut self) -> Result<Self::Sort>;
+    /// `String`.
+    fn string_sort(&mut self) -> Result<Self::Sort>;
+    /// `(_ BitVec width)`.
+    fn bitvec_sort(&mut self, width: NonZeroU32) -> Result<Self::Sort>;
+    /// `(Array k v)`.
+    fn array_sort(&mut self, k: Self::Sort, v: Self::Sort) -> Result<Self::Sort>;
+    /// `(Set a)`: finite sets in cvc5, and `(Array a Bool)` in z3.
+    fn set_sort(&mut self, a: Self::Sort) -> Result<Self::Sort>;
+    /// The declared sort `c` (uninterpreted, or a datatype) applied to `args`. The wrong number of sorts is an
+    /// error.
+    fn app_sort(&mut self, c: Self::SortCtor, args: &[Self::Sort]) -> Result<Self::Sort>;
     /// Declares an uninterpreted sort, of arity 0.
     fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor>;
-    /// Declares datatypes to define together, possibly mutually recursive, and returns their sort constructors.
-    /// They are for [`define_datatypes`](Self::define_datatypes), which must define them all together: until
-    /// then, only the fields of that definition may refer to them. Unchecked: the backends differ on misuse.
-    fn declare_datatypes(&mut self, decls: &[DatatypeDecl<'_>]) -> Result<Vec<Self::SortCtor>>;
-    /// Defines datatypes declared together by [`declare_datatypes`](Self::declare_datatypes), each with its
-    /// constructors; returns the constructors of each. A field over a parameter its datatype doesn't have or over
-    /// a datatype applied to the wrong number of sorts is an error. A failed definition defines nothing.
+    /// Defines datatypes, possibly mutually recursive; returns each one with its constructors. A field over a
+    /// parameter its datatype doesn't have, over a datatype of the same call that doesn't exist, or over a
+    /// datatype applied to the wrong number of sorts is an error.
+    #[allow(clippy::type_complexity)]
     fn define_datatypes(
         &mut self,
         defs: &[DatatypeDef<'_, Self>],
-    ) -> Result<Vec<Vec<DataCtor<Self::Fun>>>>;
+    ) -> Result<Vec<(Self::SortCtor, Vec<DataCtor<Self::Fun>>)>>;
 
     /// Declares a function, or a constant if `params` is empty.
     fn declare_fun(
@@ -295,19 +306,12 @@ fn invalid(kind: &'static str, text: &str) -> Error {
     }
 }
 
-/// One of the datatypes declared together by [`SmtContext::declare_datatypes`].
-#[derive(Clone, Copy, Debug)]
-pub struct DatatypeDecl<'a> {
+/// One of the datatypes defined together by [`SmtContext::define_datatypes`].
+pub struct DatatypeDef<'a, C: SmtContext + ?Sized> {
     /// Name hint.
     pub hint: &'a str,
     /// Number of sort parameters.
     pub arity: u32,
-}
-
-/// One of the datatypes defined together by [`SmtContext::define_datatypes`].
-pub struct DatatypeDef<'a, C: SmtContext + ?Sized> {
-    /// The datatype, as [`SmtContext::declare_datatypes`] returned it.
-    pub datatype: C::SortCtor,
     /// Its constructors.
     pub ctors: Vec<DataCtorDef<'a, C>>,
 }
@@ -316,23 +320,23 @@ pub struct DatatypeDef<'a, C: SmtContext + ?Sized> {
 pub struct DataCtorDef<'a, C: SmtContext + ?Sized> {
     /// Name hint.
     pub hint: &'a str,
-    /// Name hint and sort of each field. A field's sort may refer to the datatypes defined with it, and to the
-    /// parameters of its own datatype ([`SortDesc::Param`]).
-    pub fields: Vec<(&'a str, SortDesc<C>)>,
+    /// Name hint and sort of each field.
+    pub fields: Vec<(&'a str, FieldSort<C>)>,
 }
 
 impl<C: SmtContext + ?Sized> Clone for DatatypeDef<'_, C> {
     fn clone(&self) -> Self {
-        let datatype = self.datatype;
+        let hint = self.hint;
+        let arity = self.arity;
         let ctors = self.ctors.clone();
-        DatatypeDef { datatype, ctors }
+        DatatypeDef { hint, arity, ctors }
     }
 }
 
 impl<C: SmtContext + ?Sized> Debug for DatatypeDef<'_, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("DatatypeDef");
-        d.field("datatype", &self.datatype);
+        d.field("hint", &self.hint).field("arity", &self.arity);
         d.field("ctors", &self.ctors).finish()
     }
 }
@@ -354,8 +358,8 @@ impl<C: SmtContext + ?Sized> Debug for DataCtorDef<'_, C> {
     }
 }
 
-/// A sort.
-pub enum SortDesc<C: SmtContext + ?Sized> {
+/// A field's sort in a datatype definition: a sort, the datatypes being defined, or a parameter of the datatype.
+pub enum FieldSort<C: SmtContext + ?Sized> {
     /// `Bool`.
     Bool,
     /// `Int`.
@@ -370,80 +374,131 @@ pub enum SortDesc<C: SmtContext + ?Sized> {
     Array(Box<[Self; 2]>),
     /// `(Set a)`: finite sets in cvc5, and `(Array a Bool)` in z3.
     Set(Box<Self>),
-    /// A declared sort (uninterpreted, or a datatype) applied to sorts.
+    /// A declared sort (uninterpreted, or a datatype) applied to field sorts.
     App(C::SortCtor, Vec<Self>),
-    /// The `i`-th parameter of the datatype being defined: only in the sort of one of its fields.
+    /// The `i`-th datatype of the same `define_datatypes` call (a recursive reference), applied to field sorts.
+    Rec(usize, Vec<Self>),
+    /// The `i`-th parameter of the datatype being defined.
     Param(u32),
 }
 
-impl<C: SmtContext + ?Sized> SortDesc<C> {
+impl<C: SmtContext + ?Sized> FieldSort<C> {
     /// `(Array k v)`.
     pub fn array(k: Self, v: Self) -> Self {
-        SortDesc::Array(Box::new([k, v]))
+        FieldSort::Array(Box::new([k, v]))
     }
-}
 
-// `derive` would require `C` itself, rather than `C::SortCtor`, to implement each trait.
-
-impl<C: SmtContext + ?Sized> Clone for SortDesc<C> {
-    fn clone(&self) -> Self {
+    /// The sort this describes, in a field of the datatype `resolver` is for.
+    pub(crate) fn build(&self, cx: &mut C, resolver: &impl FieldResolver<C>) -> Result<C::Sort> {
         match self {
-            SortDesc::Bool => SortDesc::Bool,
-            SortDesc::Int => SortDesc::Int,
-            SortDesc::Real => SortDesc::Real,
-            SortDesc::String => SortDesc::String,
-            SortDesc::BitVec(n) => SortDesc::BitVec(*n),
-            SortDesc::Array(kv) => SortDesc::Array(kv.clone()),
-            SortDesc::Set(a) => SortDesc::Set(a.clone()),
-            SortDesc::App(c, args) => SortDesc::App(*c, args.clone()),
-            SortDesc::Param(i) => SortDesc::Param(*i),
+            FieldSort::Bool => cx.bool_sort(),
+            FieldSort::Int => cx.int_sort(),
+            FieldSort::Real => cx.real_sort(),
+            FieldSort::String => cx.string_sort(),
+            FieldSort::BitVec(n) => cx.bitvec_sort(*n),
+            FieldSort::Array(kv) => {
+                let k = kv[0].build(cx, resolver)?;
+                let v = kv[1].build(cx, resolver)?;
+                cx.array_sort(k, v)
+            }
+            FieldSort::Set(a) => {
+                let a = a.build(cx, resolver)?;
+                cx.set_sort(a)
+            }
+            FieldSort::App(c, args) => {
+                let args = build_all(args, cx, resolver)?;
+                cx.app_sort(*c, &args)
+            }
+            FieldSort::Rec(i, args) => {
+                let args = build_all(args, cx, resolver)?;
+                resolver.rec(cx, *i, &args)
+            }
+            FieldSort::Param(i) => resolver.param(cx, *i),
         }
     }
 }
 
-impl<C: SmtContext + ?Sized> PartialEq for SortDesc<C> {
+/// The sorts of `fss`, in a field of the datatype `resolver` is for.
+fn build_all<C: SmtContext + ?Sized>(
+    fss: &[FieldSort<C>],
+    cx: &mut C,
+    resolver: &impl FieldResolver<C>,
+) -> Result<Vec<C::Sort>> {
+    fss.iter().map(|fs| fs.build(cx, resolver)).collect()
+}
+
+/// How a backend makes the sorts that only a field has: those of the datatypes being defined, and of the
+/// parameters of the datatype whose field it is.
+pub(crate) trait FieldResolver<C: SmtContext + ?Sized> {
+    /// The `i`-th datatype being defined, applied to `args`.
+    fn rec(&self, cx: &mut C, i: usize, args: &[C::Sort]) -> Result<C::Sort>;
+    /// The `i`-th parameter of the datatype whose field it is.
+    fn param(&self, cx: &mut C, i: u32) -> Result<C::Sort>;
+}
+
+impl<C: SmtContext + ?Sized> Clone for FieldSort<C> {
+    fn clone(&self) -> Self {
+        match self {
+            FieldSort::Bool => FieldSort::Bool,
+            FieldSort::Int => FieldSort::Int,
+            FieldSort::Real => FieldSort::Real,
+            FieldSort::String => FieldSort::String,
+            FieldSort::BitVec(n) => FieldSort::BitVec(*n),
+            FieldSort::Array(kv) => FieldSort::Array(kv.clone()),
+            FieldSort::Set(a) => FieldSort::Set(a.clone()),
+            FieldSort::App(c, args) => FieldSort::App(*c, args.clone()),
+            FieldSort::Rec(i, args) => FieldSort::Rec(*i, args.clone()),
+            FieldSort::Param(i) => FieldSort::Param(*i),
+        }
+    }
+}
+
+impl<C: SmtContext + ?Sized> PartialEq for FieldSort<C> {
     fn eq(&self, other: &Self) -> bool {
-        use SortDesc::*;
+        use FieldSort::*;
         match (self, other) {
             (Bool, Bool) | (Int, Int) | (Real, Real) | (String, String) => true,
             (BitVec(n), BitVec(m)) => n == m,
             (Array(kv), Array(kv2)) => kv == kv2,
             (Set(a), Set(b)) => a == b,
             (App(c, args), App(c2, args2)) => c == c2 && args == args2,
+            (Rec(i, args), Rec(i2, args2)) => i == i2 && args == args2,
             (Param(i), Param(i2)) => i == i2,
             _ => false,
         }
     }
 }
 
-impl<C: SmtContext + ?Sized> Eq for SortDesc<C> {}
+impl<C: SmtContext + ?Sized> Eq for FieldSort<C> {}
 
-impl<C: SmtContext + ?Sized> Hash for SortDesc<C> {
+impl<C: SmtContext + ?Sized> Hash for FieldSort<C> {
     fn hash<H: Hasher>(&self, h: &mut H) {
         std::mem::discriminant(self).hash(h);
         match self {
-            SortDesc::Bool | SortDesc::Int | SortDesc::Real | SortDesc::String => {}
-            SortDesc::BitVec(n) => n.hash(h),
-            SortDesc::Array(kv) => kv.hash(h),
-            SortDesc::Set(a) => a.hash(h),
-            SortDesc::App(c, args) => (c, args).hash(h),
-            SortDesc::Param(i) => i.hash(h),
+            FieldSort::Bool | FieldSort::Int | FieldSort::Real | FieldSort::String => {}
+            FieldSort::BitVec(n) => n.hash(h),
+            FieldSort::Array(kv) => kv.hash(h),
+            FieldSort::Set(a) => a.hash(h),
+            FieldSort::App(c, args) => (c, args).hash(h),
+            FieldSort::Rec(i, args) => (i, args).hash(h),
+            FieldSort::Param(i) => i.hash(h),
         }
     }
 }
 
-impl<C: SmtContext + ?Sized> Debug for SortDesc<C> {
+impl<C: SmtContext + ?Sized> Debug for FieldSort<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SortDesc::Bool => f.write_str("Bool"),
-            SortDesc::Int => f.write_str("Int"),
-            SortDesc::Real => f.write_str("Real"),
-            SortDesc::String => f.write_str("String"),
-            SortDesc::BitVec(n) => f.debug_tuple("BitVec").field(n).finish(),
-            SortDesc::Array(kv) => f.debug_tuple("Array").field(kv).finish(),
-            SortDesc::Set(a) => f.debug_tuple("Set").field(a).finish(),
-            SortDesc::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
-            SortDesc::Param(i) => f.debug_tuple("Param").field(i).finish(),
+            FieldSort::Bool => f.write_str("Bool"),
+            FieldSort::Int => f.write_str("Int"),
+            FieldSort::Real => f.write_str("Real"),
+            FieldSort::String => f.write_str("String"),
+            FieldSort::BitVec(n) => f.debug_tuple("BitVec").field(n).finish(),
+            FieldSort::Array(kv) => f.debug_tuple("Array").field(kv).finish(),
+            FieldSort::Set(a) => f.debug_tuple("Set").field(a).finish(),
+            FieldSort::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
+            FieldSort::Rec(i, args) => f.debug_tuple("Rec").field(i).field(args).finish(),
+            FieldSort::Param(i) => f.debug_tuple("Param").field(i).finish(),
         }
     }
 }

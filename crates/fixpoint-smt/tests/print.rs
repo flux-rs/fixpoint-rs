@@ -6,8 +6,8 @@ use std::num::NonZeroU32;
 use std::process::{Command, Stdio};
 
 use fixpoint_smt::{
-    DataCtorDef, DatatypeDecl, DatatypeDef, Dialect, Error, FunId, Lit, Names, Op, Quantifier,
-    SmtContext, SmtSort, SortDesc, TermArena, TermId,
+    DataCtorDef, DatatypeDef, Dialect, Error, FieldSort, FunId, Lit, Names, Op, Quantifier,
+    SmtContext, SmtSort, TermArena, TermId,
 };
 
 fn assert_str(a: &TermArena, t: TermId, names: &mut Names) -> String {
@@ -22,10 +22,6 @@ fn decls(a: &TermArena, names: &mut Names) -> String {
     String::from_utf8(out).unwrap()
 }
 
-fn sort(a: &mut TermArena, d: SortDesc<TermArena>) -> SmtSort {
-    a.sort(&d).unwrap()
-}
-
 /// `t_{i+1} = (+ t_i t_i)`: `2^n` leaves as a tree, `n` nodes as a DAG.
 fn doubling(a: &mut TermArena, mut t: TermId, n: usize) -> TermId {
     for _ in 0..n {
@@ -36,34 +32,32 @@ fn doubling(a: &mut TermArena, mut t: TermId, n: usize) -> TermId {
 
 /// A parametric list, then mutually recursive trees and forests; returns `List Int`, `nil` and `cons`.
 fn lists(a: &mut TermArena) -> (SmtSort, FunId, FunId) {
-    let decl = |hint, arity| DatatypeDecl { hint, arity };
-    let list = a.declare_datatypes(&[decl("List", 1)]).unwrap()[0];
-    let t0 = || SortDesc::Param(0);
+    let t0 = || FieldSort::Param(0);
+    let list_t0 = FieldSort::Rec(0, vec![t0()]);
     let nil = DataCtorDef {
         hint: "nil",
         fields: vec![],
     };
     let cons = DataCtorDef {
         hint: "cons",
-        fields: vec![("head", t0()), ("tail", SortDesc::App(list, vec![t0()]))],
+        fields: vec![("head", t0()), ("tail", list_t0)],
     };
-    let ctors = a
+    let [(list, ctors)] = a
         .define_datatypes(&[DatatypeDef {
-            datatype: list,
+            hint: "List",
+            arity: 1,
             ctors: vec![nil, cons],
         }])
         .unwrap()
-        .remove(0);
-    let list_int = SortDesc::App(list, vec![SortDesc::Int]);
-
-    let dts = a
-        .declare_datatypes(&[decl("Tree", 0), decl("Forest", 0)])
+        .try_into()
         .unwrap();
-    let tree_s = || SortDesc::App(dts[0], vec![]);
-    let forest_s = || SortDesc::App(dts[1], vec![]);
+    let list_int = FieldSort::App(list, vec![FieldSort::Int]);
+
+    let tree_s = || FieldSort::Rec(0, vec![]);
+    let forest_s = || FieldSort::Rec(1, vec![]);
     let node = DataCtorDef {
         hint: "node",
-        fields: vec![("kids", forest_s()), ("items", list_int.clone())],
+        fields: vec![("kids", forest_s()), ("items", list_int)],
     };
     let leaf = DataCtorDef {
         hint: "leaf",
@@ -75,24 +69,28 @@ fn lists(a: &mut TermArena) -> (SmtSort, FunId, FunId) {
     };
     let defs = [
         DatatypeDef {
-            datatype: dts[0],
+            hint: "Tree",
+            arity: 0,
             ctors: vec![node],
         },
         DatatypeDef {
-            datatype: dts[1],
+            hint: "Forest",
+            arity: 0,
             ctors: vec![leaf, grow],
         },
     ];
     a.define_datatypes(&defs).unwrap();
-    (sort(a, list_int), ctors[0].ctor, ctors[1].ctor)
+    let int = a.int_sort().unwrap();
+    let list_int = a.app_sort(list, &[int]).unwrap();
+    (list_int, ctors[0].ctor, ctors[1].ctor)
 }
 
 #[test]
 fn declarations() {
     let mut a = TermArena::new(Dialect::Z3);
     let obj_ctor = a.declare_sort("Obj").unwrap();
-    let obj = sort(&mut a, SortDesc::App(obj_ctor, vec![]));
-    let int = sort(&mut a, SortDesc::Int);
+    let obj = a.app_sort(obj_ctor, &[]).unwrap();
+    let int = a.int_sort().unwrap();
     let (list_int, nil, cons) = lists(&mut a);
     let f = a.declare_fun("f::<T>", &[int, obj], int).unwrap();
     // A definition, declared when first applied, and one never applied, never declared.
@@ -113,21 +111,21 @@ fn declarations() {
         Lit::string("say \"hi\" \\ λ").unwrap(),
     ];
     let lits: Vec<TermId> = lits.into_iter().map(|l| a.lit(l).unwrap()).collect();
-    let bv = |a: &mut TermArena, n| sort(a, SortDesc::BitVec(NonZeroU32::new(n).unwrap()));
+    let bv = |a: &mut TermArena, n| a.bitvec_sort(NonZeroU32::new(n).unwrap()).unwrap();
     let bv32 = bv(&mut a, 32);
     let b = a.declare_const("b", bv32).unwrap();
     let lit_sorts = [
         int,
         int,
-        sort(&mut a, SortDesc::Real),
+        a.real_sort().unwrap(),
         bv(&mut a, 8),
-        sort(&mut a, SortDesc::String),
+        a.string_sort().unwrap(),
     ];
-    let bool_sort = sort(&mut a, SortDesc::Bool);
+    let bool_sort = a.bool_sort().unwrap();
     let lits_f = a.declare_fun("lits", &lit_sorts, bool_sort).unwrap();
     let lits = a.app(lits_f, &lits).unwrap();
     let extract = a.op(Op::Extract(7, 0, b)).unwrap();
-    let array = sort(&mut a, SortDesc::array(SortDesc::Int, SortDesc::Int));
+    let array = a.array_sort(int, int).unwrap();
     let zero = a.lit(Lit::int(0)).unwrap();
     let k = a.op(Op::ConstArray(array, zero)).unwrap();
     let nil_int = a.instantiate(nil, list_int).unwrap();
@@ -156,7 +154,7 @@ fn declarations() {
 #[test]
 fn recursive_definition() {
     let mut a = TermArena::new(Dialect::Z3);
-    let int = sort(&mut a, SortDesc::Int);
+    let int = a.int_sort().unwrap();
     let d = a.declare_def("d", &[int], int).unwrap();
     let one = a.lit(Lit::int(1)).unwrap();
     let r = a.apply_def::<Error>(d, &[one], |a, ps| {
@@ -179,7 +177,7 @@ fn recursive_definition() {
 #[test]
 fn sharing() {
     let mut a = TermArena::new(Dialect::Z3);
-    let int = sort(&mut a, SortDesc::Int);
+    let int = a.int_sort().unwrap();
     let c = a.declare_const("c", int).unwrap();
     let d = a.declare_const("d", int).unwrap();
     let mut names = Names::default();
@@ -237,7 +235,7 @@ fn sharing() {
 #[test]
 fn definition_applied_many_times() {
     let mut a = TermArena::new(Dialect::Z3);
-    let int = sort(&mut a, SortDesc::Int);
+    let int = a.int_sort().unwrap();
     let d = a.declare_def("d", &[int], int).unwrap();
     let zero = a.lit(Lit::int(0)).unwrap();
     let mut names = Names::default();
@@ -262,7 +260,7 @@ fn definition_applied_many_times() {
 #[test]
 fn degenerate_operators() {
     let mut a = TermArena::new(Dialect::Z3);
-    let bool_sort = sort(&mut a, SortDesc::Bool);
+    let bool_sort = a.bool_sort().unwrap();
     let p = a.declare_const("p", bool_sort).unwrap();
     let cases = [
         (a.op(Op::And(&[])).unwrap(), "true"),
@@ -279,17 +277,16 @@ fn degenerate_operators() {
 #[test]
 fn datatype_field_sorts() {
     let mut a = TermArena::new(Dialect::Z3);
-    let decl = |hint, arity| DatatypeDecl { hint, arity };
     // A field over a theory sort applied to its own datatype and a parameter. Only printed: cvc5 accepts such
     // nested recursion only with `--dt-nested-rec`.
-    let tree = a.declare_datatypes(&[decl("Tree", 1)]).unwrap()[0];
-    let kids = SortDesc::array(SortDesc::Int, SortDesc::App(tree, vec![SortDesc::Param(0)]));
+    let kids = FieldSort::array(FieldSort::Int, FieldSort::Rec(0, vec![FieldSort::Param(0)]));
     let node = DataCtorDef {
         hint: "node",
-        fields: vec![("kids", kids), ("val", SortDesc::Param(0))],
+        fields: vec![("kids", kids), ("val", FieldSort::Param(0))],
     };
     let def = DatatypeDef {
-        datatype: tree,
+        hint: "Tree",
+        arity: 1,
         ctors: vec![
             DataCtorDef {
                 hint: "leaf",
@@ -298,30 +295,30 @@ fn datatype_field_sorts() {
             node,
         ],
     };
-    a.define_datatypes(&[def]).unwrap();
-    sort(&mut a, SortDesc::App(tree, vec![SortDesc::Int]));
+    let tree = a.define_datatypes(&[def]).unwrap()[0].0;
+    let int = a.int_sort().unwrap();
+    a.app_sort(tree, &[int]).unwrap();
 
-    // Errors, which define nothing: a parameter the datatype doesn't have, datatypes at the wrong number of
-    // sorts.
-    let other = a.declare_datatypes(&[decl("Other", 0)]).unwrap()[0];
-    let def = |hint, d: Option<SortDesc<_>>| DatatypeDef {
-        datatype: other,
+    // Errors, which define nothing: a parameter the datatype doesn't have, a datatype not being defined, and
+    // datatypes at the wrong number of sorts.
+    let other = |hint, fs: Option<FieldSort<_>>| DatatypeDef {
+        hint: "Other",
+        arity: 0,
         ctors: vec![DataCtorDef {
             hint,
-            fields: d.into_iter().map(|d| ("f", d)).collect(),
+            fields: fs.into_iter().map(|fs| ("f", fs)).collect(),
         }],
     };
-    let no_param = a.define_datatypes(&[def("bad", Some(SortDesc::Param(0)))]);
+    let no_param = a.define_datatypes(&[other("bad", Some(FieldSort::Param(0)))]);
     assert!(matches!(no_param, Err(Error::NoSuchParam(_, 0))));
+    let no_datatype = a.define_datatypes(&[other("bad", Some(FieldSort::Rec(1, vec![])))]);
+    assert!(matches!(no_datatype, Err(Error::NoSuchRec(_, 1))));
     let own_arity =
-        a.define_datatypes(&[def("bad", Some(SortDesc::App(other, vec![SortDesc::Int])))]);
+        a.define_datatypes(&[other("bad", Some(FieldSort::Rec(0, vec![FieldSort::Int])))]);
     assert!(matches!(own_arity, Err(Error::WrongArity(_, 0, 1))));
-    let tree_arity = a.define_datatypes(&[def("bad", Some(SortDesc::App(tree, vec![])))]);
+    let tree_arity = a.define_datatypes(&[other("bad", Some(FieldSort::App(tree, vec![])))]);
     assert!(matches!(tree_arity, Err(Error::WrongArity(_, 1, 0))));
-    // A parameter is only for the field of a datatype.
-    assert!(matches!(a.sort(&SortDesc::Param(0)), Err(Error::Param(0))));
-    a.define_datatypes(&[def("mk", None)]).unwrap();
-    sort(&mut a, SortDesc::App(other, vec![]));
+    a.define_datatypes(&[other("mk", None)]).unwrap();
     assert_eq!(
         decls(&a, &mut Names::default()),
         "(declare-datatypes ((Tree$0 1)) ((par ($T0) ((leaf$1) (node$2 (kids$3 (Array Int (Tree$0 $T0))) \
@@ -334,35 +331,30 @@ fn datatype_field_sorts() {
 fn sort_arity() {
     let mut a = TermArena::new(Dialect::Z3);
     let obj = a.declare_sort("Obj").unwrap();
-    let r = a.sort(&SortDesc::App(obj, vec![SortDesc::Int]));
+    let int = a.int_sort().unwrap();
+    let r = a.app_sort(obj, &[int]);
     assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
-    let boxed = a
-        .declare_datatypes(&[DatatypeDecl {
-            hint: "Box",
-            arity: 1,
-        }])
-        .unwrap()[0];
     let def = DatatypeDef {
-        datatype: boxed,
+        hint: "Box",
+        arity: 1,
         ctors: vec![DataCtorDef {
             hint: "mk",
-            fields: vec![("get", SortDesc::Param(0))],
+            fields: vec![("get", FieldSort::Param(0))],
         }],
     };
-    a.define_datatypes(&[def]).unwrap();
-    for args in [vec![], vec![SortDesc::Int, SortDesc::Int]] {
-        let n = args.len();
-        let r = a.sort(&SortDesc::array(SortDesc::Int, SortDesc::App(boxed, args)));
-        assert!(matches!(r, Err(Error::WrongArity(_, 1, m)) if m == n));
+    let boxed = a.define_datatypes(&[def]).unwrap()[0].0;
+    for args in [vec![], vec![int, int]] {
+        let r = a.app_sort(boxed, &args);
+        assert!(matches!(r, Err(Error::WrongArity(_, 1, m)) if m == args.len()));
     }
-    a.sort(&SortDesc::App(boxed, vec![SortDesc::App(obj, vec![])]))
-        .unwrap();
+    let obj = a.app_sort(obj, &[]).unwrap();
+    a.app_sort(boxed, &[obj]).unwrap();
 }
 
 #[test]
 fn solvers_accept_output() {
     let mut a = TermArena::new(Dialect::Z3);
-    let int = sort(&mut a, SortDesc::Int);
+    let int = a.int_sort().unwrap();
     let (list_int, _, cons) = lists(&mut a);
     let f = a.declare_fun("f", &[int], int).unwrap();
     let c = a.declare_const("c", int).unwrap();
@@ -462,7 +454,8 @@ fn solvers_accept_output() {
 fn sets() {
     let script = |dialect| {
         let mut a = TermArena::new(dialect);
-        let set = sort(&mut a, SortDesc::Set(Box::new(SortDesc::Int)));
+        let int = a.int_sort().unwrap();
+        let set = a.set_sort(int).unwrap();
         let s = a.declare_const("s", set).unwrap();
         let x = a.lit(Lit::int(1)).unwrap();
         let empty = a.op(Op::SetEmpty(set)).unwrap();

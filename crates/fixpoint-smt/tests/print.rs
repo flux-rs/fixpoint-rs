@@ -176,10 +176,6 @@ fn declarations() {
         a.instantiate(nil, int),
         Err(Error::NotAnInstance(_))
     ));
-    assert!(matches!(
-        a.instantiate(f_decl, list_int),
-        Err(Error::NotAnInstance(_))
-    ));
     let empty = a.app(nil_int, &[]).unwrap();
     let l = a.app(cons, &[k, empty]).unwrap();
     let is_cons = a.tester(cons, l).unwrap();

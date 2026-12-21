@@ -1,6 +1,7 @@
 //! [`TermArena`]: the [`SmtContext`] of the process backends.
 
 use std::num::NonZeroU32;
+use std::rc::Rc;
 
 use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -10,6 +11,8 @@ use crate::cx::{
     SmtContext,
 };
 use crate::{Dialect, Error, Result, check_arity, sanitize_hint};
+
+mod consts;
 
 /// A term of a [`TermArena`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -22,6 +25,10 @@ pub struct SmtSort(u32);
 /// A function of a [`TermArena`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct FunId(u32);
+
+/// A constant of a [`TermArena`], declared or bound by a quantifier: its index among them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct ConstId(u32);
 
 /// A declared sort symbol of a [`TermArena`]: an uninterpreted sort or a datatype.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -49,6 +56,8 @@ pub(crate) enum TermKind {
     Op(&'static str, Box<[TermId]>),
     App(Head, Box<[TermId]>),
     Quant(Quantifier, Box<[TermId]>, TermId, Box<[Box<[TermId]>]>),
+    /// A function term at its function sort, printed as the term.
+    At(TermId, SmtSort),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -65,6 +74,8 @@ pub(crate) enum SortKind {
     /// An uninterpreted sort or a datatype, by index in `TermArena::sort_ctors`.
     Ctor(u32, Box<[SmtSort]>),
     Param(u32),
+    /// The function sort from the second sort to the third, printed as the first, `Fn`.
+    Func(SmtSort, SmtSort, SmtSort),
 }
 
 #[derive(Debug)]
@@ -101,6 +112,7 @@ pub(crate) fn for_each_child(kind: &TermKind, mut f: impl FnMut(TermId, bool)) {
     match kind {
         TermKind::Lit(_) | TermKind::Var(..) => {}
         TermKind::Op(_, args) | TermKind::App(_, args) => args.iter().for_each(|&a| f(a, false)),
+        TermKind::At(t, _) => f(*t, false),
         TermKind::Quant(_, _, body, patterns) => {
             f(*body, false);
             patterns.iter().flatten().for_each(|&p| f(p, true));
@@ -146,6 +158,14 @@ pub struct TermArena {
     pub(crate) decls: Vec<Decl>,
     /// The instances of constructors, from [`SmtContext::instantiate`].
     instances: FxHashMap<(FunId, SmtSort), FunId>,
+    /// The uninterpreted sort of function values, once used.
+    fn_sort: Option<SmtSort>,
+    /// The `apply` function of each pair of encoded argument and result sorts, once used.
+    applies: FxHashMap<(SmtSort, SmtSort), FunId>,
+    /// The `inst` function of each encoded sort, from polymorphic values to their instances at it, once used.
+    insts: FxHashMap<SmtSort, FunId>,
+    /// The declared constants, and the variables of the quantifiers being built.
+    consts: Vec<Rc<consts::ConstDecl>>,
     next_symbol: u32,
 }
 
@@ -160,32 +180,16 @@ impl TermArena {
             funs: Vec::new(),
             decls: Vec::new(),
             instances: FxHashMap::default(),
+            fn_sort: None,
+            applies: FxHashMap::default(),
+            insts: FxHashMap::default(),
+            consts: Vec::new(),
             next_symbol: 0,
         }
     }
 
-    /// A quantifier over `vars`, given by hint and ground sort, as each quantifier over sorts with no parameters
-    /// will be. `body` builds the body and multi-patterns over the bound variables.
-    #[expect(dead_code, reason = "`SmtContext::quant` isn't written yet")]
-    #[allow(clippy::type_complexity)]
-    fn quant_ground<E: From<Error>>(
-        &mut self,
-        q: Quantifier,
-        vars: &[(&str, SmtSort)],
-        body: impl FnOnce(&mut Self, &[TermId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
-    ) -> Result<TermId, E> {
-        let vars: Vec<TermId> = vars.iter().map(|&(h, s)| self.var(h, s)).collect();
-        let (body, patterns) = body(self, &vars)?;
-        if vars.is_empty() {
-            return Ok(body);
-        }
-        let patterns = patterns.into_iter().map(Into::into).collect();
-        Ok(self.intern(TermKind::Quant(q, vars.into(), body, patterns)))
-    }
-
-    /// Declares the ground function `hint` from `params` to `ret`, as each instance of a declaration will be.
-    #[expect(dead_code, reason = "`SmtContext::instance` isn't written yet")]
-    fn declare_ground(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> FunId {
+    /// Declares the function `hint` from `params` to `ret`.
+    fn declare_fun(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> FunId {
         let f = self.push_fun(hint, "f", FunKind::Declared(params.into(), ret));
         self.decls.push(Decl::Fun(f));
         f
@@ -305,7 +309,7 @@ impl SmtContext for TermArena {
     type Sort = SmtSort;
     type SortCtor = SortCtorId;
     type Fun = FunId;
-    type Const = FunId;
+    type Const = ConstId;
     type Def = DefId;
 
     fn bool_sort(&mut self) -> Result<SmtSort> {
@@ -344,8 +348,7 @@ impl SmtContext for TermArena {
     }
 
     fn func_sort(&mut self, arg: SmtSort, ret: SmtSort) -> Result<SmtSort> {
-        let _ = (arg, ret);
-        todo!()
+        Ok(self.func(arg, ret))
     }
 
     fn app_sort(&mut self, c: SortCtorId, args: &[SmtSort]) -> Result<SmtSort> {
@@ -398,24 +401,24 @@ impl SmtContext for TermArena {
         Ok(result)
     }
 
-    fn declare_const(&mut self, hint: &str, params: u32, sort: FieldSort<Self>) -> Result<FunId> {
-        let _ = (hint, params, sort);
-        todo!()
+    /// One declared constant: of its sort if it is ground, of `Fn` if it is polymorphic.
+    fn declare_const(&mut self, hint: &str, params: u32, sort: FieldSort<Self>) -> Result<ConstId> {
+        self.push_const(hint, params, &sort, false)
     }
 
-    fn instance(&mut self, c: FunId, inst: &[SmtSort]) -> Result<TermId> {
-        let _ = (c, inst);
-        todo!()
+    /// A polymorphic constant at a function sort is its value; at another sort `S`, it is `inst_S` of its value.
+    fn instance(&mut self, c: ConstId, inst: &[SmtSort]) -> Result<TermId> {
+        self.const_instance(c, inst)
     }
 
-    fn value(&mut self, c: FunId) -> Result<TermId> {
-        let _ = c;
-        todo!()
+    fn value(&mut self, c: ConstId) -> Result<TermId> {
+        Ok(self.const_value(c))
     }
 
+    /// Each argument through the `apply` function of the encoded argument and result sorts. A function taken out of
+    /// an array or a datatype can't be applied: its sort isn't known.
     fn apply(&mut self, fun: TermId, args: &[TermId]) -> Result<TermId> {
-        let _ = (fun, args);
-        todo!()
+        args.iter().try_fold(fun, |f, &arg| self.apply_one(f, arg))
     }
 
     fn declare_def(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> Result<DefId> {
@@ -449,7 +452,11 @@ impl SmtContext for TermArena {
             FunKind::Building => return Err(Error::Recursive(slot.0.to_string()).into()),
             kind => slot.1 = kind,
         }
-        Ok(self.app(f, args)?)
+        let t = self.app(f, args)?;
+        match self.fun(f).1 {
+            FunKind::Defined(_, ret, _) => Ok(self.at(t, ret)),
+            _ => Ok(t),
+        }
     }
 
     fn lit(&mut self, lit: Lit) -> Result<TermId> {
@@ -477,7 +484,15 @@ impl SmtContext for TermArena {
             Op::SetEmpty(s) => TermKind::App(builtin(&[], Some(s)), [].into()),
             _ => TermKind::Op(op.name(), op.args().into()),
         };
-        Ok(self.intern(kind))
+        let t = self.intern(kind);
+        // A conditional of two functions of the same sort is one of that sort.
+        match op {
+            Op::Ite(_, a, b) => match self.func_sort_of(a) {
+                Some(s) if self.func_sort_of(b) == Some(s) => Ok(self.at(t, s)),
+                _ => Ok(t),
+            },
+            _ => Ok(t),
+        }
     }
 
     fn app(&mut self, f: FunId, args: &[TermId]) -> Result<TermId> {
@@ -509,13 +524,22 @@ impl SmtContext for TermArena {
         Ok(self.intern(TermKind::App(Head::Tester(ctor), [t].into())))
     }
 
+    /// Binds a variable for each variable, of its sort if it is ground, of `Fn` if it is polymorphic. The variables
+    /// are forgotten once the quantifier is built.
     fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
         vars: &[(&str, u32, FieldSort<Self>)],
-        body: impl FnOnce(&mut Self, &[FunId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
+        body: impl FnOnce(&mut Self, &[ConstId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
     ) -> Result<TermId, E> {
-        let _ = (q, vars, body);
-        todo!()
+        let start = self.consts.len();
+        let mut consts = Vec::new();
+        for (hint, params, sort) in vars {
+            consts.push(self.push_const(hint, *params, sort, true)?);
+        }
+        let built =
+            body(self, &consts).map(|(body, patterns)| self.quantifier(q, &consts, body, patterns));
+        self.consts.truncate(start);
+        built
     }
 }

@@ -52,10 +52,6 @@ fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
 
 /// The safe files of the suite that aren't proved safe yet, with what they wait for.
 const NOT_PROVED_YET: &[(&str, &str)] = &[
-    (
-        "pos/bitv.smt2",
-        "its last query takes z3 27s and cvc5 6s, past the timeout",
-    ),
     ("pos/hof_qual.smt2", "function sorts (L6)"),
     ("pos/scrape00.smt2", "scraping (F5)"),
     ("pos/scrape01.smt2", "scraping (F5)"),
@@ -64,8 +60,14 @@ const NOT_PROVED_YET: &[(&str, &str)] = &[
     ("pos/wild_lits01.smt2", "wildcard qualifiers (F6)"),
 ];
 
+/// The safe files of the suite that cvc5 doesn't prove safe, though z3 does, with why.
+const NOT_PROVED_BY_CVC5: &[(&str, &str)] = &[(
+    "pos/bitv.smt2",
+    "its last query takes cvc5 6s, past the timeout",
+)];
+
 /// Every file of the suite with a verdict, solved on both solvers. No unsafe file is proved safe, and the safe files
-/// that aren't proved are those of [`NOT_PROVED_YET`].
+/// that aren't proved are those of [`NOT_PROVED_YET`], and for cvc5 those of [`NOT_PROVED_BY_CVC5`].
 #[test]
 fn corpus() {
     let mut wrong = Vec::new();
@@ -76,8 +78,10 @@ fn corpus() {
             .strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/horn"))
             .unwrap();
         let name = name.to_str().unwrap();
-        let not_proved = NOT_PROVED_YET.iter().any(|&(n, _)| n == name);
+        let listed = |list: &[(&str, &str)]| list.iter().any(|&(n, _)| n == name);
         for dialect in [Dialect::Z3, Dialect::Cvc5] {
+            let not_proved =
+                listed(NOT_PROVED_YET) || (dialect == Dialect::Cvc5 && listed(NOT_PROVED_BY_CVC5));
             let got = verdict(&task, dialect);
             let ok = match &got {
                 Ok(got) => *got == (safe && !not_proved),

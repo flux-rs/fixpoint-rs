@@ -22,7 +22,7 @@ mod test_util;
 #[allow(unsafe_code)]
 mod z3;
 
-pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
+pub use arena::{ConstId, DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
 #[cfg(feature = "cvc5-api")]
 pub use cvc5::{Cvc5Const, Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
 pub use cx::{DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, Op, Quantifier, SmtContext};
@@ -62,6 +62,9 @@ pub enum Error {
     /// A declared sort applied to the wrong number of sorts: its name, its arity and the number of sorts.
     #[error("sort `{0}` takes {1} arguments, not {2}")]
     WrongArity(String, u32, usize),
+    /// [`SmtContext::apply`] of a term that isn't a function of a known sort, e.g. one taken out of an array.
+    #[error("application of a term that isn't a function of a known sort")]
+    NotAFunction,
     /// A bound variable used outside its binders.
     #[error("variable `{0}` is used outside its binder")]
     Unbound(String),

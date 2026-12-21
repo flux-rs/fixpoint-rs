@@ -24,7 +24,7 @@ mod z3;
 
 pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
 #[cfg(feature = "cvc5-api")]
-pub use cvc5::{Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
+pub use cvc5::{Cvc5Const, Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
 pub use cx::{DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, Op, Quantifier, SmtContext};
 pub use print::Names;
 pub use process::{Dialect, ProcessConfig, ProcessSolver};

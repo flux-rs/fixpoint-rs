@@ -132,10 +132,11 @@ constant of a function sort, polymorphic or not, is one value shared by all its 
 constant of another sort is a value of the uninterpreted sort too, and its instance at `S` is an uninterpreted
 function of it, one per encoded sort `S`. `quant` takes its variables' sorts over sort parameters too, gives the body
 constants, used through `instance` and `value`, and binds each once. So the `exists` of a cube quantifies its
-binders, polymorphic or not, at their schemes. z3 implements this: a function sort and the sort of polymorphic values
-are one sort `Fn`, a function sort with the id of its argument and result sorts, and a function term carries that id,
-so a function taken out of an array or a datatype can't be applied. The other backends' `declare_const`, `instance`,
-`value`, `apply`, `func_sort` and `quant` aren't written yet: they are `todo!()`.
+binders, polymorphic or not, at their schemes. z3 and cvc5 implement this: a function sort and the sort of polymorphic
+values are one sort `Fn`, a function sort with the id of its argument and result sorts, and a function term carries
+that id, so a function taken out of an array or a datatype can't be applied. cvc5 binds a quantifier's variables as
+bound variables, not constants. The `TermArena`'s `declare_const`, `instance`, `value`, `apply`, `func_sort` and `quant`
+aren't written yet: they are `todo!()`.
 
 In fixpoint-lang the variable of a constraint's `forall` and a kvar's parameter may be polymorphic, written `(func n
 ..)`. Each use of the variable is at an instance, inferred as a global's is, except as an argument of a kvar at a

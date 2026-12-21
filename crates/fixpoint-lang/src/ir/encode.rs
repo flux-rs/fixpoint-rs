@@ -107,15 +107,15 @@ type Datatype<C> = (
 struct Scope<'e, C: SmtContext> {
     /// The terms of the local binders, innermost last: `Bound(n)` is the `n`th from the end.
     locals: Vec<C::Term>,
-    /// The sorts at which the sort parameters `@(n)` are instantiated.
-    params: Vec<C::Sort>,
+    /// The sorts at which the sort parameters `@(n)` are instantiated, which have no sort parameters.
+    params: Vec<Sort>,
     /// The terms of the `forall` variables. `None` in a closed body, such as a qualifier's.
     env: Option<&'e Env<Arena, C>>,
 }
 
 impl<C: SmtContext> Scope<'_, C> {
     /// Returns the scope of a closed body whose parameters are `locals`.
-    fn closed(locals: Vec<C::Term>, params: Vec<C::Sort>) -> Self {
+    fn closed(locals: Vec<C::Term>, params: Vec<Sort>) -> Self {
         Scope {
             locals,
             params,
@@ -249,6 +249,11 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         let sort = self.sort_at(s, &[], cx)?;
         self.sorts.insert(s, sort);
         Ok(sort)
+    }
+
+    /// Encodes each of `sorts`, which have no sort parameters.
+    fn encode_sorts(&mut self, sorts: &[Sort], cx: &mut C) -> Result<Vec<C::Sort>, EncodeError> {
+        sorts.iter().map(|&s| self.encode_sort(s, cx)).collect()
     }
 
     /// Encodes `s`, with its sort parameters `@(n)` instantiated at `inst`.
@@ -503,9 +508,10 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             }
             NodeKind::Lam(_) => return unsupported("a lambda", span),
             NodeKind::Quant(q, binders) => {
+                let inst = self.encode_sorts(&scope.params, cx)?;
                 let mut vars = Vec::new();
                 for b in arena.binders(binders) {
-                    vars.push((b.name.as_str(), self.sort_at(b.sort, &scope.params, cx)?));
+                    vars.push((b.name.as_str(), self.sort_at(b.sort, &inst, cx)?));
                 }
                 let q = match q {
                     Quantifier::Forall => SmtQuantifier::Forall,
@@ -543,9 +549,10 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     ) -> Result<C::Term, EncodeError> {
         let arena = self.arena;
         let span = Some(arena.span(e));
+        let params = self.encode_sorts(&scope.params, cx)?;
         let mut sorts = Vec::new();
         for &s in arena.sorts(inst) {
-            sorts.push(self.sort_at(s, &scope.params, cx)?);
+            sorts.push(self.sort_at(s, &params, cx)?);
         }
         let g = arena.global(global);
         let arity = match g.kind {
@@ -734,7 +741,7 @@ impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {
             let Some(s) = su.get(n) else {
                 return Err(EncodeError::UnboundSortParam(n));
             };
-            params.push(self.encode_sort(s, cx)?);
+            params.push(s);
         }
         self.encode_expr(q.body, &mut Scope::closed(args.to_vec(), params), cx)
     }

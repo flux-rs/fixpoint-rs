@@ -30,7 +30,7 @@ pub use print::Names;
 pub use process::{Dialect, ProcessConfig, ProcessSolver};
 pub use solver::{SatResult, Solver, Term};
 #[cfg(feature = "z3-api")]
-pub use z3::{Z3Cx, Z3Fun, Z3Solver, Z3Sort, Z3SortCtor, Z3Term};
+pub use z3::{Z3Const, Z3Cx, Z3Fun, Z3Solver, Z3Sort, Z3SortCtor, Z3Term};
 
 /// Errors of this crate.
 #[derive(Debug, thiserror::Error)]

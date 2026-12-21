@@ -127,3 +127,38 @@ fn api_conflicts() {
         );
     }
 }
+
+/// A kvar's parameter may be polymorphic, of a function sort or of another, and its argument is passed whole: the
+/// equality of the eliminated kvar's cube holds at every instance, so what holds of `f` at `Bool` holds of `g`.
+#[test]
+#[cfg(feature = "z3-api")]
+fn polymorphic_kvar_param() {
+    let task = |head: &str| {
+        format!(
+            "(var $k ((func 1 (@(0)) @(0)) (func 1 () (Array Int @(0)))))
+             (constraint
+               (and
+                 (forall ((f (func 1 (@(0)) @(0))))
+                   (forall ((d (func 1 () (Array Int @(0)))))
+                     (=> (and ((= (f 1) 1)) ((= (f true) true)) ((select d 0)))
+                       ($k f d))))
+                 (forall ((g (func 1 (@(0)) @(0))))
+                   (forall ((e (func 1 () (Array Int @(0)))))
+                     (=> ($k g e) {head})))))"
+        )
+    };
+    let safe = task("(and ((= (g true) true)) ((select e 0)))");
+    assert_eq!(
+        fixpoint_stdin(&["--api"], safe.as_bytes()),
+        (0, "safe\n".into())
+    );
+    for head in [
+        "((= (g false) false))",
+        "((select e 1))",
+        "((= (select e 0) 1))",
+    ] {
+        let (code, out) = fixpoint_stdin(&["--api"], task(head).as_bytes());
+        assert_eq!(code, 1, "{head}: {out}");
+        assert!(out.starts_with("unsafe\n"), "{head}: {out}");
+    }
+}

@@ -468,6 +468,23 @@ pub(crate) trait FieldResolver<C: SmtContext + ?Sized> {
     fn param(&self, cx: &mut C, i: u32) -> Result<C::Sort>;
 }
 
+/// The sorts of an instance of the constant `hint`: its parameter `n` at `inst[n]`, and no datatype being defined.
+pub(crate) struct InstResolver<'a, C: SmtContext + ?Sized> {
+    pub hint: &'a str,
+    pub inst: &'a [C::Sort],
+}
+
+impl<C: SmtContext + ?Sized> FieldResolver<C> for InstResolver<'_, C> {
+    fn rec(&self, _: &mut C, i: usize, _: &[C::Sort]) -> Result<C::Sort> {
+        Err(Error::NoSuchRec(self.hint.to_string(), i))
+    }
+
+    fn param(&self, _: &mut C, i: u32) -> Result<C::Sort> {
+        let param = self.inst.get(i as usize).copied();
+        param.ok_or_else(|| Error::NoSuchParam(self.hint.to_string(), i))
+    }
+}
+
 impl<C: SmtContext + ?Sized> Clone for FieldSort<C> {
     fn clone(&self) -> Self {
         match self {

@@ -79,7 +79,8 @@ impl<'id> Solver for Z3Solver<'id> {
 
     fn check_assuming(&mut self, assumptions: &[Z3Term<'id>]) -> Result<SatResult> {
         let n = len(assumptions);
-        let ts = assumptions.as_ptr().cast();
+        let ts = super::asts(assumptions);
+        let ts = ts.as_ptr();
         let r = ffi!(self.cx, Z3_solver_check_assumptions(self.solver, n, ts));
         self.cx.check(Some(()))?;
         Ok(match r {

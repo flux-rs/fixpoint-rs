@@ -53,7 +53,9 @@ is kept and reused: there the clones are in `src/`, flux's build in `flux-dist/s
    writing a prettified copy, takes most of the time and on some modules hangs. A module that others of its group
    import is then checked again without `--save`, as LH's tests check it, to write the interface they need.
 2. **Convert.** The flux and tock query is kept as `.lf.smt2`, with the source paths in its comments made relative:
-   `flux/` and `tock/` for the clones, `~/` for the home directory. The LH query is kept as `.fq`, as LH wrote it, and
+   `flux/` and `tock/` for the clones, `~/` for the home directory, and with the options that flux passes LF on its
+   command line, `--allowho` and `--allowhoqs`, written first as `(fixpoint "--allowho")` and
+   `(fixpoint "--allowhoqs")`, so LF solves it as flux does. The LH query is kept as `.fq`, as LH wrote it, and
    fq2horn converts it to the Horn syntax, as `.lf.smt2` (see `fq2horn.hs` for how; a query that needs PLE is left
    out). `lf2smt.py` rewrites the Horn query in our syntax, as `.smt2`, with the rewrites `tests/horn/README.md`
    lists. A form it doesn't know is an error, so no file is half-converted. The LH files are gzipped, without a time

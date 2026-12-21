@@ -180,15 +180,21 @@ def dump_tock(work, sysroot):
             shutil.copy(q, work / 'tock/dump' / crate)
 
 
+# The options flux passes LF on its command line (`Task::run` in flux's lib/liquid-fixpoint/src/lib.rs) that change
+# what a query means, which the queries it dumps don't have; the others only choose its input, output and solver.
+FLUX_OPTIONS = '(fixpoint "--allowho")\n(fixpoint "--allowhoqs")\n'
+
+
 def convert(work, corpus, rel):
-    """Keeps the query work/<corpus>/dump/rel, `<path>.smt2`, in LF's syntax as <corpus>/<path>.lf.smt2, and writes
-    it, converted, beside it, as <corpus>/<path>.smt2; returns the problem, if any. The original's comments name
-    source files: paths into the clones start with `flux/` or `tock/`, and paths into the home directory with `~/`."""
+    """Keeps the query work/<corpus>/dump/rel, `<path>.smt2`, in LF's syntax as <corpus>/<path>.lf.smt2, with
+    FLUX_OPTIONS first, and writes it, converted, beside it, as <corpus>/<path>.smt2; returns the problem, if any.
+    The original's comments name source files: paths into the clones start with `flux/` or `tock/`, and paths into
+    the home directory with `~/`."""
     dst = HERE / corpus / rel
     src = lf_twin(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     text = (work / corpus / 'dump' / rel).read_text().replace(f'{work}/src/', '').replace(f'{HOME}/', '~/')
-    src.write_text(text)
+    src.write_text(FLUX_OPTIONS + text)
     return lf2smt(src, dst)
 
 

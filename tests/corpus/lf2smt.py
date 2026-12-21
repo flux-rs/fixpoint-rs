@@ -173,7 +173,8 @@ OPTIONS = {
     '--allowhoqs': ['set-option', ':higher-order-qualifiers', 'true'],
     '--eliminate=none': ['set-option', ':eliminate-non-cut', 'false'],
 }
-# Options that don't change what the query means here. Higher-order values are always allowed. LF's `horn` and `some`
+# Options that don't change what the query means here. Higher-order values are always allowed, and `--allowho` is read
+# by `convert` instead: without it, LF drops the function-sorted parameters of kvars. LF's `horn` and `some`
 # elimination are what we do by default. The others choose how LF solves: which kvars it cuts, which binders it keeps,
 # which solver it runs and for how long. And with `--no-string-theory`, LF's strings are uninterpreted, where ours are
 # SMT-LIB's: a query that holds with uninterpreted strings holds with SMT-LIB's.
@@ -254,8 +255,39 @@ def distinct_groups(items):
     return [['distinct', *xs] for xs in groups.values() if len(xs) > 1]
 
 
+def self_params(var):
+    """The number of self parameters of the kvar `var`, `(var $k (sort..))` or `(var $k (sort..) :self n)`: by default,
+    one if it has any parameters, as in LF."""
+    return int(var[4]) if var[3:4] == [':self'] else min(1, len(var[2]))
+
+
+def drop_function_params(items):
+    """`items` without the parameters of kvars whose sort is a function sort, except self parameters, and without
+    their arguments in the kvar's applications, as LF's `sanitizeWfC` and `dropDeadSubsts` drop them without
+    `--allowho`."""
+    keep = {}
+    for it in items:
+        if it[:1] == ['var']:
+            n = self_params(it)
+            keep[it[1]] = [i for i, s in enumerate(it[2]) if i < n or not is_function_sort(s)]
+    return [['var', it[1], [it[2][i] for i in keep[it[1]]]] + it[3:] if it[:1] == ['var'] else drop_args(it, keep)
+            for it in items]
+
+
+def drop_args(e, keep):
+    """`e` with only the arguments `keep[k]` in each application of a kvar `k`."""
+    if not isinstance(e, list):
+        return e
+    if e and isinstance(e[0], str) and e[0] in keep:
+        args = e[1:]
+        return [e[0]] + [drop_args(args[i], keep) for i in keep[e[0]]]
+    return [drop_args(x, keep) for x in e]
+
+
 def convert(text):
     items = read(text)
+    if ['fixpoint', '"--allowho"'] not in items:
+        items = drop_function_params(items)
     # LF's `distinct` declares a constant, as `constant` does, which may declare it too, and makes it distinct from
     # the other `distinct` constants of its sort; here `declare-const` declares it, once, and our `distinct` items
     # make them distinct, after LF's last `distinct`.

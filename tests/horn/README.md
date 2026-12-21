@@ -8,8 +8,10 @@
   `neg/irregular_adt_00`, which only PLE uses.
 - LF's command-line options in `(fixpoint "--flag")` lines are rewritten as our options, `(set-option :name value)`,
   or removed: `--scrape=X` is `:scrape X`, `--allowhoqs` is `:higher-order-qualifiers true`, `--eliminate=none` is
-  `:eliminate-non-cut false`, `--eliminate=horn` and `--eliminate=some` are the default, and `--allowho` is not
-  needed (higher-order values are always allowed). `pos/constant` and `pos/icfp17-ex2` set `:padding scope` (PLAN.md
+  `:eliminate-non-cut false`, `--eliminate=horn` and `--eliminate=some` are the default, and `--allowho` is
+  removed, as higher-order values are always allowed here. Without `--allowho`, LF drops the parameters of each kvar
+  whose sort is a function sort (polymorphic ones included), except its self parameters, and their arguments in its
+  applications; the generated corpus drops them too. `pos/constant` and `pos/icfp17-ex2` set `:padding scope` (PLAN.md
   1.5). The generated corpus (`tests/corpus`) also drops the options that only choose how LF solves:
   `--non-lin-cuts`, `--auto-kuts`, `--no-env-reduction`, `--noslice`, `--explicit-kvars`, `--solver`, `--smtTimeout`
   and `--elimBound`; and `--no-string-theory`, as a query that holds with uninterpreted strings holds with SMT-LIB's.

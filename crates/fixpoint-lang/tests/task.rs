@@ -39,6 +39,14 @@ fn items() {
             "(qualif W ((a Int) (b# Str)) (= a b))",
             "(qualif W ((a Int) (b# Str)) (= a b))",
         ),
+        (
+            "(qualif Q ((v ?a) (xs (list ?a)) (y ?b)) (= v y))",
+            "(qualif Q ((v ?a) (xs (list ?a)) (y ?b)) (= v y))",
+        ),
+        (
+            "(qualif Q (par (A B) ((v A) (y (Pair ?c B)))) (= v y))",
+            "(qualif Q (par (A B) ((v A) (y (Pair ?c B)))) (= v y))",
+        ),
         ("(var $k ())", "(var $k () :self 0)"),
         ("(var $k (Int bool))", "(var $k (Int Bool) :self 1)"),
         (
@@ -179,6 +187,23 @@ fn errors() {
         (
             "(qualif Q (x Int) x)",
             "1:12: expected a binder `(x sort)`, found `x`",
+        ),
+        (
+            "(qualif Q ((v @(0))) true)",
+            "1:15: a qualifier's parameters can't have sort variables: name sort parameters with `par`, \
+             or write a hole such as `?a` for a sort to infer",
+        ),
+        (
+            "(qualif Q (par (A)) true)",
+            "1:11: expected `(par (T..) ((x sort)..))`",
+        ),
+        (
+            "(qualif Q (par (?a) ((v ?a))) true)",
+            "1:17: a sort parameter can't be named `?a`: `?` starts a hole",
+        ),
+        (
+            "(qualif Q (par (A) ((v (A Int)))) true)",
+            "1:24: the sort parameter `A` takes no arguments",
         ),
         ("(var k (Int))", "1:6: expected a kvar `$k`, found `k`"),
         ("(var $k Int)", "1:9: expected a list of sorts, found `Int`"),

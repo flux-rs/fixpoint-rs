@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rewrites a liquid-fixpoint Horn query, as flux and LF write it, in fixpoint-rs's syntax.
 
-Usage: lf2smt.py IN OUT [DIRECTIVE]
+Usage: lf2smt.py IN OUT [DIRECTIVE] [--infer]
 
 The rewrites are the ones tests/horn/README.md lists. A form this script doesn't know is an error (exit 2), so no
 query is silently half-converted. DIRECTIVE, e.g. `safe`, becomes the file's first line, `;@ safe`.
@@ -185,10 +185,37 @@ DROPPED_OPTIONS = {
 DROPPED_OPTION_PREFIXES = ('--solver=', '--smtTimeout=', '--elimBound=')
 
 
-def item(it):
+def atoms(s):
+    """The atoms of the sort `s`."""
+    return {s} if isinstance(s, str) else set().union(*map(atoms, s))
+
+
+def sort_vars(s):
+    """The largest `n` of the sort variables `@(n)` in the sort `s`, or -1 if none."""
+    if isinstance(s, str):
+        m = re.fullmatch(r'@\((\d+)\)', s)
+        return int(m.group(1)) if m else -1
+    return max((sort_vars(x) for x in s), default=-1)
+
+
+def qualifier(it, infer):
+    """LF's qualifier `it`. Its sort variables `@(n)` are named by `par`, `T0`, `T1` and so on, or, with `infer`,
+    are holes, `?0`, `?1` and so on."""
+    name, params, body = it[1], it[2], it[3]
+    n = 1 + max((sort_vars(p[1]) for p in params), default=-1)
+    names = [f'?{i}' if infer else f'T{i}' for i in range(n)]
+    if not infer and set(names) & set().union(*(atoms(p[1]) for p in params)):
+        raise Unsupported(f"a sort named like a sort parameter of qualifier `{name}`")
+    params = [[atom(p[0]), sort(p[1], names if n else None)] for p in params]
+    if n and not infer:
+        params = ['par', names, params]
+    return [['qualif', name, params, expr(body)]]
+
+
+def item(it, infer=False):
     head = it[0]
     if head == 'qualif':
-        return [['qualif', it[1], [[atom(p[0]), sort(p[1])] for p in it[2]], expr(it[3])]]
+        return qualifier(it, infer)
     if head == 'var':
         return [['var', it[1], [sort(s) for s in it[2]]] + it[3:]]
     if head == 'cut':
@@ -284,7 +311,8 @@ def drop_args(e, keep):
     return [drop_args(x, keep) for x in e]
 
 
-def convert(text):
+def convert(text, infer=False):
+    """The query `text`, in LF's syntax, in ours; with `infer`, the sort variables of its qualifiers are holes."""
     items = read(text)
     if ['fixpoint', '"--allowho"'] not in items:
         items = drop_function_params(items)
@@ -296,7 +324,7 @@ def convert(text):
     out = []
     for i, it in enumerate(items):
         if not (it[:1] == ['distinct'] and it[1] in constants):
-            out += [show_item(new) for new in item(it)]
+            out += [show_item(new) for new in item(it, infer)]
         if i == last:
             out += [show(group) for group in distinct_groups(items)]
     return '\n'.join(out) + '\n'
@@ -309,10 +337,14 @@ def show_item(it):
 
 
 def main():
-    src, dst = sys.argv[1], sys.argv[2]
-    directive = sys.argv[3] if len(sys.argv) > 3 else None
+    """`lf2smt.py src dst [directive] [--infer]`: converts the query `src` to `dst`, with `;@ directive` first if
+    given; with `--infer`, the sort variables of qualifiers are holes, as for LH's queries."""
+    infer = '--infer' in sys.argv[1:]
+    args = [a for a in sys.argv[1:] if a != '--infer']
+    src, dst = args[0], args[1]
+    directive = args[2] if len(args) > 2 else None
     try:
-        text = convert(open(src).read())
+        text = convert(open(src).read(), infer)
     except (Unsupported, IndexError, ValueError, TypeError) as e:
         print(f"{src}: unsupported: {e}", file=sys.stderr)
         sys.exit(2)

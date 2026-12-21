@@ -29,7 +29,8 @@ pub enum SortKind {
     Real,
     /// `String`.
     String,
-    /// A sort variable `@(n)`: the `n`th parameter of the enclosing polymorphic sort, qualifier or datatype.
+    /// A sort variable `@(n)`: the `n`th parameter of the enclosing polymorphic sort, qualifier or datatype. In a
+    /// datatype or qualifier, the parser makes them from the names of the parameters, which `par` declares.
     Var(u32),
     /// `(func params (args..) ret)`: a function from `args` to `ret`, polymorphic in the sort variables
     /// `@(0)..@(params - 1)`. With no `args`, a polymorphic constant of sort `ret`.

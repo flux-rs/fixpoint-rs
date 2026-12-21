@@ -143,10 +143,13 @@ impl ItemCx<'_> {
         Ok(())
     }
 
-    /// The resolve step: defaults the integer literals, and resolves the sorts of the nodes and of the instances of
-    /// globals, which must be closed. Run it once the item is checked.
+    /// The resolve step: defaults the integer literals, requires the holes to be inferred, and resolves the sorts of
+    /// the nodes, of the instances of globals and of the binders, which must be closed. Run it once the item is
+    /// checked.
     pub(crate) fn resolve_nodes(&mut self) -> Result<()> {
         self.default_lits()?;
+        self.check_holes()?;
+        self.resolve_binders();
         let mut sorts = mem::take(&mut self.node_sorts);
         let mut vars = mem::take(&mut self.node_vars);
         for (id, NodeSort { sort, span }) in sorts.iter_mut() {
@@ -162,6 +165,23 @@ impl ItemCx<'_> {
         Ok(())
     }
 
+    /// Resolves the sorts of the binders of quantifiers and `lam`s and of the variables of the constraint's
+    /// `forall`s, which only holes leave open, so [`ItemCx::check_holes`] has closed them.
+    fn resolve_binders(&mut self) {
+        let mut binders = mem::take(&mut self.node_binders);
+        for (_, binders) in binders.iter_mut() {
+            for binder in binders {
+                binder.sort = self.resolve(binder.sort);
+            }
+        }
+        self.node_binders = binders;
+        for var in self.forall_vars.clone() {
+            let sort = self.var(var).sort;
+            let sort = self.resolve(sort);
+            self.cx.arena.set_var_sort(var, sort);
+        }
+    }
+
     /// `sort` resolved, which must have no inference variables left: else an error at `span`.
     fn resolve_closed(&mut self, sort: Sort, span: Span) -> Result<Sort> {
         let sort = self.resolve(sort);
@@ -172,7 +192,7 @@ impl ItemCx<'_> {
     }
 
     /// Whether `sort` has inference variables.
-    fn has_vars(&self, sort: Sort) -> bool {
+    pub(crate) fn has_vars(&self, sort: Sort) -> bool {
         match self.sort_kind(sort) {
             SortKind::Var(_) => true,
             _ => (self.children(sort).into_iter()).any(|child| self.has_vars(child)),

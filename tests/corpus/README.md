@@ -58,7 +58,8 @@ is kept and reused: there the clones are in `src/`, flux's build in `flux-dist/s
    `(fixpoint "--allowhoqs")`, so LF solves it as flux does. The LH query is kept as `.fq`, as LH wrote it, and
    fq2horn converts it to the Horn syntax, as `.lf.smt2` (see `fq2horn.hs` for how; a query that needs PLE is left
    out). `lf2smt.py` rewrites the Horn query in our syntax, as `.smt2`, with the rewrites `tests/horn/README.md`
-   lists. A form it doesn't know is an error, so no file is half-converted. The LH files are gzipped, without a time
+   lists; in the LH queries, the sort variables of qualifiers are holes (`--infer`), not sort parameters. A form
+   it doesn't know is an error, so no file is half-converted. The LH files are gzipped, without a time
    stamp, so the same query gives the same bytes.
 
 At the end it prints each clone's commit and the queries that fq2horn or `lf2smt.py` can't convert. Its docstring

@@ -3,7 +3,7 @@
 (numeric Apple)
 (numeric Banana)
  
-(qualif Bar ((v @(0)) (z @(1))) (>= v z))
+(qualif Bar (par (T0 T1) ((v T0) (z T1))) (>= v z))
  
 (var $k1 (Apple Banana))
  

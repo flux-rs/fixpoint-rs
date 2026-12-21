@@ -120,6 +120,10 @@ impl<'a> Walker<'a> {
             (Some("distinct"), _) => {}
             (Some("var"), [_, _, sorts, ..]) => self.all(Walk::Sort, file.items(sorts)),
             (Some("qualif"), [_, _, binds, body]) => {
+                let binds = match file.items(binds) {
+                    [par, _, binds] if file.text(par) == "par" => binds,
+                    _ => binds,
+                };
                 self.all(Walk::Binders, file.items(binds));
                 self.one(Walk::Expr, body);
             }

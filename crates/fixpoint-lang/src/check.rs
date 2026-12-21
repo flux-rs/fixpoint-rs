@@ -21,7 +21,8 @@
 //!
 //! Names are resolved by the context, in three namespaces: sort constructors, globals ([`Global`](ir::Global)) and
 //! kvars. A sort may share its name with a global, as a datatype with its constructor. Parsed sorts become sorts of
-//! the arena by [`Context::lower_sort`] and [`Context::lower_scheme`].
+//! the arena as the item lowers them, which makes an inference variable of each hole `?a`, or, in a declaration, by
+//! [`Context::lower_sort`] and [`Context::lower_scheme`], where a hole is an error.
 //!
 //! Elaboration turns the parsed expressions of an item into nodes of the arena in three steps: check infers the
 //! sorts of each expression and records them, resolve resolves them once for the item, and build translates each
@@ -47,6 +48,7 @@ use std::ops::{Deref, DerefMut, Range};
 use ena::unify::InPlaceUnificationTable;
 use fixpoint_core as core;
 use fixpoint_data_structures::Idx;
+use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
 use crate::ir::{
@@ -55,6 +57,7 @@ use crate::ir::{
 use crate::symbol::Symbol;
 use crate::syntax::NodeId;
 use elab::{NodeMap, NodeSort, Var};
+use lower::Hole;
 
 /// The state of elaborating one task that outlives its items: the arena being built and the maps from names to its
 /// handles. It dereferences to its arena.
@@ -84,8 +87,11 @@ pub struct ItemCx<'a> {
     vars: InPlaceUnificationTable<SortVar>,
     /// The variables in scope where elaboration is.
     scope: scope::Scope,
+    /// The holes the item writes, by name, in the order it first writes them.
+    holes: IndexMap<Symbol, Hole>,
     /// The sort parameters `@(n)` the item may mention, those of a qualifier, none for other items: the domain
-    /// of each, the sorts it may be instantiated at, as the body needs.
+    /// of each, the sorts it may be instantiated at, as the body needs. Those named by `par` come first, and
+    /// generalizing the qualifier's holes adds the others ([`ItemCx::generalize`]).
     sort_params: Vec<Domain>,
     /// The sort of each node.
     node_sorts: NodeMap<NodeSort>,
@@ -198,6 +204,7 @@ impl<'a> ItemCx<'a> {
             cx,
             vars: InPlaceUnificationTable::new(),
             scope: scope::Scope::default(),
+            holes: IndexMap::default(),
             sort_params: vec![Domain::Any; sort_params as usize],
             node_sorts: NodeMap::new(nodes.clone()),
             node_vars: NodeMap::new(nodes.clone()),

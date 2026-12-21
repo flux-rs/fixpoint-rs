@@ -35,7 +35,7 @@ pub struct Item {
 /// The kinds of items.
 #[derive(Debug)]
 pub enum ItemKind {
-    /// `(qualif Name ((x sort)..) e)`
+    /// `(qualif Name ((x sort)..) e)`, or with sort parameters `(qualif Name (par (T..) ((x sort)..)) e)`.
     Qualifier(Qualifier),
     /// `(var $k (sort..))` or `(var $k (sort..) :self n)`
     KVar(KVarDecl),
@@ -59,10 +59,15 @@ pub enum ItemKind {
 }
 
 /// A qualifier: a template for the solutions of kvars.
+///
+/// The sorts of its parameters may mention its sort parameters, named by `par`, which the parser replaces: the `i`th
+/// by `@(i)`. Holes, `?a`, stay names: elaboration infers them, and generalizes those left open in the parameters.
 #[derive(Debug)]
 pub struct Qualifier {
     /// Its name.
     pub name: Ident,
+    /// Its sort parameters, named by `par`.
+    pub sort_params: Vec<Ident>,
     /// Its parameters.
     pub params: Vec<QualParam>,
     /// The body, over the parameters.
@@ -341,13 +346,32 @@ impl<'a> Parser<'a> {
         items.iter().map(parse).collect()
     }
 
-    /// The parts of `(qualif name params body)`.
+    /// The parts of `(qualif name params body)`, where `params` is `((x sort)..)` or `(par (T..) ((x sort)..))`.
     fn qualifier(&self, name: &SExpr, params: &'a SExpr, body: &'a SExpr) -> Result<Qualifier> {
-        let params = self.list_of(params, "a list of parameters `(x sort)`", |p| {
+        let name = self.ident(name)?;
+        let (sort_params, params) = match self.list(params) {
+            Some([par, rest @ ..]) if self.symbol(par) == Some(sym::par) => match rest {
+                [sort_params, params] => (self.sort_params(sort_params)?, params),
+                _ => {
+                    return Err(Error::new(
+                        params.span,
+                        "expected `(par (T..) ((x sort)..))`",
+                    ));
+                }
+            },
+            _ => (Vec::new(), params),
+        };
+        let mut params = self.list_of(params, "a list of parameters `(x sort)`", |p| {
             self.qual_param(p)
         })?;
+        for param in &mut params {
+            let msg = "a qualifier's parameters can't have sort variables: name sort parameters with `par`, \
+                       or write a hole such as `?a` for a sort to infer";
+            bind_params(&mut param.binder.sort, &sort_params, msg)?;
+        }
         Ok(Qualifier {
-            name: self.ident(name)?,
+            name,
+            sort_params,
             params,
             body: self.expr(body)?,
         })
@@ -419,7 +443,8 @@ impl<'a> Parser<'a> {
             ));
         }
         for field in ctors.iter_mut().flat_map(|c| &mut c.fields) {
-            bind_params(&mut field.sort, &params)?;
+            let msg = "the fields of a datatype name its sort parameters, declared with `par`";
+            bind_params(&mut field.sort, &params, msg)?;
         }
         Ok(DataDecl {
             name,
@@ -428,7 +453,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// The sort parameters `(T..)` of `par`: at least one, distinct, and not built-in sorts.
+    /// The sort parameters `(T..)` of `par`: at least one, distinct, and neither built-in sorts nor holes.
     fn sort_params(&self, e: &'a SExpr) -> Result<Vec<Ident>> {
         let params = self.list_of(e, "a list of sort parameters", |p| self.ident(p))?;
         if params.is_empty() {
@@ -440,6 +465,10 @@ impl<'a> Parser<'a> {
         for (i, param) in params.iter().enumerate() {
             if builtin(param.name).is_some() {
                 let msg = format!("`{param}` is a built-in sort");
+                return Err(Error::new(param.span, msg));
+            }
+            if is_hole(param.name) {
+                let msg = format!("a sort parameter can't be named `{param}`: `?` starts a hole");
                 return Err(Error::new(param.span, msg));
             }
             if params[..i].iter().any(|p| p.name == param.name) {
@@ -518,19 +547,21 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Replaces each sort parameter of a datatype, among `params`, by its sort variable in `sort`, the sort of a field:
-/// the `i`th by `@(i)`. A field names the parameters; it can't write a sort variable.
-fn bind_params(sort: &mut Sort, params: &[Ident]) -> Result<()> {
+/// Whether `name` is a hole: a sort to infer, written `?a`.
+pub(crate) fn is_hole(name: Symbol) -> bool {
+    name.as_str().starts_with('?')
+}
+
+/// Replaces each of `params` in `sort` by its sort variable: the `i`th by `@(i)`. The sorts of a datatype's fields
+/// and of a qualifier's parameters name their sort parameters; a sort variable there is an error, `var_error`.
+fn bind_params(sort: &mut Sort, params: &[Ident], var_error: &str) -> Result<()> {
     match &mut sort.kind {
         SortKind::Int
         | SortKind::Bool
         | SortKind::Real
         | SortKind::String
         | SortKind::BitVec(_) => Ok(()),
-        SortKind::Var(_) => Err(Error::new(
-            sort.span,
-            "the fields of a datatype name its sort parameters, declared with `par`",
-        )),
+        SortKind::Var(_) => Err(Error::new(sort.span, var_error)),
         SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
             Some(_) if !args.is_empty() => Err(Error::new(
                 sort.span,
@@ -540,12 +571,14 @@ fn bind_params(sort: &mut Sort, params: &[Ident]) -> Result<()> {
                 sort.kind = SortKind::Var(u32::try_from(i).expect("fewer than 2^32 parameters"));
                 Ok(())
             }
-            None => args.iter_mut().try_for_each(|arg| bind_params(arg, params)),
+            None => args
+                .iter_mut()
+                .try_for_each(|arg| bind_params(arg, params, var_error)),
         },
         SortKind::Func { args, ret, .. } => args
             .iter_mut()
             .chain([&mut **ret])
-            .try_for_each(|arg| bind_params(arg, params)),
+            .try_for_each(|arg| bind_params(arg, params, var_error)),
     }
 }
 
@@ -577,13 +610,23 @@ impl fmt::Display for Item {
 
 impl fmt::Display for Qualifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "(qualif {} {} {})",
-            self.name,
-            List(&self.params),
-            self.body
-        )
+        write!(f, "(qualif {} ", self.name)?;
+        if !self.sort_params.is_empty() {
+            write!(f, "(par {} ", List(&self.sort_params))?;
+        }
+        f.write_str("(")?;
+        for (i, param) in self.params.iter().enumerate() {
+            let sep = if i > 0 { " " } else { "" };
+            let mark = if param.wildcard { "#" } else { "" };
+            let sort = param.binder.sort.display_with(&self.sort_params);
+            write!(f, "{sep}({}{mark} {sort})", param.binder.name)?;
+        }
+        let close = if self.sort_params.is_empty() {
+            ")"
+        } else {
+            "))"
+        };
+        write!(f, "{close} {})", self.body)
     }
 }
 
@@ -623,13 +666,6 @@ impl fmt::Display for DataDecl {
         }
         let close = if self.params.is_empty() { "))" } else { ")))" };
         f.write_str(close)
-    }
-}
-
-impl fmt::Display for QualParam {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mark = if self.wildcard { "#" } else { "" };
-        write!(f, "({}{mark} {})", self.binder.name, self.binder.sort)
     }
 }
 

@@ -24,7 +24,7 @@ impl ItemCx<'_> {
             ConstraintKind::Head { preds, .. } => self.check_preds(preds),
             ConstraintKind::And(cs) => cs.iter().try_for_each(|c| self.check_constraint(c)),
             ConstraintKind::Forall { binder, body } => {
-                let sort = self.lower_item_sort(&binder.sort)?;
+                let sort = self.lower_sort(&binder.sort)?;
                 let binder = Binder {
                     name: binder.name.name,
                     sort,

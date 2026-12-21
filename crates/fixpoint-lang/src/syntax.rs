@@ -39,7 +39,8 @@
 //! ```
 //!
 //! `Int`, `Bool`, `Real` (also `int`, `bool`, `real`) and `String` are built in, and so are bitvectors. Every other
-//! name, such as `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing.
+//! name, such as `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing. A name that
+//! starts with `?`, such as `?a`, is a hole: a sort to infer, the same for each occurrence of the name in an item.
 //!
 //! # Expressions
 //!
@@ -74,7 +75,7 @@
 //!
 //! ```text
 //! task       ::= item*
-//! item       ::= '(' 'qualif' name '(' param* ')' expr ')'          a qualifier
+//! item       ::= '(' 'qualif' name qparams expr ')'                 a qualifier
 //!              | '(' 'var' kvar '(' sort* ')' (':self' numeral)? ')'  a kvar and its sorts
 //!              | '(' 'constraint' constraint ')'
 //!              | '(' 'declare-const' name sort ')'
@@ -88,6 +89,8 @@
 //!              | ':padding' ('explicit' | 'scope')
 //!              | ':scrape' ('none' | 'head' | 'both')
 //!              | ':higher-order-qualifiers' ('true' | 'false')
+//! qparams    ::= '(' param* ')'
+//!              | '(' 'par' '(' name+ ')' '(' param* ')' ')'       with sort parameters
 //! param      ::= '(' name sort ')'                                `x#` is a wildcard, named `x`
 //! datatype   ::= '(' ctor+ ')'
 //!              | '(' 'par' '(' name+ ')' '(' ctor+ ')' ')'        with sort parameters
@@ -111,8 +114,18 @@
 //!
 //! `declare-const`, `define-fun` and `declare-datatype` are SMT-LIB's commands, over the sorts and expressions
 //! above, and `(distinct x y..)` is SMT-LIB's `(assert (distinct x y..))` over constants that `declare-const`
-//! declares, of one sort that is neither polymorphic nor a function sort. As in SMT-LIB, the sort parameters of a datatype are named by `par`, and its fields refer to them by name,
-//! never as `@(n)`; the parser replaces the `i`th parameter by `@(i)`.
+//! declares, of one sort that is neither polymorphic nor a function sort. As in SMT-LIB, the sort parameters of a
+//! datatype are named by `par`, and its fields refer to them by name, never as `@(n)`; the parser replaces the `i`th
+//! parameter by `@(i)`.
+//!
+//! A qualifier names its sort parameters with `par` too. A sort parameter named by `par` stays abstract in the body:
+//! it unifies only with itself.
+//!
+//! A hole `?a` may be in any sort, and is inferred from the expressions of its item, like the sort of a variable:
+//! `(forall ((x ?a)) (= x 1))` makes `?a` `Int`. A hole still open once the item is checked is an error, so a hole in
+//! a declaration, which has no expressions, always is, except in the sorts of a qualifier's parameters: there, what
+//! is still open becomes a sort parameter of the qualifier. `(qualif Fst ((v ?a) (y ?b)) (= v (fst y)))` takes a
+//! pair `y`, as `(fst y)` needs, and `v` of its first component's sort, whatever the components' sorts are.
 //!
 //! An item not in the grammar is an error, `define` and `match` (which only PLE uses), LF's `numeric` and LF's
 //! `fixpoint` included.
@@ -149,6 +162,7 @@ pub use parser::{Ident, Parser};
 pub use sexp::{SExpr, SExprKind, SExprs, read};
 pub use sort::{Sort, SortKind};
 pub use span::{Error, Result, Span};
+pub(crate) use task::is_hole;
 pub use task::{
     Axiom, ConstDecl, DataCtor, DataDecl, DefineFun, Item, ItemKind, KVarDecl, Padding, QualParam,
     Qualifier, Scrape, Task, TaskOption, parse,

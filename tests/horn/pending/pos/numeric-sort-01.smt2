@@ -2,7 +2,7 @@
  
 (numeric Apple)
  
-(qualif Bar ((v @(0))) (>= v 0))
+(qualif Bar (par (T0) ((v T0))) (>= v 0))
  
 (var $k1 (Apple))
  

@@ -11,7 +11,8 @@
 //! class may be of bitvectors, and then only a `(_ BitVec n)` binds it: the bitvector functions of the theories are
 //! polymorphic in the width this way. These are the [`Domain`]s of unbound classes. Binding a class to a qualifier's
 //! sort parameter `@(n)` bounds the parameter by the class's domain instead: the qualifier records it, and is
-//! instantiated only at sorts in it.
+//! instantiated only at sorts in it. A qualifier's holes are inference variables, and those left unbound once its
+//! body is checked become sort parameters of their classes' domains ([`ItemCx::generalize`]).
 
 use ena::unify::{UnifyKey, UnifyValue};
 
@@ -230,6 +231,35 @@ impl ItemCx<'_> {
             .meet(domain)
             .ok_or(Failure::Domains([*bound, domain]))?;
         Ok(())
+    }
+
+    /// Makes each inference variable still unbound in `sorts`, the sorts of a qualifier's parameters, a sort
+    /// parameter of the item, after those it has, in order of first occurrence: the variable's class is bound to the
+    /// parameter, whose domain is the class's.
+    pub(crate) fn generalize(&mut self, sorts: &[Sort]) {
+        for &sort in sorts {
+            self.generalize_sort(sort);
+        }
+    }
+
+    /// [`ItemCx::generalize`] of one sort.
+    fn generalize_sort(&mut self, sort: Sort) {
+        let sort = self.probe(sort);
+        let SortKind::Var(var) = self.sort_kind(sort) else {
+            for child in self.children(sort) {
+                self.generalize_sort(child);
+            }
+            return;
+        };
+        let VarValue::Unknown { domain } = self.vars.probe_value(var) else {
+            unreachable!("a probed variable is unbound")
+        };
+        let n = u32::try_from(self.sort_params.len()).expect("fewer than 2^32 sort parameters");
+        let param = self.mk(SortKind::Param(n));
+        self.sort_params.push(domain);
+        self.vars
+            .unify_var_value(var, VarValue::Known(param))
+            .expect("an unbound class takes any sort");
     }
 
     /// Whether the representative `var` occurs in `sort`, through bound variables.

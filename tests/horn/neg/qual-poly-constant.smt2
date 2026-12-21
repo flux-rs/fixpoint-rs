@@ -6,7 +6,7 @@
 
 (set-option :higher-order-qualifiers true)
 
-(qualif Q ((a int) (b @(0)) (f (func 0 (@(0)) int))) ((= a (f b))))
+(qualif Q (par (T0) ((a int) (b T0) (f (func 0 (T0) int)))) ((= a (f b))))
 (qualif GeZero ((v int)) ((>= v 0)))
 
 (declare-const gt (func 1 (@(0) @(0)) bool))

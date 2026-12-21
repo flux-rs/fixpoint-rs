@@ -10,7 +10,7 @@ use fixpoint_core::{
 };
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{Arena, Domain, Options, Sort, Task};
+use fixpoint_lang::ir::{Arena, Domain, Options, Sort, SortKind, Task, VarId};
 use fixpoint_lang::syntax::{Scrape, parse};
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
@@ -311,42 +311,168 @@ fn kvars() {
     assert_eq!(error(src), "2:13: `$k` takes 2 arguments, found 1");
 }
 
-/// A qualifier's sort parameters stay abstract in its body: each unifies only with itself. One used as a number or
-/// a bitvector is bounded by that domain, which its instances must be in (LF checks each instance instead).
+/// A qualifier's sort parameters, named by `par`, stay abstract in its body: each unifies only with itself. One used
+/// as a number or a bitvector is bounded by that domain, which its instances must be in (LF checks each instance
+/// instead).
 #[test]
 fn qualifiers() {
-    let src = "(qualif Q ((v @(0)) (z @(1)) (w Int)) (and (= v v) (>= w 0)))";
+    let src = "(qualif Q (par (A B) ((v A) (z B) (w Int))) (and (= v v) (>= w 0)))";
     let task = elaborate(src).unwrap();
     let q = &task.qualifiers[0];
     assert_eq!(*q.sort_params, [Domain::Any, Domain::Any]);
     let body = task.arena.display(q.body).to_string();
     assert_eq!(body, "(and (= ^2 ^2) (>= ^0 0))");
     let domains = |src: &str| elaborate(src).unwrap().qualifiers[0].sort_params.to_vec();
-    let src = "(qualif Q ((v @(0)) (z @(1))) (and (>= v 0) (= z z)))";
+    let src = "(qualif Q (par (A B) ((v A) (z B))) (and (>= v 0) (= z z)))";
     assert_eq!(domains(src), [Domain::Numeric, Domain::Any]);
-    let src = "(qualif Q ((v @(0)) (z @(1))) (= (+ v v) (/ v v)))";
+    let src = "(qualif Q (par (A B) ((v A) (z B))) (= (+ v v) (/ v v)))";
     assert_eq!(domains(src), [Domain::Numeric, Domain::Any]);
-    let src = "(qualif Q ((v @(0))) (= (bvadd v v) v))";
+    let src = "(qualif Q (par (A) ((v A))) (= (bvadd v v) v))";
     assert_eq!(domains(src), [Domain::BitVec]);
-    let src = "(qualif Q ((v @(0))) (= (bvadd v v) (+ v 1)))";
+    let src = "(qualif Q (par (A) ((v A))) (= (bvadd v v) (+ v 1)))";
     assert_eq!(
         error(src),
-        "1:40: cannot unify `@(0)` with `?1`: a bitvector is never a number"
+        "1:47: cannot unify `@(0)` with `?1`: a bitvector is never a number"
     );
-    let src = "(qualif Q ((v @(0))) (= (mod v 2) 0))";
-    assert_eq!(error(src), "1:30: cannot unify `@(0)` with `Int`");
-    let src = "(qualif Q ((v @(0)) (z @(1))) (= v z))";
-    assert_eq!(error(src), "1:31: cannot unify `@(0)` with `@(1)`");
+    let src = "(qualif Q (par (A) ((v A))) (= (mod v 2) 0))";
+    assert_eq!(error(src), "1:37: cannot unify `@(0)` with `Int`");
+    let src = "(qualif Q (par (A B) ((v A) (z B))) (= v z))";
+    assert_eq!(error(src), "1:37: cannot unify `@(0)` with `@(1)`");
+    let src = "(qualif Q (par (A) ((v A))) (= v (+ (coerce A Int v) 1)))";
+    assert!(
+        elaborate(src).is_err(),
+        "a sort parameter is named only in the parameters' sorts"
+    );
     assert_eq!(
         error("(qualif Q ((v Int)) (+ v 1))"),
         "1:21: cannot unify `Int` with `Bool`"
     );
 }
 
+/// A qualifier's holes are inferred from its body, each name one sort; those left open become sort parameters, after
+/// those named by `par`, in order of first occurrence, bounded by the domains the body uses them at.
+#[test]
+fn qualifier_holes() {
+    let pair = "(declare-datatype Pair (par (A B) ((mk (fst A) (snd B)))))\n";
+    let qualifier = |src: &str| {
+        let task = elaborate(&format!("{pair}{src}")).unwrap();
+        let q = &task.qualifiers[0];
+        let sorts: Vec<String> = (q.params.iter())
+            .map(|p| task.arena.display_sort(p.binder.sort).to_string())
+            .collect();
+        (sorts, q.sort_params.to_vec())
+    };
+    let any = Domain::Any;
+    let src = "(qualif Fst ((v ?a) (y ?b)) (= v (fst y)))";
+    let sorts = vec!["@(0)".to_string(), "(Pair @(0) @(1))".to_string()];
+    assert_eq!(qualifier(src), (sorts, vec![any, any]));
+    let src = "(qualif Q (par (A) ((v A) (y ?b))) (= v (snd y)))";
+    let sorts = vec!["@(0)".to_string(), "(Pair @(1) @(0))".to_string()];
+    assert_eq!(qualifier(src), (sorts, vec![any, any]));
+    let src = "(qualif Q ((v ?a) (w ?b)) (= v w))";
+    let sorts = vec!["@(0)".to_string(), "@(0)".to_string()];
+    assert_eq!(qualifier(src), (sorts, vec![any]));
+    let src = "(qualif Q ((v ?a) (w ?a) (z ?c)) (<= v 0))";
+    let sorts = vec!["@(0)".to_string(), "@(0)".to_string(), "@(1)".to_string()];
+    assert_eq!(qualifier(src), (sorts, vec![Domain::Numeric, any]));
+    let src = "(qualif Q ((v ?a)) (= v 0))";
+    assert_eq!(
+        qualifier(src),
+        (vec!["@(0)".to_string()], vec![Domain::Numeric])
+    );
+    let src = "(qualif Q ((v ?a)) (= v (bvadd v v)))";
+    assert_eq!(
+        qualifier(src),
+        (vec!["@(0)".to_string()], vec![Domain::BitVec])
+    );
+    let src = "(qualif Q ((v ?a)) (= v (mod v 2)))";
+    assert_eq!(qualifier(src), (vec!["Int".to_string()], vec![]));
+    let src = "(qualif Q ((v (Pair ?a Int))) (= (fst v) (fst v)))";
+    assert_eq!(
+        qualifier(src),
+        (vec!["(Pair @(0) Int)".to_string()], vec![any])
+    );
+    let src = "(qualif Q ((v ?a)) (= (fst v) (snd v)))";
+    assert_eq!(
+        qualifier(src),
+        (vec!["(Pair @(0) @(0))".to_string()], vec![any])
+    );
+    let src = format!("{pair}(qualif Q ((v (list ?a))) (= (fst v) 0))");
+    assert_eq!(
+        error(&src),
+        "2:35: cannot unify `(list ?0)` with `(Pair ?1 ?2)`"
+    );
+    let src = "(qualif Q ((v ?a)) (exists ((x ?a)) (= x (+ v 1))))";
+    assert_eq!(
+        qualifier(src),
+        (vec!["@(0)".to_string()], vec![Domain::Numeric])
+    );
+    let src = "(qualif Q ((v ?a)) (exists ((x ?b)) (= v v)))";
+    assert_eq!(error(src), "1:32: cannot infer the sort `?b`");
+}
+
+/// A hole is a sort to infer, wherever it is: in a binder, `as` or `coerce`, inferred from the expressions of the
+/// item. One still open once the item is checked is an error, as a hole in a declaration always is.
+#[test]
+fn holes() {
+    let task = elaborate("(axiom (forall ((x ?a)) (= x 1)))").unwrap();
+    let body = task.arena.display(task.axioms[0].body).to_string();
+    assert_eq!(body, "(forall ((x Int)) (= ^0 1))");
+    let src = "(declare-const c Real)\n\
+               (axiom (forall ((x ?a) (y ?b)) (! (= (as c ?b) (+ x y)) :pattern (x))))";
+    let task = elaborate(src).unwrap();
+    let sorts: Vec<String> = (task.axioms[0].binders.iter())
+        .map(|b| task.arena.display_sort(b.sort).to_string())
+        .collect();
+    assert_eq!(sorts, ["Real", "Real"]);
+    let task = elaborate("(constraint (forall ((x ?a)) ((= x 1))))").unwrap();
+    let var = task.arena.var(VarId::new(0));
+    assert_eq!(task.arena.display_sort(var.sort).to_string(), "Int");
+    assert!(
+        elaborate("(axiom (= (coerce ?a Int 1) 1))").is_ok(),
+        "`?a` is the literal's `Int`"
+    );
+    let src = "(axiom (forall ((x ?a)) (= x x)))";
+    assert_eq!(error(src), "1:20: cannot infer the sort `?a`");
+    assert_eq!(
+        error("(declare-const c ?a)"),
+        "1:18: cannot infer the sort `?a`"
+    );
+    assert_eq!(
+        error("(var $k (Int ?a))"),
+        "1:14: cannot infer the sort `?a`"
+    );
+    let src = "(define-fun f ((x ?a)) Int 0)";
+    assert_eq!(error(src), "1:19: cannot infer the sort `?a`");
+    let src = "(declare-datatype D ((mk (f (list ?a)))))";
+    assert_eq!(error(src), "1:35: cannot infer the sort `?a`");
+    let src = "(qualif Q ((v (?a Int))) true)";
+    assert_eq!(error(src), "1:15: the hole `?a` takes no arguments");
+}
+
+/// A qualifier whose holes are inferred matches only the sorts its body allows: `Fst` only pairs.
+#[test]
+fn inferred_qualifier_params() {
+    let src = "(declare-datatype Pair (par (A B) ((mk (fst A) (snd B)))))\n\
+               (qualif Fst ((v ?a) (y ?b)) (= v (fst y)))";
+    let mut task = elaborate(src).unwrap();
+    let SortKind::App { ctor, .. } = task
+        .arena
+        .sort_kind(task.qualifiers[0].params[1].binder.sort)
+    else {
+        panic!("`y` is a pair")
+    };
+    let int_bool = task.arena.app(ctor, &[Sort::INT, Sort::BOOL]).unwrap();
+    let q = &task.qualifiers[0];
+    let matches = |i: usize, sort: Sort| q.match_param(&task.arena, i, &sort, &mut q.empty_subst());
+    assert!(matches(1, int_bool));
+    assert!(!matches(1, Sort::INT));
+}
+
 /// A sort parameter bounded by a domain matches the sorts in that domain only.
 #[test]
 fn bounded_qualifier_params() {
-    let src = "(qualif Q ((v @(0))) (>= v 0))";
+    let src = "(qualif Q (par (A) ((v A))) (>= v 0))";
     let task = elaborate(src).unwrap();
     let q = &task.qualifiers[0];
     let matches = |sort: Sort| q.match_param(&task.arena, 0, &sort, &mut q.empty_subst());

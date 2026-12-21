@@ -113,9 +113,11 @@ def ours(corpus):
     return [p for p in (HERE / corpus).rglob('*') if re.search(r'(?<!\.lf)\.smt2(\.gz)?$', p.name)]
 
 
-def lf2smt(src, dst):
-    """Converts the query `src` in LF's syntax to ours, as `dst`; returns the problem, if any."""
-    code, out = run([sys.executable, str(HERE / 'lf2smt.py'), str(src), str(dst)])
+def lf2smt(src, dst, infer=False):
+    """Converts the query `src` in LF's syntax to ours, as `dst`, with the sort variables of its qualifiers as holes
+    if `infer`; returns the problem, if any."""
+    flags = ['--infer'] if infer else []
+    code, out = run([sys.executable, str(HERE / 'lf2smt.py'), str(src), str(dst), *flags])
     if code == 0:
         return []
     dst.unlink(missing_ok=True)
@@ -380,7 +382,9 @@ def lh_convert(work, rel):
         if problem:
             return [f'{rel}: {problem.strip()}']
         gzipped(lf, out.with_name(out.name + '.lf.smt2.gz'))
-        problems = lf2smt(lf, ours)
+        # LF checks each instance of a qualifier and drops those that don't sort, which LH's qualifiers rely on: its
+        # `Fst` takes any `y` for `(fst y)`. Holes are inferred, so `Fst` takes pairs only, as its instances do.
+        problems = lf2smt(lf, ours, infer=True)
         if not problems:
             gzipped(ours, out.with_name(out.name + '.smt2.gz'))
     return [p.replace(str(lf), f'lh/{rel}.lf.smt2') for p in problems]

@@ -16,11 +16,11 @@ use indexmap::IndexMap;
 
 use super::{Context, ItemCx, sanitize};
 use crate::ir::{
-    self, Axiom, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, QualParam, Qualifier,
-    Scheme, Sort, SortCtorKind,
+    self, Axiom, Binder, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, QualParam,
+    Qualifier, Scheme, Sort, SortCtorKind,
 };
 use crate::symbol::Symbol;
-use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, SortKind, Span, Task};
+use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, Span, Task};
 
 impl Context {
     /// Elaborates `task`, stopping at the first error, and returns it with the context's arena. Its constraint is
@@ -43,7 +43,8 @@ impl Context {
                     defines.insert(global, define);
                 }
                 ItemKind::Qualifier(q) => {
-                    let sort_params = qualifier_sort_params(q);
+                    let sort_params = u32::try_from(q.sort_params.len())
+                        .expect("fewer than 2^32 sort parameters");
                     let mut cx = ItemCx::new(&mut self, nodes, sort_params);
                     qualifiers.push(cx.elab_qualifier(q)?);
                 }
@@ -232,10 +233,11 @@ impl ItemCx<'_> {
     /// Elaborates the body of the definition `d`, at its result sort, and returns it with the global it defines.
     fn elab_define(&mut self, d: &syntax::DefineFun) -> Result<(GlobalId, DefineFun)> {
         let params = self.bind_locals(&d.params)?;
-        let ret = self.lower_sort(&d.sort, 0)?;
+        let ret = self.lower_sort(&d.sort)?;
         self.check_expect(&d.body, ret)?;
         self.scope.pop(params.len());
         self.resolve_nodes()?;
+        let params = self.resolved(params);
         let body = self.build(&d.body);
         let global = self
             .global_id(d.name.name)
@@ -243,17 +245,24 @@ impl ItemCx<'_> {
         Ok((global, DefineFun { params, body }))
     }
 
-    /// Elaborates the qualifier `q`, whose sort parameters ([`qualifier_sort_params`]) are the item's.
+    /// Elaborates the qualifier `q`, whose sort parameters, named by `par`, are the item's. Once the body is
+    /// checked, the inference variables still open in the sorts of its parameters, of its holes, become sort
+    /// parameters too ([`ItemCx::generalize`]).
     fn elab_qualifier(&mut self, q: &syntax::Qualifier) -> Result<Qualifier> {
-        sanitize::check_distinct(q.params.iter().map(|p| p.binder.name))?;
-        let params = q.params.iter().map(|p| {
-            let binder = self.bind_local(&p.binder)?;
-            let wildcard = p.wildcard;
-            Ok(QualParam { binder, wildcard })
-        });
-        let params = params.collect::<Result<Vec<_>>>()?;
+        let sorts = self.bind_qual_params(q)?;
         self.check_expect(&q.body, Sort::BOOL)?;
-        self.scope.pop(params.len());
+        self.scope.pop(sorts.len());
+        self.generalize(&sorts);
+        let params = q.params.iter().zip(sorts).map(|(p, sort)| {
+            let name = p.binder.name.name;
+            let sort = self.resolve(sort);
+            let binder = Binder { name, sort };
+            QualParam {
+                binder,
+                wildcard: p.wildcard,
+            }
+        });
+        let params = params.collect();
         self.resolve_nodes()?;
         let body = self.build(&q.body);
         let name = q.name.name;
@@ -265,6 +274,26 @@ impl ItemCx<'_> {
         })
     }
 
+    /// Binds the parameters of the qualifier `q`, which must be distinct, innermost, in order, and returns their
+    /// sorts.
+    fn bind_qual_params(&mut self, q: &syntax::Qualifier) -> Result<Vec<Sort>> {
+        sanitize::check_distinct(q.params.iter().map(|p| p.binder.name))?;
+        let sorts = q
+            .params
+            .iter()
+            .map(|p| Ok(self.bind_local(&p.binder)?.sort));
+        sorts.collect()
+    }
+
+    /// `binders`, of the item, with their sorts resolved: once the item is resolved, their holes are inferred.
+    fn resolved(&mut self, binders: Vec<Binder>) -> Vec<Binder> {
+        let resolve = |binder: Binder| {
+            let sort = self.resolve(binder.sort);
+            Binder { sort, ..binder }
+        };
+        binders.into_iter().map(resolve).collect()
+    }
+
     /// Elaborates the axiom `a`.
     fn elab_axiom(&mut self, a: &syntax::Axiom) -> Result<Axiom> {
         let binders = self.bind_locals(&a.binders)?;
@@ -274,6 +303,7 @@ impl ItemCx<'_> {
         }
         self.scope.pop(binders.len());
         self.resolve_nodes()?;
+        let binders = self.resolved(binders);
         let body = self.build(&a.body);
         let patterns = a.patterns.iter().map(|pattern| {
             let exprs = pattern.iter().map(|e| self.build(e));
@@ -311,27 +341,4 @@ fn span_in(d: &syntax::DataDecl, name: Symbol) -> Span {
         }
     }
     span
-}
-
-/// The number of sort parameters of the qualifier `q`: those its parameters' sorts mention.
-fn qualifier_sort_params(q: &syntax::Qualifier) -> u32 {
-    let sorts = q.params.iter().map(|p| &p.binder.sort);
-    sorts.map(sort_params).max().unwrap_or(0)
-}
-
-/// The number of sort parameters `@(0)..@(n - 1)` that `sort` mentions: one more than the largest.
-fn sort_params(sort: &syntax::Sort) -> u32 {
-    match &sort.kind {
-        SortKind::Var(n) => n.saturating_add(1),
-        SortKind::Func { args, ret, .. } => {
-            let sorts = args.iter().chain([&**ret]);
-            sorts.map(sort_params).fold(0, u32::max)
-        }
-        SortKind::App(_, args) => args.iter().map(sort_params).fold(0, u32::max),
-        SortKind::Int
-        | SortKind::Bool
-        | SortKind::Real
-        | SortKind::String
-        | SortKind::BitVec(_) => 0,
-    }
 }

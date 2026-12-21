@@ -5,7 +5,8 @@
 //! Wherever the context expects a sort, the node's sort is unified with it at the node's span. Numbers follow
 //! flux's rule ([`super::unify`]): an integer literal is of a fresh numeric sort, the operands of arithmetic and
 //! comparisons share one numeric sort, and `mod` takes `Int`s. A sort parameter `@(n)` that a numeric sort is bound
-//! to stays a parameter, but the item records that it is a number (see [`super::unify`]).
+//! to stays a parameter, but the item records that it is a number (see [`super::unify`]). A qualifier's holes are
+//! inference variables like any other until its body is checked.
 
 use std::slice;
 
@@ -275,7 +276,7 @@ impl ItemCx<'_> {
 
     /// `(coerce from to e)`: `e` must be of `from`.
     fn check_coerce(&mut self, sorts: &[syntax::Sort; 2], e: &Expr) -> Result<Sort> {
-        let [from, to] = [&sorts[0], &sorts[1]].map(|sort| self.lower_item_sort(sort));
+        let [from, to] = [&sorts[0], &sorts[1]].map(|sort| self.lower_sort(sort));
         self.check_expect(e, from?)?;
         to
     }
@@ -284,7 +285,7 @@ impl ItemCx<'_> {
     /// takes, must be of `sort`.
     fn check_as(&mut self, id: NodeId, x: Symbol, sort: &syntax::Sort, span: Span) -> Result<Sort> {
         let found = self.check_var(id, x, span)?;
-        let expected = self.lower_item_sort(sort)?;
+        let expected = self.lower_sort(sort)?;
         let mut ret = found;
         while let SortKind::Func { ret: r, .. } = self.sort_kind(ret) {
             ret = r;
@@ -301,7 +302,7 @@ impl ItemCx<'_> {
 
     /// Binds the variable of `binder` innermost, and returns it.
     pub(crate) fn bind_local(&mut self, binder: &syntax::Binder) -> Result<Binder> {
-        let sort = self.lower_item_sort(&binder.sort)?;
+        let sort = self.lower_sort(&binder.sort)?;
         let binder = Binder {
             name: binder.name.name,
             sort,

@@ -28,7 +28,8 @@
 //!
 //! Numbers don't mix: the operands of arithmetic and comparisons are all `Int` or all `Real`, so the sort of an
 //! operand says whether an operation is on integers or reals. A sort parameter `@(n)`, in the body of a qualifier,
-//! stays abstract: it unifies only with itself. It may be used as a number or a bitvector, and then the qualifier
+//! stays abstract: it unifies only with itself. Those the qualifier's holes become are inferred first, so their
+//! instances are as the body needs. It may be used as a number or a bitvector, and then the qualifier
 //! is instantiated only at sorts of that [`Domain`]; whether an operation on it is on integers or reals depends on
 //! the instance.
 
@@ -353,6 +354,11 @@ impl Arena {
     /// Adds a free variable.
     pub(crate) fn push_var(&mut self, binder: Binder) -> VarId {
         self.vars.push(binder)
+    }
+
+    /// Sets the sort of the free variable `var` to `sort`: its sort resolved, once elaboration has inferred it.
+    pub(crate) fn set_var_sort(&mut self, var: VarId, sort: Sort) {
+        self.vars[var].sort = sort;
     }
 
     /// Pushes a node of `kind` with `operands`.

@@ -17,7 +17,7 @@
 use ena::unify::{UnifyKey, UnifyValue};
 
 use super::{Context, ItemCx};
-use crate::ir::{Domain, Sort, SortKind, SortVar};
+use crate::ir::{Domain, Sort, SortCtorKind, SortKind, SortVar};
 use crate::syntax::{Error, Result, Span};
 
 /// Why a step of unification failed.
@@ -99,6 +99,21 @@ impl Context {
         let children = self.children(sort);
         let children: Vec<Sort> = (children.into_iter())
             .map(|child| self.substitute(child, args))
+            .collect();
+        self.with_children(sort, &children)
+    }
+
+    /// `sort` with each sort that is encoded as `Int`, a declared sort's, as `Int`: two sorts are encoded alike if
+    /// this gives the same sort for both.
+    pub(crate) fn encoded_alike(&mut self, sort: Sort) -> Sort {
+        if let SortKind::App { ctor, .. } = self.sort_kind(sort)
+            && let SortCtorKind::Opaque { .. } = self.sort_ctor(ctor).kind
+        {
+            return Sort::INT;
+        }
+        let children = self.children(sort);
+        let children: Vec<Sort> = (children.into_iter())
+            .map(|child| self.encoded_alike(child))
             .collect();
         self.with_children(sort, &children)
     }

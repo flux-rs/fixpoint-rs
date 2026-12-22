@@ -104,8 +104,8 @@ type Datatype<C> = (
 struct Scope<'e, C: SmtContext> {
     /// The terms of the local binders, innermost last: `Bound(n)` is the `n`th from the end.
     locals: Vec<C::Term>,
-    /// The sorts at which the sort parameters `@(n)` are instantiated, which have no sort parameters.
-    params: Vec<Sort>,
+    /// The sorts at which the sort parameters `@(n)` are instantiated, encoded.
+    params: Vec<C::Sort>,
     /// The terms of the `forall` variables. `None` in a closed body, such as a qualifier's.
     env: Option<&'e Env<Arena, C>>,
 }
@@ -116,7 +116,7 @@ type QuantVar<'b, C> = (&'b str, u32, FieldSort<C>);
 
 impl<C: SmtContext> Scope<'_, C> {
     /// Returns the scope of a closed body whose parameters are `locals`.
-    fn closed(locals: Vec<C::Term>, params: Vec<Sort>) -> Self {
+    fn closed(locals: Vec<C::Term>, params: Vec<C::Sort>) -> Self {
         Scope {
             locals,
             params,
@@ -258,7 +258,9 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         sorts.iter().map(|&s| self.encode_sort(s, cx)).collect()
     }
 
-    /// Encodes `s`, with its sort parameters `@(n)` instantiated at `inst`.
+    /// Encodes `s`, with its sort parameters `@(n)` instantiated at `inst`; or, if it is the sort of a kvar's
+    /// parameter, with the kvar's sort parameters `%(n)` instantiated at `inst`: a sort with both is a polymorphic
+    /// one, never encoded.
     fn sort_at(&mut self, s: Sort, inst: &[C::Sort], cx: &mut C) -> Result<C::Sort, EncodeError> {
         let arena = self.arena;
         Ok(match arena.sort_kind(s) {
@@ -267,15 +269,14 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             SortKind::BitVec(n) => cx.bitvec_sort(bitvec_width(n))?,
             SortKind::Real => cx.real_sort()?,
             SortKind::String => cx.string_sort()?,
-            SortKind::Param(n) => match inst.get(n as usize) {
-                Some(&s) => s,
-                None => return Err(EncodeError::UnboundSortParam(n)),
-            },
             SortKind::Forall { .. } => {
                 unreachable!("a polymorphic sort is the sort of a name, never inside one")
             }
             SortKind::Var(_) => unreachable!("elaboration resolves inference variables"),
-            SortKind::KParam { .. } => return unsupported("a kvar's sort parameter", None),
+            SortKind::Param(n) | SortKind::KParam { index: n, .. } => match inst.get(n as usize) {
+                Some(&s) => s,
+                None => return Err(EncodeError::UnboundSortParam(n)),
+            },
             SortKind::Func { arg, ret } => {
                 let arg = self.sort_at(arg, inst, cx)?;
                 let ret = self.sort_at(ret, inst, cx)?;
@@ -506,7 +507,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             }
             NodeKind::Lam(_) => return unsupported("a lambda", span),
             NodeKind::Quant(q, binders) => {
-                let inst = self.encode_sorts(&scope.params, cx)?;
+                let inst = scope.params.clone();
                 let vars = self.quant_vars(arena.binders(binders), &inst, cx)?;
                 let q = match q {
                     Quantifier::Forall => SmtQuantifier::Forall,
@@ -560,10 +561,9 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         cx: &mut C,
     ) -> Result<Vec<C::Sort>, EncodeError> {
         let arena = self.arena;
-        let params = self.encode_sorts(&scope.params, cx)?;
         let mut sorts = Vec::new();
         for &s in arena.sorts(inst) {
-            sorts.push(self.sort_at(s, &params, cx)?);
+            sorts.push(self.sort_at(s, &scope.params, cx)?);
         }
         Ok(sorts)
     }
@@ -792,14 +792,16 @@ impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {
         q: &Qualifier,
         args: &[C::Term],
         su: &super::SortSubst,
+        inst: &Box<[Sort]>,
         cx: &mut C,
     ) -> Result<C::Term, EncodeError> {
+        let inst = self.encode_sorts(inst, cx)?;
         let mut params = Vec::new();
         for n in 0..q.sort_params.len() as u32 {
             let Some(s) = su.get(n) else {
                 return Err(EncodeError::UnboundSortParam(n));
             };
-            params.push(s);
+            params.push(self.sort_at(s, &inst, cx)?);
         }
         let locals = args.to_vec();
         self.encode_expr(q.body, &mut Scope::closed(locals, params), cx)

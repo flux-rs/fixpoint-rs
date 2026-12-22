@@ -33,13 +33,16 @@ pub trait Encoder<L: Lang, C: SmtContext> {
     /// ([`Env::value`]). A variable that `env` doesn't bind is an error.
     fn expr(&mut self, e: &L::Expr, env: &Env<L, C>, cx: &mut C) -> Result<C::Term, Self::Error>;
 
-    /// Encodes the body of the qualifier `q`, with its parameters bound to `args` and its sort parameters to what
-    /// `su` binds.
+    /// Encodes the body of the qualifier `q`, as a candidate of a kvar applied at the instance `inst`, with its
+    /// parameters bound to `args` and its sort parameters to what `su` binds. `su` binds them by matching the
+    /// qualifier's parameters against the kvar's declared sorts, which may mention the kvar's sort parameters:
+    /// `inst` instantiates those.
     fn qual(
         &mut self,
         q: &L::Qual,
         args: &[C::Term],
         su: &Subst<L>,
+        inst: &L::Inst,
         cx: &mut C,
     ) -> Result<C::Term, Self::Error>;
 }
@@ -206,7 +209,7 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
         } else {
             let mut conjuncts = Vec::new();
             for (_, cand) in assignment.alive(app.kvar) {
-                conjuncts.push(self.candidate(cand, &args, encoder, cx)?);
+                conjuncts.push(self.candidate(cand, &args, &app.inst, encoder, cx)?);
             }
             Ok(cx.and(&conjuncts)?)
         }
@@ -268,11 +271,12 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
         Ok(cx.and(&conjuncts)?)
     }
 
-    /// Encodes the candidate `cand` of a kvar whose arguments are `args`.
+    /// Encodes the candidate `cand` of a kvar whose arguments are `args`, applied at the instance `inst`.
     pub(crate) fn candidate<T: Encoder<L, C>>(
         &self,
         cand: &Candidate<L>,
         args: &[C::Term],
+        inst: &L::Inst,
         encoder: &mut T,
         cx: &mut C,
     ) -> Result<C::Term, T::Error> {
@@ -284,7 +288,7 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
                 subst,
             } => {
                 let args: Vec<C::Term> = pos.iter().map(|&i| args[i as usize]).collect();
-                encoder.qual(&self.quals[qual.index()], &args, subst, cx)
+                encoder.qual(&self.quals[qual.index()], &args, subst, inst, cx)
             }
         }
     }

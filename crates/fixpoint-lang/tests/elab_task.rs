@@ -316,6 +316,21 @@ fn kvar_sort_params_escape() {
     assert_eq!(error(src), "2:68: cannot unify `Bool` with `Int`");
 }
 
+/// A kvar whose applications instantiate its sort parameters at sorts encoded differently is cut: `Int` and a
+/// declared sort are both encoded as `Int`, and `Bool` isn't.
+#[test]
+fn kvar_sort_params_cut() {
+    let cut = |insts: &str| -> bool {
+        let src = format!(
+            "(declare-sort O 0)\n(var $k (par (T) (T)))\n(constraint (forall ((o O)) (and {insts})))"
+        );
+        elaborate(&src).unwrap().constraint.kvar(KVarId::new(0)).cut
+    };
+    assert!(!cut("($k 1) ($k 2)"));
+    assert!(!cut("($k 1) ($k o)"));
+    assert!(cut("($k 1) ($k true)"));
+}
+
 /// A kvar's sort parameter is in the smallest domain of the sorts its applications instantiate it at, which says
 /// which qualifier parameters match it.
 #[test]

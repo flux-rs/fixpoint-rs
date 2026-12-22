@@ -72,9 +72,19 @@ pub struct Context {
     kvar_names: FxHashMap<Symbol, core::KVarId>,
     /// The constraint being built, which also declares the kvars.
     cstr: core::Builder<ir::Arena>,
-    /// For each kvar with sort parameters that some application instantiates, the smallest domains of the sorts the
-    /// applications instantiate them at, so far.
-    kvar_domains: FxHashMap<core::KVarId, Vec<Domain>>,
+    /// For each kvar with sort parameters that some application instantiates, what the applications so far
+    /// instantiate them at.
+    kvar_instances: FxHashMap<core::KVarId, KVarInstances>,
+}
+
+/// What the applications of a kvar instantiate its sort parameters at.
+struct KVarInstances {
+    /// For each sort parameter, the smallest domain of the sorts it is instantiated at.
+    domains: Vec<Domain>,
+    /// The first instance, with its sorts as they are encoded ([`Context::encoded_alike`]).
+    encoded: Vec<Sort>,
+    /// Whether every instance is encoded as the first is.
+    alike: bool,
 }
 
 /// The state of elaborating one item (a definition, qualifier, axiom or constraint): inference, the scope, and what
@@ -143,7 +153,7 @@ impl Context {
             global_names: FxHashMap::default(),
             kvar_names: FxHashMap::default(),
             cstr: core::Builder::new(),
-            kvar_domains: FxHashMap::default(),
+            kvar_instances: FxHashMap::default(),
         };
         cx.declare_theories();
         cx

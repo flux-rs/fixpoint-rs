@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 #[test]
 fn every_file_has_valid_directives() {
     let files = common::test_files();
-    assert_eq!(files.len(), 80);
+    assert_eq!(files.len(), 82);
     let mut counts = BTreeMap::<Expect, usize>::new();
     let mut errors = Vec::new();
     for file in &files {
@@ -21,7 +21,7 @@ fn every_file_has_valid_directives() {
     let counts: Vec<_> = counts.into_iter().collect();
     assert_eq!(
         counts,
-        [(Expect::Safe, 58), (Expect::Unsafe, 19), (Expect::Error, 3)]
+        [(Expect::Safe, 59), (Expect::Unsafe, 20), (Expect::Error, 3)]
     );
 }
 

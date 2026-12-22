@@ -178,7 +178,7 @@ fn weaken<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     }
     let mut drop = Vec::new();
     for (c, cand) in assignment.alive(app.kvar) {
-        let t = hyps.candidate(cand, &args, encoder, solver.cx())?;
+        let t = hyps.candidate(cand, &args, &app.inst, encoder, solver.cx())?;
         let not_t = solver.cx().not(t)?;
         if solver.check_assuming(&[not_t])? != SatResult::Unsat {
             drop.push(c);

@@ -12,7 +12,7 @@ use std::collections::hash_map::Entry;
 
 use super::elab::{NodeSort, Var};
 use super::scope::Lookup;
-use super::{Context, ItemCx};
+use super::{Context, ItemCx, KVarInstances};
 use fixpoint_core as core;
 
 use crate::ir::{Arena, Domain, FreeVar, GlobalKind, Sort, SortKind};
@@ -203,23 +203,33 @@ impl ItemCx<'_> {
             .kvar_insts
             .pop_front()
             .expect("the check step instantiates each kvar application");
-        self.join_kvar_domains(kvar, &inst);
+        if !inst.is_empty() {
+            self.record_kvar_inst(kvar, &inst);
+        }
         let inst = inst.into();
         Ok(core::Pred::KVar(core::KVarApp { kvar, args, inst }))
     }
 
-    /// Joins the domains of the sorts of `inst`, the instance of an application of `kvar`, into the domains of the
-    /// kvar's sort parameters.
-    fn join_kvar_domains(&mut self, kvar: core::KVarId, inst: &[Sort]) {
+    /// Records `inst`, the instance of an application of `kvar`, in what its applications instantiate its sort
+    /// parameters at.
+    fn record_kvar_inst(&mut self, kvar: core::KVarId, inst: &[Sort]) {
         let domains: Vec<Domain> = inst.iter().map(|&sort| self.domain_of(sort)).collect();
-        match self.kvar_domains.entry(kvar) {
+        let encoded: Vec<Sort> = inst.iter().map(|&sort| self.encoded_alike(sort)).collect();
+        match self.kvar_instances.entry(kvar) {
             Entry::Occupied(mut entry) => {
-                for (d, new) in entry.get_mut().iter_mut().zip(domains) {
+                let insts = entry.get_mut();
+                for (d, new) in insts.domains.iter_mut().zip(domains) {
                     *d = d.join(new);
                 }
+                insts.alike &= insts.encoded == encoded;
             }
             Entry::Vacant(entry) => {
-                entry.insert(domains);
+                let alike = true;
+                entry.insert(KVarInstances {
+                    domains,
+                    encoded,
+                    alike,
+                });
             }
         }
     }

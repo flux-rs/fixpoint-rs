@@ -63,7 +63,7 @@ impl Context {
                 roots.push(cx.elab_constraint(c)?);
             }
         }
-        self.set_kparam_domains();
+        self.finish_kvar_insts();
         let root = self
             .cstr
             .and(roots)
@@ -235,15 +235,21 @@ impl Context {
     }
 
     /// Sets the domain of each sort parameter of each kvar to the smallest with the sorts that its applications
-    /// instantiate it at, so that qualifiers match it as they would match those sorts. One that no application
-    /// instantiates stays [`Domain::Any`].
-    fn set_kparam_domains(&mut self) {
-        for (kvar, domains) in mem::take(&mut self.kvar_domains) {
+    /// instantiate it at, so that qualifiers match it as they would match those sorts; one that no application
+    /// instantiates stays [`Domain::Any`]. And cuts each kvar whose applications instantiate its sort parameters at
+    /// sorts encoded differently: a solution by elimination equates the arguments of one application with those of
+    /// another, so their sorts must be encoded alike. That holds of the sorts that are all encoded as `Int`, as LF
+    /// encodes all of a kvar's instances.
+    fn finish_kvar_insts(&mut self) {
+        for (kvar, insts) in mem::take(&mut self.kvar_instances) {
             let sorts = self.cstr.kvar(kvar).sorts.clone();
             let sorts = (sorts.into_iter())
-                .map(|sort| self.with_kparam_domains(sort, &domains))
+                .map(|sort| self.with_kparam_domains(sort, &insts.domains))
                 .collect();
             self.cstr.kvar_mut(kvar).sorts = sorts;
+            if !insts.alike {
+                self.cstr.set_cut(kvar);
+            }
         }
     }
 

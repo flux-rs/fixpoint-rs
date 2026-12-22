@@ -155,7 +155,10 @@ variable can't be bound to a sort that mentions them, so `T` never stands for `@
 elaborated, each sort parameter gets the smallest domain (`Numeric`, `Ord`, `BitVec` or `Any`) of the sorts the
 applications instantiate it at: a qualifier's sort parameter matches it if its own domain contains that one, so
 qualifier matching runs once per kvar, against the declared sorts, and a candidate is encoded at each application's
-instance.
+instance: `Encoder::qual` takes it, and instantiates the kvar's sort parameters in the sorts the qualifier's are
+bound to. A solution by elimination equates the arguments of one application with those of another, so the
+frontend cuts a kvar whose applications instantiate its sort parameters at sorts encoded differently. Sorts that are
+all encoded as `Int` (`Int` and the declared sorts) are encoded alike, which is LF's encoding of all instances.
 
 Rules that follow:
 

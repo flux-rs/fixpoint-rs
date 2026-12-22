@@ -1,8 +1,15 @@
 {- | Rewrites a query that liquid-haskell saved with `--save`, in liquid-fixpoint's `.fq` syntax, as a Horn query in
-LF's `.smt2` syntax, the one flux writes, for lf2smt.py to rewrite in ours.
+LF's `.smt2` syntax, the one flux writes; and rewrites a Horn query, flux's or LH's, in ours (see `Lf2Smt.hs`).
 
 Usage: fq2horn FILE.fq            writes the Horn query to stdout
+       fq2horn FILE.fq LF OUT     writes the Horn query to LF, and in our syntax to OUT, from the query in memory,
+                                  with the sort variables of qualifiers as holes, as `--smt --infer` would from LF; if
+                                  it can't be written in ours, LF is written and the exit code is 4
        fq2horn --flags FILE.fq    prints, one per line, the LF flags of the options LH solved FILE with
+       fq2horn --smt IN OUT [DIRECTIVE] [--infer]
+                                  writes the Horn query IN in our syntax to OUT, with `;@ DIRECTIVE` first if given;
+                                  with `--infer`, the sort variables of qualifiers are holes, as for LH's queries. A
+                                  form it doesn't convert is an error (exit 2)
 
 The query is read from FILE.bfq, which LH saves beside FILE.fq, if it is there: LF's `.fq` printer and parser don't
 always agree, so the `.fq` can fail to parse, or parse to another query. The `.fq` gives the options.
@@ -28,7 +35,10 @@ when it solves the Horn query. In LF's `.fq` an environment is a set of binders,
   such binders apart;
 * a kvar's parameters are its value variables, then the names of the binders of its well-formedness environment, in
   the order of their ids, each once, of its last binder's sort, but those of globals, which are the globals wherever
-  the kvar is used. Its application `$k[su]` passes, for each parameter `x`, `su(x)` if `su` has it, and else `x`
+  the kvar is used. Without `--allowho` it has no parameters of function sorts but its value variables, as LF's
+  `sanitize` drops those binders from its environment; nor those that LF's `restrictKVarDomain` deletes, which a
+  substitution gives something but a variable of the constraint's environment, as LF's Horn reader takes a kvar's
+  parameters as given. Its application `$k[su]` passes, for each parameter `x`, `su(x)` if `su` has it, and else `x`
   itself; a substitution of a name that isn't a parameter means nothing, and is dropped;
 * a symbol that isn't plain is encoded, as LF's `.fq` printer does it, as `GHC.Internal.Tuple.()` is
   `GHC.Internal.Tuple.$40$$41$`, but LF's list constructor `[]`, which its printer writes as `list`;
@@ -39,7 +49,9 @@ when it solves the Horn query. In LF's `.fq` an environment is a set of binders,
   `num` or `frac`, is also a constant of that sort, as LF's Horn reader renames a kvar's parameters, and LF looks
   the binder up by name to check `v >= 0` for a `v` of sort `a`;
 * a binder's name that a constraint mentions out of the binder's scope, as a kvar's parameter that the application
-  doesn't give, is a constant of the binder's sort: LF declares each binder's name as an SMT constant;
+  doesn't give, is bound around the whole constraint, of the binder's sort and refinement `true`: LF declares each
+  binder's name as an SMT constant, which nothing constrains there. It isn't a constant, which LF would give the
+  qualifiers of every kvar, but if of a function sort, which LF's Horn syntax can't write as a binder's;
 * LF's names of string literals, `lit$..`, aren't declared, as `sanitize` declares them from the literals;
 * PLE's items, `define`, `match` and `expand`, and local rewrites are dropped, as nothing reads them without PLE;
 * a sort variable applied to sorts, as in LH's `len :: f a -> Int`, written `(@(1) @(0))`, can be written neither in
@@ -72,7 +84,8 @@ import           Data.Generics                  (Data, extQ, extT, gmapQ, gmapT,
 import           Data.Maybe                     (fromMaybe)
 import           System.Environment             (getArgs)
 import           System.Exit                    (exitWith, ExitCode (..))
-import           System.IO                      (hPutStrLn, stderr)
+import           System.IO                      (IOMode (..), hGetContents, hPutStr, hPutStrLn, hSetEncoding,
+                                                 openFile, stderr, utf8, withFile)
 import qualified Data.Store                     as Store
 import           System.Directory               (doesFileExist)
 import qualified Text.PrettyPrint.HughesPJ      as P
@@ -88,6 +101,8 @@ import qualified Language.Fixpoint.Types        as F
 import qualified Language.Fixpoint.Types.Config as C
 import qualified Language.Fixpoint.Types.Visitor as V
 
+import           Lf2Smt                         (Item (..), isFunctionSort, itemsToSmt, lf2smt)
+
 data Failure = Unsupported String | NeedsPle
 
 type Conv = Either Failure
@@ -99,11 +114,52 @@ main :: IO ()
 main = do
   args <- getArgs
   case args of
-    ["--flags", file] -> readFile file >>= run (pure . unlines) . flagsOf
-    [file]            -> readFile file >>= \src -> run (horn file src) (flagsOf src)
-    _                 -> die 2 "usage: fq2horn [--flags] FILE.fq"
+    ["--flags", file]         -> readFile file >>= run (pure . unlines) . flagsOf
+    "--smt" : src : dst : more -> smt src dst (filter (/= "--infer") more) ("--infer" `elem` more)
+    [file]                    -> withQuery file (fmap (uncurry render))
+    [file, lf, out]           -> withQuery file (>>= both file lf out)
+    _                         -> die 2 usage
   where
     run k = either failed (\flags -> k flags >>= putStr)
+    withQuery file k = readFile file >>= \src -> run (k . horn file src) (flagsOf src)
+    usage = "usage: fq2horn [--flags] FILE.fq | fq2horn FILE.fq LF OUT | fq2horn --smt IN OUT [DIRECTIVE] [--infer]"
+
+-- | Writes the Horn query of `file`, given with its flags, to `lf`, and in our syntax to `out`.
+both :: FilePath -> FilePath -> FilePath -> ([String], Horn) -> IO String
+both file lf out (flags, h) = do
+  writeUtf8 lf (render flags h)
+  case itemsToSmt True (items flags h) of
+    Left err  -> hPutStrLn stderr (file ++ ": " ++ err) >> exitWith (ExitFailure 4)
+    Right text -> writeUtf8 out text >> pure ""
+
+-- | The items of the Horn query, as `Lf2Smt` reads them from the text `render` writes: in its order, with the kvars'
+-- names and sorts as `render` writes them, and their self parameters as LF's reader takes them.
+items :: [String] -> Horn -> [Item]
+items flags (Horn quals vars cons dis defs dat kuts cstr) = concat
+  [ IOpt <$> flags, IQual <$> quals, IVar . var <$> vars, uncurry ICon <$> cons, uncurry IDis <$> dis
+  , IFun <$> defs, IData <$> dat, ICut <$> kuts, [ICstr (H.NoTag <$ cstr)] ]
+  where
+    sorts = Map.fromSet parseableSort (Set.fromList (concatMap H.hvArgs vars))
+    var (H.HVar k ts n _) = H.HVar (safeSymbol k) ((sorts Map.!) <$> ts) (self n ts) H.NoTag
+    self n ts = if n == 1 then min 1 (length ts) else n
+
+-- | Writes `text` to the file `path`, in UTF-8.
+writeUtf8 :: FilePath -> String -> IO ()
+writeUtf8 path text = withFile path WriteMode (\o -> hSetEncoding o utf8 >> hPutStr o text)
+
+-- | Converts the Horn query `src` to ours, as `dst`, with `;@ directive` first if one is given; with `infer`, the sort
+-- variables of qualifiers are holes, as for LH's queries.
+smt :: FilePath -> FilePath -> [String] -> Bool -> IO ()
+smt src dst directive infer = do
+  h <- openFile src ReadMode
+  hSetEncoding h utf8
+  text <- hGetContents h
+  result <- lf2smt infer src text
+  case (result, directive) of
+    (Left err, _)    -> hPutStrLn stderr (src ++ ": " ++ err) >> exitWith (ExitFailure 2)
+    (Right out, [])  -> writeUtf8 dst out
+    (Right out, [d]) -> writeUtf8 dst (";@ " ++ d ++ "\n" ++ out)
+    _                -> die 2 "fq2horn --smt takes one directive at most"
 
 failed :: Failure -> IO a
 failed (Unsupported msg) = die 2 ("unsupported: " ++ msg)
@@ -112,13 +168,13 @@ failed NeedsPle          = die 3 "needs PLE"
 die :: Int -> String -> IO a
 die code msg = hPutStrLn stderr ("fq2horn: " ++ msg) >> exitWith (ExitFailure code)
 
--- | Reads and converts the query, given LH's flags.
-horn :: FilePath -> String -> [String] -> IO String
+-- | Reads and converts the query, given LH's flags; with the flags the Horn query carries.
+horn :: FilePath -> String -> [String] -> IO ([String], Horn)
 horn file src flags = do
   fi <- readQuery file src
   cfg <- C.withPragmas C.defConfig flags
   let flags' = filter (not . nonLinFlag) flags
-  either failed pure (render flags' <$> (cuts cfg flags fi >>= convert fi))
+  either failed (pure . (,) flags') (cuts cfg flags fi >>= convert (C.allowHO cfg) fi)
 
 -- | Whether LH's flags cut the kvars that LF calls non-linear, those that occur twice in a constraint's environment.
 -- LF's Horn reader makes a copy of a constraint's last binder its left-hand side, and so makes every kvar in that
@@ -286,17 +342,22 @@ data Horn = Horn
 -- | The Horn query of LH's query, with the given kvars cut. The rewrites for LF's Horn parser, which `writable` doesn't
 -- depend on, go over the binders and heads before they make the constraint, where a binder occurs once for each of the
 -- branches it is on, over the kvars' declarations as `render` writes them, as a kvar's parameters are a whole
--- environment of LH, with few sorts, and over the rest as it is written.
-convert :: F.FInfo () -> [F.KVar] -> Conv Horn
-convert fi kuts = do
+-- environment of LH, with few sorts, and over the rest as it is written. With `allowHo`, LF's `--allowho`, the kvars
+-- keep their parameters of function sorts.
+convert :: Bool -> F.FInfo () -> [F.KVar] -> Conv Horn
+convert allowHo fi kuts = do
   unless (null (F.asserts fi)) $ unsupported "axioms"
   let globs = globals fi
-      ks = kenv globs fi
+      ks = kenv allowHo globs fi
   ps <- paths ks fi
-  let h = hornItems fi ks kuts (outOfScope fi globs ps)
+  let free = outOfScope fi globs ps
+      h = hornItems fi ks kuts [ xt | xt@(_, t) <- free, isFunctionSort t ]
+      declared = HS.fromList (fst <$> hCons h)
+      roots = [ xt | xt@(x, t) <- free, not (isFunctionSort t), not (HS.member x declared) ]
   writable h
+  writable roots
   writablePaths ps
-  let cstr = constraints (HS.map safeSymbol globs) (parseablePaths ps)
+  let cstr = rootBinders (parseable roots) (constraints (HS.map safeSymbol globs) (parseablePaths ps))
   pure (parseable h { hVars = [] }) { hVars = hVars h, hCstr = cstr }
 
 -- | The items of the Horn query but its constraint, given its kvars, the kvars it cuts and the constants it needs
@@ -316,10 +377,18 @@ hornItems fi ks kuts free = Horn
     F.MkDefinedFuns defs = F.defns fi
 
 -- | The query with what LF's Horn printer writes but its parser can't read rewritten: names, uninterpreted sorts
--- applied to sorts, and the operators of real arithmetic. It goes down to the symbols, sorts and sort constructors,
--- and rewrites each whole.
+-- applied to sorts, the operators of real arithmetic, and negative numbers. It goes down to the symbols, sorts and sort
+-- constructors, and rewrites each whole.
 parseable :: Data a => a -> a
-parseable = gmapT parseable `extT` safeSymbol `extT` parseableSort `extT` safeTycon `extT` realOp
+parseable = gmapT parseable `extT` safeSymbol `extT` parseableSort `extT` safeTycon `extT` realOp `extT` parseableExpr
+
+-- | An expression with its negative numbers negated, as LF's Horn parser reads `(- 1)` but not `-1`, which its printer
+-- writes.
+parseableExpr :: F.Expr -> F.Expr
+parseableExpr e = case gmapT parseable e of
+  F.ECon (F.I n) | n < 0 -> F.ENeg (F.ECon (F.I (negate n)))
+  F.ECon (F.R d) | d < 0 -> F.ENeg (F.ECon (F.R (negate d)))
+  e'                     -> e'
 
 parseableSort :: F.Sort -> F.Sort
 parseableSort (F.FApp (F.FObj m) t) = F.FApp (parseableSort (objSort m)) (parseableSort t)
@@ -377,13 +446,54 @@ numericObjs fi = Map.toList (Map.fromListWith max [ (x, t) | (x, t) <- binds, t 
 constants :: F.SEnv F.Sort -> [(F.Symbol, F.Sort)]
 constants env = [ (x, symbolSort t) | (x, t) <- sortOn fst (F.toListSEnv env), not (F.isLitSymbol x) ]
 
-kenv :: HS.HashSet F.Symbol -> F.FInfo () -> KEnv
-kenv globs fi = HM.fromList [ (k, kinfo k w) | (k, w) <- HM.toList (F.ws fi) ]
+-- | The kvars, with their parameters. Without `allowHo` a kvar has no parameters of function sorts but its value
+-- variables, nor a name whose binder in scope has one, as LF's `sanitize` drops the binders of function sorts from
+-- the kvars' environments, and its qualifiers never take them: a Horn query, which gives every parameter in each
+-- application, would otherwise give LH's functions, about a hundred of them in a big module, to each kvar. Nor has
+-- it the parameters that LF's `restrictKVarDomain` deletes (see `badParams`).
+kenv :: Bool -> HS.HashSet F.Symbol -> F.FInfo () -> KEnv
+kenv allowHo globs fi = HM.fromList [ (k, kinfo k w) | (k, w) <- HM.toList (F.ws fi) ]
   where
+    bad = badParams allowHo fi
     kinfo k w =
       let vvs = F.wvvs w
-          xts = vvs ++ envParams globs (fst <$> vvs) [ (x, F.sr_sort sr) | (x, sr) <- binders fi (F.wenv w) ]
+          env = [ (x, F.sr_sort sr) | (x, sr) <- binders fi (F.wenv w) ]
+          xts = vvs ++ filter (kept k) (envParams globs (fst <$> vvs) env)
        in KInfo (fst <$> xts) (H.HVar (F.kv k) (snd <$> xts) (length vvs) ())
+    kept k (x, t) = (allowHo || not (isFunctionSort t)) && not (HS.member x (HM.lookupDefault HS.empty k bad))
+
+-- | The parameters of each kvar that LF's `restrictKVarDomain` deletes from its environment before it solves a `.fq`:
+-- those that a substitution gives something but a variable of the constraint's environment, where LF reads a kvar
+-- only as a conjunct of a binder's refinement, whose value variable is then in the environment too, or as the whole
+-- right-hand side. LH's substitutions give names that are in no environment, or none at all, which LF doesn't sort
+-- then, while its Horn reader, which takes a kvar's parameters as given, sorts every argument.
+badParams :: Bool -> F.FInfo () -> HM.HashMap F.KVar (HS.HashSet F.Symbol)
+badParams allowHo fi = HM.fromListWith HS.union
+  [ (k, HS.singleton x) | c <- HM.elems (F.cm fi)
+                        , let env = cstrEnv allowHo fi c
+                        , (v, k, su) <- cstrKSubsts fi c
+                        , (x, e) <- HM.toList (F.fromKVarSubst su)
+                        , badArg (maybe env (`HS.insert` env) v) e ]
+
+-- | The names of a constraint's environment, as LF's `sanitize` leaves it: its left-hand side is a binder, and
+-- `dropFuncSortedShadowedBinders` drops a binder of a higher-order sort that has a constant's name.
+cstrEnv :: Bool -> F.FInfo () -> F.SubC () -> HS.HashSet F.Symbol
+cstrEnv allowHo fi c = HS.fromList (lhsName c : [ x | (x, sr) <- binders fi (F.senv c), kept x (F.sr_sort sr) ])
+  where
+    kept x t = allowHo || F.isFirstOrder t || not (F.memberSEnv x (F.gLits fi))
+
+-- | The kvars of a constraint that `restrictKVarDomain` reads, with their substitutions and the value variable of the
+-- refinement they are in, if a binder's.
+cstrKSubsts :: F.FInfo () -> F.SubC () -> [(Maybe F.Symbol, F.KVar, F.KVarSubst F.Symbol F.Symbol)]
+cstrKSubsts fi c = lhs ++ rhs
+  where
+    lhs = [ (Just v, k, su) | (_, sr) <- binders fi (F.senv c) ++ [(lhsName c, F.slhs c)]
+                            , F.Reft (v, F.PKVar k _ su) <- F.reftConjuncts (F.sr_reft sr) ]
+    rhs = [ (Nothing, k, su) | F.PKVar k _ su <- [F.reftPred (F.sr_reft (F.srhs c))] ]
+
+badArg :: HS.HashSet F.Symbol -> F.Expr -> Bool
+badArg env (F.EVar y) = not (HS.member y env)
+badArg _   _          = True
 
 -- | A kvar's parameters from the binders of its environment, given the globals and its value variables. In LF's `.fq`
 -- a kvar's parameters are names: a name is one parameter, of the sort of the last binder of the name, the one in scope
@@ -523,9 +633,10 @@ factName :: Key -> F.Symbol -> F.Symbol
 factName (EnvBind i) x = F.suffixSymbol x (F.symbol ("fact" ++ show i))
 factName (LhsBind n) x = F.suffixSymbol x (F.symbol ("lhsfact" ++ show n))
 
--- | The names that a constraint mentions but neither binds nor has as globals, as constants of their binders' sorts.
--- LF declares each name of a binder as an SMT constant, which a constraint without the binder can mention, as a kvar's
--- parameter that the application doesn't give, and LF's Horn reader takes a name only in its binder's scope.
+-- | The names that a constraint mentions but neither binds nor has as globals, with their binders' sorts. LF declares
+-- each name of a binder as an SMT constant, which a constraint without the binder can mention, as a kvar's parameter
+-- that the application doesn't give, and LF's Horn reader takes a name only in its binder's scope. The Horn query
+-- binds them around its constraint (see `rootBinders`).
 outOfScope :: F.FInfo () -> HS.HashSet F.Symbol -> Paths -> [(F.Symbol, F.Sort)]
 outOfScope fi globs (Paths hbinds heads) = Map.toList (Map.restrictKeys sorts (Set.fromList (concatMap free heads)))
   where
@@ -536,6 +647,13 @@ outOfScope fi globs (Paths hbinds heads) = Map.toList (Map.restrictKeys sorts (S
     free _ = []
     sorts = Map.fromList ([ (x, symbolSort (F.sr_sort sr)) | (_, (x, sr, _)) <- F.bindEnvToList (F.bs fi) ]
                           ++ [ (H.bSym b, H.bSort b) | b <- Map.elems hbinds ])
+
+-- | Binders of the names, of no refinement, around the constraint: where a constraint mentions one of them out of its
+-- binder's scope, nothing is known of it, as of the SMT constant in LF's `.fq`. They are not constants, which LF
+-- would make arguments of every kvar's qualifiers. A name of a function sort stays a constant, as LF's Horn syntax
+-- can't write it as a binder's sort, and no qualifier takes it without `--allowhoqs`.
+rootBinders :: [(F.Symbol, F.Sort)] -> H.Cstr () -> H.Cstr ()
+rootBinders xts c = foldr (\(x, t) -> H.All (H.Bind x t (H.Reft F.PTrue) ())) c xts
 
 nubOn :: Ord b => (a -> b) -> [a] -> [a]
 nubOn f = go Set.empty

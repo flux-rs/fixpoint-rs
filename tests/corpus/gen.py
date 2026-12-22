@@ -5,11 +5,12 @@
 
 `flux` comes from flux's regression tests, `tock` from tock's flux-verified crates, and `lh` from liquid-haskell's
 tests. The script clones what it needs, at the latest commit of its default branch, and builds it: flux (with the
-solvers it bundles) for `flux` and `tock`, and liquid-haskell for `lh`. See README.md for the tools it needs. The
-environment variables:
+solvers it bundles) for `flux` and `tock`, liquid-haskell for `lh`, and, for every corpus, fq2horn, against
+liquid-haskell's liquid-fixpoint, which converts the queries. See README.md for the tools it needs. The environment
+variables:
 
     LH_TIMEOUT        seconds for ghc to check one LH module (default: 600)
-    FQ2HORN_TIMEOUT   seconds for fq2horn to convert one LH query (default: 300)
+    FQ2HORN_TIMEOUT   seconds for fq2horn to convert one query (default: 300)
     FQ2HORN_MEMORY    gigabytes of address space for one run of fq2horn (default: 4)
     JOBS              runs at once (default: as many as the available memory has room for, at FQ2HORN_MEMORY each,
                       at most the number of CPUs)
@@ -31,6 +32,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -113,15 +115,16 @@ def ours(corpus):
     return [p for p in (HERE / corpus).rglob('*') if re.search(r'(?<!\.lf)\.smt2(\.gz)?$', p.name)]
 
 
-def lf2smt(src, dst, infer=False):
-    """Converts the query `src` in LF's syntax to ours, as `dst`, with the sort variables of its qualifiers as holes
-    if `infer`; returns the problem, if any."""
-    flags = ['--infer'] if infer else []
-    code, out = run([sys.executable, str(HERE / 'lf2smt.py'), str(src), str(dst), *flags])
+def lf2smt(work, src, dst):
+    """Converts the query `src` in LF's Horn syntax to ours with `fq2horn --smt`, as `dst`; returns the problem, if
+    any."""
+    code, out = run([str(work / 'fq2horn'), '--smt', str(src), str(dst)], timeout=FQ2HORN_TIMEOUT,
+                    memory=FQ2HORN_MEMORY)
     if code == 0:
         return []
     dst.unlink(missing_ok=True)
-    return [out.strip().replace(str(HERE) + '/', '')]
+    problem = out.strip() if code is not None else f'{src}: fq2horn times out'
+    return [problem.replace(str(HERE) + '/', '')]
 
 
 # --- flux and tock -------------------------------------------------------------------------------------------------
@@ -197,30 +200,43 @@ def convert(work, corpus, rel):
     dst.parent.mkdir(parents=True, exist_ok=True)
     text = (work / corpus / 'dump' / rel).read_text().replace(f'{work}/src/', '').replace(f'{HOME}/', '~/')
     src.write_text(FLUX_OPTIONS + text)
-    return lf2smt(src, dst)
+    return lf2smt(work, src, dst)
 
 
 # --- liquid-haskell ------------------------------------------------------------------------------------------------
 
-def lh_tools(work):
-    """Builds LH's libraries as its tests use them, writes LH's package environment to work/lh/ghc.env, and builds
-    work/lh/fq2horn against LH's liquid-fixpoint. Returns the checkout and the ghc LH uses. fq2horn names its packages
-    by id, liquid-fixpoint's syb and store among them, as the store may hold others."""
+def lh_build(work, packages):
+    """Builds the packages of LH's cabal project `packages` in LH's checkout and writes LH's package environment to
+    work/lh/ghc.env. Returns the checkout and the ghc LH uses."""
     lh = clone(work, 'liquidhaskell')
-    subprocess.run(['cabal', 'build', '-v0', 'liquidhaskell', 'liquid-prelude', 'liquid-vector', 'liquid-finfield',
-                    'prover-ple-lib'], cwd=lh, check=True)
+    subprocess.run(['cabal', 'build', '-v0', *packages], cwd=lh, check=True)
+    (work / 'lh').mkdir(parents=True, exist_ok=True)
     subprocess.run(['cabal', 'exec', '-v0', '--', 'bash', '-c', 'cp "$GHC_ENVIRONMENT" "$1"', '_',
                     str(work / 'lh/ghc.env')], cwd=lh, check=True)
     m = re.search(r'^with-compiler: *(\S+)', (lh / 'cabal.project').read_text(), re.M)
-    ghc = m.group(1) if m else 'ghc'
+    return lh, m.group(1) if m else 'ghc'
+
+
+@cache
+def fq2horn_tool(work):
+    """Builds work/fq2horn, from `fq2horn.hs` and `Lf2Smt.hs`, against LH's liquid-fixpoint, once a run. It names its
+    packages by id, liquid-fixpoint's syb, store and megaparsec among them, as the store may hold others."""
+    lh, ghc = lh_build(work, ['liquid-fixpoint'])
     version = re.search(r'^version: *(\S+)', (lh / 'liquid-fixpoint/liquid-fixpoint.cabal').read_text(), re.M)
     lf_id = f'liquid-fixpoint-{version.group(1)}-inplace'
     conf = next(lh.glob(f'dist-newstyle/packagedb/*/{lf_id}.conf')).read_text()
-    deps = [w for w in conf.split() if re.match(r'(syb|store)-[0-9.]+-', w)]
+    deps = sorted({w for w in conf.split() if re.match(r'(syb|store|megaparsec)-[0-9.]+-', w)})
     subprocess.run([ghc, '-package-env', str(work / 'lh/ghc.env'), '-package-id', lf_id,
                     *[a for d in deps for a in ('-package-id', d)], '-package', 'bytestring', '-package', 'directory',
-                    '-O1', '-v0', '-outputdir', str(work / 'lh/fq2horn.o'), '-o', str(work / 'lh/fq2horn'),
-                    str(HERE / 'fq2horn.hs')], check=True)
+                    '-package', 'text', '-package', 'transformers', '-i' + str(HERE), '-O1', '-v0',
+                    '-outputdir', str(work / 'fq2horn.o'), '-o', str(work / 'fq2horn'), str(HERE / 'fq2horn.hs')],
+                   check=True)
+
+
+def lh_tools(work):
+    """Builds LH's libraries as its tests use them, and fq2horn. Returns the checkout and the ghc LH uses."""
+    lh, ghc = lh_build(work, ['liquidhaskell', 'liquid-prelude', 'liquid-vector', 'liquid-finfield', 'prover-ple-lib'])
+    fq2horn_tool(work)
     return lh, ghc
 
 
@@ -366,28 +382,30 @@ def writing(pid, paths):
 
 
 def lh_convert(work, rel):
-    """Converts LH's query work/lh/dump/rel.fq (from rel.bfq if there is one) with fq2horn, keeps it as lh/rel.fq.gz
-    and the conversion, in LF's Horn syntax, as lh/rel.lf.smt2.gz, and writes the conversion in ours as
-    lh/rel.smt2.gz; returns the problem, if any. A query that needs PLE is left out. LH's queries are big, and gzip,
-    which every system has, makes them some 30 times smaller."""
+    """Converts LH's query work/lh/dump/rel.fq (from rel.bfq if there is one) with fq2horn. Keeps it as lh/rel.fq.gz,
+    and its `.bfq`, which LF solves faster, as lh/rel.bfq.gz; writes the conversion in LF's Horn syntax as
+    lh/rel.lf.smt2.gz, and in ours as lh/rel.smt2.gz. Returns the problem, if any. A query that needs PLE is left out.
+    LH's queries are big, and gzip, which every system has, makes them some 30 times smaller.
+
+    fq2horn writes ours from the query in memory, with the sort variables of qualifiers as holes. LF checks each
+    instance of a qualifier and drops those that don't sort, which LH's qualifiers rely on: its `Fst` takes any `y`
+    for `(fst y)`. Holes are inferred, so `Fst` takes pairs only, as its instances do."""
     fq = work / 'lh/dump' / f'{rel}.fq'
     out = HERE / 'lh' / rel
     with tempfile.TemporaryDirectory() as tmp:
         lf = Path(tmp) / 'q.lf.smt2'
         ours = Path(tmp) / 'q.smt2'
-        code, problem = fq2horn(work, fq, lf)
+        code, problem = fq2horn(work, fq, lf, ours)
         if code == 3:
             return []
         gzipped(fq, out.with_name(out.name + '.fq.gz'))
-        if problem:
-            return [f'{rel}: {problem.strip()}']
-        gzipped(lf, out.with_name(out.name + '.lf.smt2.gz'))
-        # LF checks each instance of a qualifier and drops those that don't sort, which LH's qualifiers rely on: its
-        # `Fst` takes any `y` for `(fst y)`. Holes are inferred, so `Fst` takes pairs only, as its instances do.
-        problems = lf2smt(lf, ours, infer=True)
-        if not problems:
+        if fq.with_suffix('.bfq').exists():
+            gzipped(fq.with_suffix('.bfq'), out.with_name(out.name + '.bfq.gz'))
+        if code in (0, 4):
+            gzipped(lf, out.with_name(out.name + '.lf.smt2.gz'))
+        if code == 0:
             gzipped(ours, out.with_name(out.name + '.smt2.gz'))
-    return [p.replace(str(lf), f'lh/{rel}.lf.smt2') for p in problems]
+    return [f'{rel}: {problem.strip()}'] if problem else []
 
 
 def gzipped(src, dst):
@@ -396,13 +414,14 @@ def gzipped(src, dst):
     dst.write_bytes(gzip.compress(src.read_bytes(), compresslevel=9, mtime=0))
 
 
-def fq2horn(work, fq, dst):
-    """Converts LH's query `fq` with fq2horn to `dst`; returns fq2horn's exit code and the problem, if any."""
-    with open(dst, 'w') as f:
-        code, err = run([str(work / 'lh/fq2horn'), str(fq)], timeout=FQ2HORN_TIMEOUT, memory=FQ2HORN_MEMORY, out=f)
+def fq2horn(work, fq, lf, ours):
+    """Converts LH's query `fq` with fq2horn to `lf`, in LF's Horn syntax, and to `ours`; returns fq2horn's exit code
+    and the problem, if any."""
+    code, err = run([str(work / 'fq2horn'), str(fq), str(lf), str(ours)], timeout=FQ2HORN_TIMEOUT,
+                    memory=FQ2HORN_MEMORY)
     if code is None:
         return code, 'fq2horn times out'
-    return code, err if code != 0 else ''
+    return code, (err.replace(f'{fq}: ', '') if code != 0 else '')
 
 
 # --- liquid-haskell's test groups ----------------------------------------------------------------------------------
@@ -562,6 +581,7 @@ def generate(work, corpus):
         rels = dumped(work, corpus, lambda: dump_lh(work, lh, ghc))
         one = lambda rel: lh_convert(work, rel)  # noqa: E731
     else:
+        fq2horn_tool(work)
         sysroot = flux_sysroot(work)
         dump = {'flux': dump_flux, 'tock': dump_tock}[corpus]
         rels = dumped(work, corpus, lambda: dump(work, sysroot))

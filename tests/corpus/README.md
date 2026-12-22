@@ -8,6 +8,7 @@ compared on them. A directory per source holds each query's forms side by side; 
 | `<path>.smt2` | ours | fixpoint-rs |
 | `<path>.lf.smt2` | liquid-fixpoint's Horn syntax: as flux wrote it, or, for LH, fq2horn's conversion | liquid-fixpoint |
 | `<path>.fq` | LH only: the query as LH wrote it, in liquid-fixpoint's other syntax, LH's flags in its first line | liquid-fixpoint |
+| `<path>.bfq` | LH only: the same query in liquid-fixpoint's binary format, as LH wrote it; liquid-fixpoint reads it faster | liquid-fixpoint |
 
 LH's queries are big, up to 80 MB, so in `lh/` every file is gzipped, `.gz`, which makes them some 30 times smaller.
 Every system has gzip, and both tools read a query from stdin:
@@ -15,22 +16,22 @@ Every system has gzip, and both tools read a query from stdin:
     gzip -dc lh/pos/Map0.smt2.gz | fixpoint                   # fixpoint-rs
     gzip -dc lh/pos/Map0.lf.smt2.gz | fixpoint --stdin        # liquid-fixpoint
 
-liquid-fixpoint reads only its Horn syntax from stdin, so a `.fq` goes through a file:
-`gzip -dc lh/pos/Map0.fq.gz > Map0.fq && fixpoint <flags> Map0.fq`, with the flags of its first line. Three of the
+liquid-fixpoint reads only its Horn syntax from stdin, so a `.fq` or `.bfq` goes through a file:
+`gzip -dc lh/pos/Map0.bfq.gz > Map0.bfq && fixpoint <flags> Map0.bfq`, with the flags of the `.fq`'s first line. Four of the
 gzipped files are bigger than 1 MiB, the largest new file jj takes by default:
-`jj config set --repo snapshot.max-new-file-size 4MiB` lets it take them.
+`jj config set --repo snapshot.max-new-file-size 6MiB` lets it take them.
 
 | Directory | Source | Queries |
 |---|---|---|
 | `flux/` | flux's regression tests, `tests/tests/{pos,neg}`, at flux commit `94a2273`; one directory per test | 1241 |
 | `tock/` | the crates of verified tock that enable flux (`kernel`, `cortexm`, `rv32i`, `flux_support`), at tock commit `a866423` | 231 |
-| `lh/` | liquid-haskell's tests, `tests/`, at liquid-haskell commit `6ceb3e4`, except those that need PLE; one directory per test directory | 1171 |
+| `lh/` | liquid-haskell's tests, `tests/`, at liquid-haskell commit `6ceb3e4`, except those that need PLE; one directory per test directory | 1172 |
 
 A flux query is one function's, named after flux's dump: `<crate>.<item path>.smt2`. An LH query is one module's,
 named after it: `<test directory>/<module>.smt2.gz`. An LH query's `.fq` is kept to run liquid-fixpoint on as LH wrote it,
-with the flags in its first line, and so check fq2horn's conversion; but liquid-fixpoint writes some queries in `.fq`
-in forms its own parser rejects (24 here, e.g. `classes/pos/RealProps0`), which it solves from the binary `.bfq` that
-LH writes beside the `.fq`, kept in `gen.py`'s work directory.
+with the flags in its first line, and so check fq2horn's conversion. Its `.bfq`, which LH writes beside it, is kept
+too: liquid-fixpoint reads it faster, and some queries only from it, as liquid-fixpoint writes some `.fq` in forms its
+own parser rejects (24 here, e.g. `classes/pos/RealProps0`).
 
 Nothing here was edited by hand: `gen.py` regenerates it all. The sources are flux (MIT), tock
 (Apache-2.0 or MIT) and liquid-haskell (BSD-3-Clause); see their licenses.
@@ -39,10 +40,10 @@ Nothing here was edited by hand: `gen.py` regenerates it all. The sources are fl
 
 `./gen.py flux tock lh` (or any of the three) clones each source at the latest commit of its default branch,
 `flux-rs/flux`, `PLSysSec/tock` and `ucsd-progsys/liquidhaskell`, and builds what it needs from the clone: flux, with
-`cargo xtask dist`, which bundles the solvers flux runs, for `flux` and `tock`; liquid-haskell's libraries, and
-`fq2horn.hs` against its liquid-fixpoint, for `lh`. All of it goes to a temporary directory, or to `KEEP_WORK`, which
-is kept and reused: there the clones are in `src/`, flux's build in `flux-dist/sysroot/`, and each corpus's queries in
-`<corpus>/dump/`. Then, for each corpus, two steps:
+`cargo xtask dist`, which bundles the solvers flux runs, for `flux` and `tock`; liquid-haskell's libraries, for `lh`;
+and, for every corpus, `fq2horn.hs` against liquid-haskell's liquid-fixpoint, which converts the queries. All of it
+goes to a temporary directory, or to `KEEP_WORK`, which is kept and reused: there the clones are in `src/`, flux's
+build in `flux-dist/sysroot/`, and each corpus's queries in `<corpus>/dump/`. Then, for each corpus, two steps:
 
 1. **Dump.** flux checks the source with `-Fdump-constraint`, which writes one query per function, in
    liquid-fixpoint's Horn syntax. flux's tests run one at a time through `flux-driver`, as flux's compiletest runs
@@ -55,26 +56,29 @@ is kept and reused: there the clones are in `src/`, flux's build in `flux-dist/s
 2. **Convert.** The flux and tock query is kept as `.lf.smt2`, with the source paths in its comments made relative:
    `flux/` and `tock/` for the clones, `~/` for the home directory, and with the options that flux passes LF on its
    command line, `--allowho` and `--allowhoqs`, written first as `(fixpoint "--allowho")` and
-   `(fixpoint "--allowhoqs")`, so LF solves it as flux does. The LH query is kept as `.fq`, as LH wrote it, and
-   fq2horn converts it to the Horn syntax, as `.lf.smt2` (see `fq2horn.hs` for how; a query that needs PLE is left
-   out). `lf2smt.py` rewrites the Horn query in our syntax, as `.smt2`, with the rewrites `tests/horn/README.md`
-   lists; in the LH queries, the sort variables of qualifiers are holes (`--infer`), not sort parameters. A form
-   it doesn't know is an error, so no file is half-converted. The LH files are gzipped, without a time
-   stamp, so the same query gives the same bytes.
+   `(fixpoint "--allowhoqs")`, so LF solves it as flux does; `fq2horn --smt` (see `Lf2Smt.hs`) reads it with
+   liquid-fixpoint's own parsers and writes it in our syntax, as `.smt2`, with the rewrites `tests/horn/README.md`
+   lists. The LH query is kept as `.fq` and `.bfq`, as LH wrote it, and fq2horn converts it, in one run, to the Horn
+   syntax, as `.lf.smt2` (see `fq2horn.hs` for how; a query that needs PLE is left out), and from the query in
+   memory, with the same rewrites, to ours, as `.smt2`, where the sort variables of qualifiers are holes, not sort
+   parameters. Both ways give the same `.smt2`, as `fq2horn --smt --infer` on the `.lf.smt2` would. A form either
+   doesn't know is an error, so no file is half-converted. The LH files are gzipped, without a time stamp, so the
+   same query gives the same bytes.
 
-At the end it prints each clone's commit and the queries that fq2horn or `lf2smt.py` can't convert. Its docstring
+At the end it prints each clone's commit and the queries that fq2horn can't convert. Its docstring
 lists the environment variables, for timeouts, memory and parallelism.
 
-`gen.py` needs Python 3, git and network access; rustup (for flux's toolchain) and cargo for `flux` and `tock`; ghcup's
-`ghc` of the version liquid-haskell's `cabal.project` names, and cabal, for `lh`.
+`gen.py` needs Python 3, git and network access; rustup (for flux's toolchain) and cargo for `flux` and `tock`; and
+ghcup's `ghc` of the version liquid-haskell's `cabal.project` names, and cabal, for every corpus.
 
 **Recorded environment.** 2026-12-20; flux `94a2273` (2026-12-17); tock `a866423` (2026-10-27); liquid-haskell
 `6ceb3e4` (2026-12-20).
 
-Of the 1501 queries LH wrote, 251 need PLE and are left out, 4 have a form fq2horn can't convert, and 75 one that
-`lf2smt.py` can't (mostly `Set_card`, `lit` and `coerce`). Every flux and tock query converts. `./gen.py lh` takes
+Of the 1501 queries LH wrote, 251 need PLE and are left out, 2 have a form fq2horn can't convert, and 76 one that
+`Lf2Smt.hs` can't (mostly `Set_card`, `coerce` and `lit`). Every flux and tock query converts. `./gen.py lh` takes
 about 3.5 minutes on 32 cores, with the cabal store filled: ghc checks all of LH's tests in about 75 seconds; with the
-dumps kept, converting all three corpora again takes 25 seconds.
+dumps kept, converting all three corpora again takes 2 minutes, most of it the biggest LH query,
+`esop2013-submission/Base`.
 
 ## Comparing
 

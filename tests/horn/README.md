@@ -26,7 +26,8 @@
 - A qualifier names its sort parameters with `par`, as a datatype does: `(qualif Q (par (T0) ((v T0) (xs (List
   T0)))) e)` for LF's `(qualif Q ((v @(0)) (xs (List @(0)))) e)`. The generated LH corpus writes them as holes
   instead, `((v ?0) (xs (List ?0)))`, which are inferred from the body, as LF checks each instance of a qualifier
-  and drops those that don't sort, where a sort parameter named by `par` is abstract (`lf2smt.py --infer`).
+  and drops those that don't sort, where a sort parameter named by `par` is abstract (`fq2horn`'s LH conversion,
+  or `fq2horn --smt --infer`).
 - LF's `(distinct x sort)` declares `x`, as `constant` does, and makes it distinct from the other `distinct`
   constants of its sort, unless the sort is a function sort (polymorphic ones included). Here `x` is declared by one
   `declare-const`, even if a `constant` declares it too, and the `distinct` constants of each sort that isn't a

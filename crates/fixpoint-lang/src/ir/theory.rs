@@ -2,7 +2,7 @@
 //! [`Context`](crate::check::Context) declares all of them before any item of a task. The theories' sorts are built
 //! in: every [`Arena`] has the sort constructors `Array` and `Set`, and `String` and `(_ BitVec n)` are sort kinds.
 
-use super::{Arena, Scheme, Sort, SortCtor, SortKind};
+use super::{Arena, Sort, SortCtor, SortKind};
 
 /// A function of a theory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -245,7 +245,7 @@ impl TheoryFun {
     }
 
     /// Returns its sort, made in `arena`.
-    pub fn scheme(self, arena: &mut Arena) -> Scheme {
+    pub fn scheme(self, arena: &mut Arena) -> Sort {
         use TheoryFun::*;
         let (int, bool, string) = (Sort::INT, Sort::BOOL, Sort::STRING);
         let a = arena.mk(SortKind::Param(0));
@@ -279,7 +279,7 @@ impl TheoryFun {
             UbvToInt => (1, &[a], int),
         };
         let sort = arena.func(args, ret);
-        Scheme { params, sort }
+        arena.forall(params, sort)
     }
 }
 

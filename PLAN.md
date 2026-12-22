@@ -575,7 +575,7 @@ builds each one's scheme in the arena. Bitvectors:
 - An unbound inference variable has a class: any sort, numeric (`Int` or `Real`, as now) or bitvector (any
   `BitVec(n)`). Joining numeric with bitvector fails.
 - The theory table says which functions have their parameters bounded to bitvectors; instantiating one makes a
-  bitvector variable. (A user's scheme can't bound a parameter, so `Scheme` doesn't say.) So the same-width
+  bitvector variable. (A user's polymorphic sort can't bound a parameter, so `SortKind::Forall` doesn't say.) So the same-width
   operations are ordinary globals: `bvadd : ∀ a: bitvector. (a a) → a`, `bvult : ∀ a: bitvector.
   (a a) → Bool`, `ubv_to_int : ∀ a: bitvector. (a) → Int`. A rigid `@(n)` is not a bitvector, as it is not a
   number.
@@ -855,7 +855,8 @@ input; the tests that use `numeric` are in `tests/horn/pending/`.
 *Depends on: L1.*
 
 Sorts hash-consed in a per-task `check::Context` and used through Copy handles, function sorts curried like LF's,
-and sort constructors always applied to all their arguments. Polymorphic signatures are schemes, instantiated with
+and sort constructors always applied to all their arguments. A polymorphic sort is `SortKind::Forall`, the sort of a
+name only (a constant, a `forall`'s variable, a kvar's parameter), never inside another sort; it is instantiated with
 fresh variables, and unification is on a union-find with an occurs check, by plain structural recursion. Numbers
 follow flux's rule (`SortVarVal` in flux's `rty/mod.rs`), not LF's (1.2): a variable may be numeric, which only `Int`
 or `Real` solves, and `Int` never mixes with `Real`. The environment has constants, constructors, selectors and

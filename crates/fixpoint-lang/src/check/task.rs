@@ -17,7 +17,7 @@ use indexmap::IndexMap;
 use super::{Context, ItemCx, sanitize};
 use crate::ir::{
     self, Axiom, Binder, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, QualParam,
-    Qualifier, Scheme, Sort, SortCtorKind,
+    Qualifier, Sort, SortCtorKind,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, Span, Task};
@@ -150,13 +150,13 @@ impl Context {
     fn elab_distinct(&mut self, names: &[Ident]) -> Result<Box<[GlobalId]>> {
         let globals = names.iter().map(|&x| self.distinct_constant(x));
         let globals = globals.collect::<Result<Box<[_]>>>()?;
-        let sort = self.global(globals[0]).sort.sort;
+        let sort = self.global(globals[0]).sort;
         for (i, &g) in globals.iter().enumerate().skip(1) {
             let x = names[i];
             if globals[..i].contains(&g) {
                 return Err(Error::new(x.span, format!("`{x}` is repeated")));
             }
-            let found = self.global(g).sort.sort;
+            let found = self.global(g).sort;
             if found != sort {
                 let [found, sort] = [found, sort].map(|s| self.display_sort(s).to_string());
                 let first = names[0];
@@ -176,9 +176,9 @@ impl Context {
         let global = self.global(g);
         let problem = if global.kind != GlobalKind::Constant {
             "is not declared by `declare-const`"
-        } else if global.sort.params > 0 {
+        } else if matches!(self.sort_kind(global.sort), ir::SortKind::Forall { .. }) {
             "is polymorphic"
-        } else if matches!(self.sort_kind(global.sort.sort), ir::SortKind::Func { .. }) {
+        } else if matches!(self.sort_kind(global.sort), ir::SortKind::Func { .. }) {
             "is a function"
         } else {
             return Ok(g);
@@ -194,7 +194,7 @@ impl Context {
     }
 
     /// Adds the global `name` of `sort` and `kind`, which must be new.
-    fn declare_global(&mut self, name: Ident, sort: Scheme, kind: GlobalKind) -> Result<()> {
+    fn declare_global(&mut self, name: Ident, sort: Sort, kind: GlobalKind) -> Result<()> {
         let global = Global {
             name: name.name,
             sort,
@@ -206,12 +206,11 @@ impl Context {
     }
 
     /// The sort of the function `d` defines.
-    fn define_sort(&mut self, d: &syntax::DefineFun) -> Result<Scheme> {
+    fn define_sort(&mut self, d: &syntax::DefineFun) -> Result<Sort> {
         let params = d.params.iter().map(|p| self.lower_sort(&p.sort, 0));
         let params = params.collect::<Result<Vec<_>>>()?;
         let ret = self.lower_sort(&d.sort, 0)?;
-        let sort = self.func(&params, ret);
-        Ok(Scheme { params: 0, sort })
+        Ok(self.func(&params, ret))
     }
 
     /// Declares the kvar `k`.

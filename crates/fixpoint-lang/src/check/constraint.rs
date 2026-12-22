@@ -11,7 +11,7 @@ use super::scope::Lookup;
 use super::{Context, ItemCx};
 use fixpoint_core as core;
 
-use crate::ir::{Arena, FreeVar, GlobalKind, Scheme, Sort};
+use crate::ir::{Arena, FreeVar, GlobalKind, Sort, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{
     self, Constraint, ConstraintKind, Error, Expr, ExprKind, Ident, KVarApp, Result,
@@ -121,38 +121,33 @@ impl ItemCx<'_> {
             return Err(Error::new(app.span, msg));
         }
         let mut args = app.args.iter().zip(sorts);
-        args.try_for_each(|(e, sort)| match sort.params {
-            0 => self.check_expect(e, sort.sort),
-            _ => self.check_whole(e, sort),
+        args.try_for_each(|(e, sort)| match self.sort_kind(sort) {
+            SortKind::Forall { .. } => self.check_whole(e, sort),
+            _ => self.check_expect(e, sort),
         })
     }
 
     /// The check step for `e`, an argument of a kvar at the polymorphic sort `sort`: a `forall`'s variable or a
     /// constant of `sort`, up to the names of its parameters, passed whole.
-    fn check_whole(&mut self, e: &Expr, sort: Scheme) -> Result<()> {
+    fn check_whole(&mut self, e: &Expr, sort: Sort) -> Result<()> {
         let var = match e.kind {
             ExprKind::Var(x) => self.whole_var(x, sort),
             _ => None,
         };
         let Some(var) = var else {
-            let sort = self.display_scheme(sort);
+            let sort = self.display_sort(sort);
             let msg = format!("expected a variable of the polymorphic sort `{sort}`");
             return Err(Error::new(e.span, msg));
         };
         self.node_vars.insert(e.id, var);
         let span = e.span;
-        self.node_sorts.insert(
-            e.id,
-            NodeSort {
-                sort: sort.sort,
-                span,
-            },
-        );
+        let (_, sort) = self.split_forall(sort);
+        self.node_sorts.insert(e.id, NodeSort { sort, span });
         Ok(())
     }
 
     /// The variable `x` passed whole at `sort`, if it is a `forall`'s variable or a constant of `sort`.
-    fn whole_var(&self, x: Symbol, sort: Scheme) -> Option<Var> {
+    fn whole_var(&self, x: Symbol, sort: Sort) -> Option<Var> {
         let inst = Vec::new();
         match self.scope.lookup(x) {
             Some(Lookup::Free(var, s)) if self.same_scheme(s, sort) => {

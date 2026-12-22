@@ -12,7 +12,7 @@ use std::ops::Range;
 use fixpoint_data_structures::Idx;
 
 use super::{Context, ItemCx};
-use crate::ir::{Scheme, Sort, SortKind};
+use crate::ir::{Sort, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, NodeId, Result, Span};
 
@@ -35,20 +35,16 @@ impl Context {
 
     /// The sort of a constant or of a kvar's parameter written `sort`: polymorphic if it is `(func n ..)` with `n`
     /// parameters, which only its arguments and result may mention.
-    pub fn lower_scheme(&mut self, sort: &syntax::Sort) -> Result<Scheme> {
+    pub fn lower_scheme(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         let syntax::SortKind::Func { params, args, ret } = &sort.kind else {
-            let sort = self.lower_sort(sort, 0)?;
-            return Ok(Scheme { params: 0, sort });
+            return self.lower_sort(sort, 0);
         };
-        let sort = self.lower_alone(*params, |cx| {
+        let body = self.lower_alone(*params, |cx| {
             let args = cx.lower_sorts(args)?;
             let ret = cx.lower_sort(ret)?;
             Ok(cx.func(&args, ret))
         })?;
-        Ok(Scheme {
-            params: *params,
-            sort,
-        })
+        Ok(self.forall(*params, body))
     }
 
     /// Runs `lower` in an item with no expressions whose sort parameters are `@(0)..@(params - 1)`: an error if it
@@ -103,10 +99,10 @@ impl ItemCx<'_> {
 
     /// The sort of a constraint's `forall`'s variable written `sort`: polymorphic if it is `(func n ..)` with `n`
     /// parameters.
-    pub(crate) fn lower_binder_sort(&mut self, sort: &syntax::Sort) -> Result<Scheme> {
+    pub(crate) fn lower_binder_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         match sort.kind {
             syntax::SortKind::Func { params: 1.., .. } => self.cx.lower_scheme(sort),
-            _ => Ok(Scheme::ground(self.lower_sort(sort)?)),
+            _ => self.lower_sort(sort),
         }
     }
 

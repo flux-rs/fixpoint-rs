@@ -5,7 +5,7 @@ use std::collections::hash_map::Entry;
 
 use super::Context;
 use crate::ir::{
-    DataCtor, Field, Global, GlobalId, GlobalKind, Scheme, Sort, SortCtor, SortCtorKind, SortKind,
+    DataCtor, Field, Global, GlobalId, GlobalKind, Sort, SortCtor, SortCtorKind, SortKind,
 };
 use crate::symbol::Symbol;
 
@@ -46,10 +46,7 @@ impl Context {
             return Err(self.sort_ctor(datatype).name);
         };
         let params: Vec<Sort> = (0..arity).map(|i| self.mk(SortKind::Param(i))).collect();
-        let me = Scheme {
-            params: arity,
-            sort: self.mk_app(datatype, &params),
-        };
+        let me = self.mk_app(datatype, &params);
         for (ctor, data_ctor) in (0..).zip(&ctors) {
             self.add_data_ctor(datatype, me, ctor, data_ctor)?;
         }
@@ -57,31 +54,33 @@ impl Context {
         Ok(())
     }
 
-    /// Adds the globals of `data_ctor`, the constructor `ctor` of `datatype`, whose instances are `me`.
+    /// Adds the globals of `data_ctor`, the constructor `ctor` of `datatype`, whose sort is `me`, applied to its
+    /// parameters.
     fn add_data_ctor(
         &mut self,
         datatype: SortCtor,
-        me: Scheme,
+        me: Sort,
         ctor: u32,
         data_ctor: &DataCtor,
     ) -> Result<(), Symbol> {
+        let params = self.sort_ctor(datatype).kind.arity();
         let fields: Vec<Sort> = data_ctor.fields.iter().map(|field| field.sort).collect();
-        let sort = self.func(&fields, me.sort);
+        let sort = self.func(&fields, me);
         let kind = GlobalKind::DataCtor { datatype, ctor };
-        self.add_global_at(data_ctor.name, me.params, sort, kind)?;
+        self.add_global_at(data_ctor.name, params, sort, kind)?;
         // Interned so that it can be looked up by symbol: a name of the source can refer to it.
         let tester = Symbol::intern(&format!("is${}", data_ctor.name));
-        let sort = self.func(&[me.sort], Sort::BOOL);
+        let sort = self.func(&[me], Sort::BOOL);
         let kind = GlobalKind::Tester { datatype, ctor };
-        self.add_global_at(tester, me.params, sort, kind)?;
+        self.add_global_at(tester, params, sort, kind)?;
         for (field, Field { name, sort }) in (0..).zip(&data_ctor.fields) {
-            let sort = self.func(&[me.sort], *sort);
+            let sort = self.func(&[me], *sort);
             let kind = GlobalKind::Selector {
                 datatype,
                 ctor,
                 field,
             };
-            self.add_global_at(*name, me.params, sort, kind)?;
+            self.add_global_at(*name, params, sort, kind)?;
         }
         Ok(())
     }
@@ -94,7 +93,7 @@ impl Context {
         sort: Sort,
         kind: GlobalKind,
     ) -> Result<(), Symbol> {
-        let sort = Scheme { params, sort };
+        let sort = self.forall(params, sort);
         self.add_global(Global { name, sort, kind })?;
         Ok(())
     }

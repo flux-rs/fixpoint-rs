@@ -4,7 +4,7 @@
 
 use fixpoint_data_structures::newtype_index;
 
-use super::{Arena, Scheme, Sort, SortCtor, TheoryFun};
+use super::{Arena, Sort, SortCtor, TheoryFun};
 use crate::symbol::Symbol;
 
 newtype_index! {
@@ -17,8 +17,9 @@ newtype_index! {
 pub struct Global {
     /// Its name.
     pub name: Symbol,
-    /// The sort, polymorphic for the constructors, selectors and testers of a datatype with parameters.
-    pub sort: Scheme,
+    /// The sort, polymorphic ([`SortKind::Forall`](super::SortKind::Forall)) for the constructors, selectors and
+    /// testers of a datatype with parameters.
+    pub sort: Sort,
     /// What the name is.
     pub kind: GlobalKind,
 }

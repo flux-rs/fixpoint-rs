@@ -13,7 +13,7 @@ use std::slice;
 use super::elab::{NodeSort, Var};
 use super::scope::Lookup;
 use super::{ItemCx, sanitize};
-use crate::ir::{Binder, GlobalKind, Indexed, Scheme, Sort, SortKind};
+use crate::ir::{Binder, GlobalKind, Indexed, Sort, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
 
@@ -103,8 +103,8 @@ impl ItemCx<'_> {
                 self.node_vars.insert(id, Var::Local(index));
                 return Ok(sort);
             }
-            Some(Lookup::Free(var, scheme)) => {
-                let (sort, inst) = self.instantiate_binder(scheme);
+            Some(Lookup::Free(var, sort)) => {
+                let (sort, inst) = self.instantiate_binder(sort);
                 self.node_vars.insert(id, Var::Free { var, inst });
                 return Ok(sort);
             }
@@ -113,26 +113,28 @@ impl ItemCx<'_> {
         let Some(global) = self.global_id(x) else {
             return Err(Error::new(span, format!("unbound variable `{x}`")));
         };
-        let scheme = self.global(global).sort;
+        let sort = self.global(global).sort;
+        let (params, _) = self.split_forall(sort);
         let inst = match self.global(global).kind {
-            GlobalKind::Theory(f) if f.over_bitvectors() => (0..scheme.params)
-                .map(|_| self.fresh_bitvec_var())
-                .collect(),
-            _ => self.fresh_vars(scheme.params),
+            GlobalKind::Theory(f) if f.over_bitvectors() => {
+                (0..params).map(|_| self.fresh_bitvec_var()).collect()
+            }
+            _ => self.fresh_vars(params),
         };
-        let sort = self.instantiate(scheme, &inst);
+        let sort = self.instantiate(sort, &inst);
         self.node_vars.insert(id, Var::Global { global, inst });
         Ok(sort)
     }
 
-    /// The sort of a use of a `forall`'s variable of sort `scheme`, and the instance it is at: fresh variables if
-    /// `scheme` is polymorphic, none if not.
-    fn instantiate_binder(&mut self, scheme: Scheme) -> (Sort, Vec<Sort>) {
-        if scheme.params == 0 {
-            return (scheme.sort, Vec::new());
+    /// The sort of a use of a `forall`'s variable of sort `sort`, and the instance it is at: fresh variables if
+    /// `sort` is polymorphic, none if not.
+    fn instantiate_binder(&mut self, sort: Sort) -> (Sort, Vec<Sort>) {
+        let (params, _) = self.split_forall(sort);
+        if params == 0 {
+            return (sort, Vec::new());
         }
-        let inst = self.fresh_vars(scheme.params);
-        (self.instantiate(scheme, &inst), inst)
+        let inst = self.fresh_vars(params);
+        (self.instantiate(sort, &inst), inst)
     }
 
     /// The literal `lit`, the node `id`. An integer is of a fresh numeric sort, `Int` unless the context says

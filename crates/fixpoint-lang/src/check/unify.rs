@@ -17,7 +17,7 @@
 use ena::unify::{UnifyKey, UnifyValue};
 
 use super::{Context, ItemCx};
-use crate::ir::{Domain, Scheme, Sort, SortKind, SortVar};
+use crate::ir::{Domain, Sort, SortKind, SortVar};
 use crate::syntax::{Error, Result, Span};
 
 /// Why a step of unification failed.
@@ -82,14 +82,15 @@ impl UnifyValue for VarValue {
 }
 
 impl Context {
-    /// The body of `scheme` with `@(i)` replaced by `args[i]`: with [`ItemCx::fresh_vars`], an instance to infer.
-    /// Parameters past the end of `args` stay.
-    pub fn instantiate(&mut self, scheme: Scheme, args: &[Sort]) -> Sort {
-        self.substitute(scheme.sort, args)
+    /// The body of the polymorphic sort `sort` with `@(i)` replaced by `args[i]`: with [`ItemCx::fresh_vars`], an
+    /// instance to infer. Parameters past the end of `args` stay. A sort that isn't polymorphic is its own instance.
+    pub fn instantiate(&mut self, sort: Sort, args: &[Sort]) -> Sort {
+        let (_, body) = self.split_forall(sort);
+        self.substitute(body, args)
     }
 
     /// `sort` with `@(i)` replaced by `args[i]`.
-    fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
+    pub fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
         if let SortKind::Param(i) = self.sort_kind(sort)
             && let Some(&arg) = args.get(i as usize)
         {

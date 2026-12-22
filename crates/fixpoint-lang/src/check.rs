@@ -14,7 +14,7 @@
 //!
 //! Function sorts are curried, as in liquid-fixpoint (LF, `Types/Sorts.hs`): a function sort has one argument and a
 //! result. A sort constructor, unlike in LF, is applied to all its arguments at once, a [`SortList`](ir::SortList),
-//! and [`ir::Arena::app`] checks their number. A polymorphic sort is a [`Scheme`](ir::Scheme), whose parameters
+//! and [`ir::Arena::app`] checks their number. A polymorphic sort is a [`SortKind::Forall`], whose parameters
 //! `@(i)` are [`SortKind::Param`] in its body; using it means instantiating it with fresh inference variables
 //! ([`SortKind::Var`]), which unification binds. The variables stay in the arena's sorts, but no sort of the IR
 //! mentions them.
@@ -153,6 +153,7 @@ impl Context {
         match self.sort_kind(sort) {
             SortKind::App { args, .. } => self.args(args).to_vec(),
             SortKind::Func { arg, ret } => vec![arg, ret],
+            SortKind::Forall { body, .. } => vec![body],
             _ => Vec::new(),
         }
     }
@@ -170,6 +171,7 @@ impl Context {
                     ret: *ret,
                 })
             }
+            SortKind::Forall { params, .. } => self.forall(params, children[0]),
             _ => sort,
         }
     }

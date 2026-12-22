@@ -10,7 +10,7 @@ use fixpoint_core::{
 };
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{Arena, Domain, Options, Scheme, Sort, SortKind, Task, VarId};
+use fixpoint_lang::ir::{Arena, Domain, Options, Sort, SortKind, Task, VarId};
 use fixpoint_lang::syntax::{Scrape, parse};
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
@@ -499,7 +499,7 @@ fn holes() {
     assert_eq!(sorts, ["Real", "Real"]);
     let task = elaborate("(constraint (forall ((x ?a)) ((= x 1))))").unwrap();
     let var = task.arena.var(VarId::new(0));
-    assert_eq!(task.arena.display_scheme(var.sort).to_string(), "Int");
+    assert_eq!(task.arena.display_sort(var.sort).to_string(), "Int");
     let src = "(axiom (forall ((x ?a)) (= x x)))";
     assert_eq!(error(src), "1:20: cannot infer the sort `?a`");
     assert_eq!(
@@ -532,10 +532,7 @@ fn inferred_qualifier_params() {
     };
     let int_bool = task.arena.app(ctor, &[Sort::INT, Sort::BOOL]).unwrap();
     let q = &task.qualifiers[0];
-    let matches = |i: usize, sort: Sort| {
-        let sort = Scheme { params: 0, sort };
-        q.match_param(&task.arena, i, &sort, &mut q.empty_subst())
-    };
+    let matches = |i: usize, sort: Sort| q.match_param(&task.arena, i, &sort, &mut q.empty_subst());
     assert!(matches(1, int_bool));
     assert!(!matches(1, Sort::INT));
 }
@@ -546,10 +543,7 @@ fn bounded_qualifier_params() {
     let src = "(qualif Q (par (A) ((v A))) (>= v 0))";
     let task = elaborate(src).unwrap();
     let q = &task.qualifiers[0];
-    let matches = |sort: Sort| {
-        let sort = Scheme { params: 0, sort };
-        q.match_param(&task.arena, 0, &sort, &mut q.empty_subst())
-    };
+    let matches = |sort: Sort| q.match_param(&task.arena, 0, &sort, &mut q.empty_subst());
     assert!(matches(Sort::INT));
     assert!(matches(Sort::REAL));
     assert!(!matches(Sort::BOOL));
@@ -606,10 +600,7 @@ fn ordered_qualifier_params() {
     let t = sort("T");
     let u = sort("U");
     let q = &task.qualifiers[0];
-    let matches = |sort: Sort| {
-        let sort = Scheme { params: 0, sort };
-        q.match_param(&task.arena, 0, &sort, &mut q.empty_subst())
-    };
+    let matches = |sort: Sort| q.match_param(&task.arena, 0, &sort, &mut q.empty_subst());
     assert!(matches(Sort::INT));
     assert!(matches(Sort::REAL));
     assert!(matches(t));

@@ -183,7 +183,7 @@ impl ItemCx<'_> {
         }
         self.node_binders = binders;
         for var in self.forall_vars.clone() {
-            let sort = self.var(var).sort.sort;
+            let sort = self.var(var).sort;
             let sort = self.resolve(sort);
             self.cx.arena.set_var_sort(var, sort);
         }

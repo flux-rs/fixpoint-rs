@@ -7,7 +7,7 @@ mod common;
 use common::parse_one;
 use fixpoint_lang::check::{Context, ItemCx};
 use fixpoint_lang::ir::{
-    DataCtor, Field, Global, GlobalKind, Scheme, Sort, SortCtor, SortCtorKind, TheoryFun,
+    DataCtor, Field, Global, GlobalKind, Sort, SortCtor, SortCtorKind, TheoryFun,
 };
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::{self, Span};
@@ -24,7 +24,7 @@ fn lower(cx: &mut Context, src: &str, params: u32) -> Result<String, String> {
     Ok(cx.display_sort(sort).to_string())
 }
 
-fn scheme(cx: &mut Context, src: &str) -> Scheme {
+fn scheme(cx: &mut Context, src: &str) -> Sort {
     cx.lower_scheme(&parse(src)).unwrap()
 }
 
@@ -40,7 +40,8 @@ fn global(cx: &Context, name: &str) -> Global {
 /// The global `name`, its sort instantiated with fresh variables.
 fn instance(cx: &mut ItemCx, name: &str) -> Sort {
     let global = global(cx, name);
-    let args = cx.fresh_vars(global.sort.params);
+    let (params, _) = cx.split_forall(global.sort);
+    let args = cx.fresh_vars(params);
     cx.instantiate(global.sort, &args)
 }
 
@@ -142,16 +143,23 @@ fn lowering_errors() {
 fn lowers_schemes() {
     let mut cx = context();
     let s = scheme(&mut cx, "(func 2 (@(0) (Vec @(1))) @(1))");
-    assert_eq!(s.params, 2);
+    let (params, body) = cx.split_forall(s);
+    assert_eq!(params, 2);
     assert_eq!(
-        cx.display_sort(s.sort).to_string(),
+        cx.display_sort(body).to_string(),
         "(func 0 (@(0) (Vec @(1))) @(1))"
     );
+    assert_eq!(
+        cx.display_sort(s).to_string(),
+        "(func 2 (@(0) (Vec @(1))) @(1))"
+    );
     let s = scheme(&mut cx, "(func 1 () (Vec @(0)))");
-    assert_eq!(s.params, 1);
-    assert_eq!(cx.display_sort(s.sort).to_string(), "(Vec @(0))");
+    let (params, body) = cx.split_forall(s);
+    assert_eq!(params, 1);
+    assert_eq!(cx.display_sort(body).to_string(), "(Vec @(0))");
+    assert_eq!(cx.display_sort(s).to_string(), "(func 1 () (Vec @(0)))");
     let s = scheme(&mut cx, "(Vec int)");
-    assert_eq!(s.params, 0);
+    assert_eq!(cx.split_forall(s).0, 0);
     let src = "(func 1 (@(1)) int)";
     let err = cx.lower_scheme(&parse(src)).unwrap_err();
     assert_eq!(
@@ -175,10 +183,7 @@ fn constants() {
     assert_eq!(*cx.global(id), gt);
     let other = Global {
         name,
-        sort: Scheme {
-            params: 0,
-            sort: Sort::INT,
-        },
+        sort: Sort::INT,
         kind: GlobalKind::Constant,
     };
     assert_eq!(cx.add_global(other), Err(name));
@@ -272,12 +277,9 @@ fn datatypes() {
     ];
     for (name, sort, kind) in cases {
         let global = global(&cx, name);
-        assert_eq!(global.sort.params, 1, "{name}");
-        assert_eq!(
-            cx.display_sort(global.sort.sort).to_string(),
-            sort,
-            "{name}"
-        );
+        let (params, body) = cx.split_forall(global.sort);
+        assert_eq!(params, 1, "{name}");
+        assert_eq!(cx.display_sort(body).to_string(), sort, "{name}");
         assert_eq!(global.kind, kind, "{name}");
     }
     let names: Vec<_> = cx
@@ -344,10 +346,7 @@ fn datatype_errors() {
     let name = Symbol::intern("VCons");
     let global = Global {
         name,
-        sort: Scheme {
-            params: 0,
-            sort: Sort::INT,
-        },
+        sort: Sort::INT,
         kind: GlobalKind::Constant,
     };
     cx.add_global(global).unwrap();

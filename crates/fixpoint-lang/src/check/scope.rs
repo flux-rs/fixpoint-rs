@@ -4,7 +4,7 @@
 
 use rustc_hash::FxHashMap;
 
-use crate::ir::{Binder, FreeVar, Scheme, Sort, VarId};
+use crate::ir::{Binder, FreeVar, Sort, VarId};
 use crate::symbol::Symbol;
 
 /// The variables bound around what is being elaborated.
@@ -21,8 +21,8 @@ pub(crate) struct Scope {
 #[derive(Debug)]
 struct Entry {
     name: Symbol,
-    /// The sort: ground for a local binder.
-    sort: Scheme,
+    /// The sort: never polymorphic for a local binder.
+    sort: Sort,
     /// The free variable, for the variable of a `forall`; none for a local binder.
     var: Option<VarId>,
     /// The number of local binders before this one.
@@ -34,13 +34,13 @@ pub(crate) enum Lookup {
     /// A local binder, by its de Bruijn index: 0 for the innermost local binder.
     Local(u32, Sort),
     /// The variable of a constraint's `forall`.
-    Free(VarId, Scheme),
+    Free(VarId, Sort),
 }
 
 impl Scope {
     /// Binds the local `binder` innermost.
     pub(crate) fn push(&mut self, binder: Binder) {
-        self.push_entry(binder.name, Scheme::ground(binder.sort), None);
+        self.push_entry(binder.name, binder.sort, None);
         self.locals += 1;
     }
 
@@ -49,7 +49,7 @@ impl Scope {
         self.push_entry(free.name, free.sort, Some(var));
     }
 
-    fn push_entry(&mut self, name: Symbol, sort: Scheme, var: Option<VarId>) {
+    fn push_entry(&mut self, name: Symbol, sort: Sort, var: Option<VarId>) {
         let position = self.entries.len();
         self.by_name.entry(name).or_default().push(position);
         let locals_before = self.locals;
@@ -75,7 +75,7 @@ impl Scope {
         let locals = entries.into_iter().filter(|e| e.var.is_none());
         let binder = |e: Entry| Binder {
             name: e.name,
-            sort: e.sort.sort,
+            sort: e.sort,
         };
         locals.map(binder).collect()
     }
@@ -89,7 +89,7 @@ impl Scope {
             None => {
                 let index = self.locals - 1 - entry.locals_before;
                 let index = u32::try_from(index).expect("fewer than 2^32 binders");
-                Lookup::Local(index, entry.sort.sort)
+                Lookup::Local(index, entry.sort)
             }
         })
     }

@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use fixpoint_lang::check::{Context, ItemCx};
-use fixpoint_lang::ir::{Scheme, Sort, SortCtor, SortCtorKind, SortKind};
+use fixpoint_lang::ir::{Sort, SortCtor, SortCtorKind, SortKind};
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::Span;
 
@@ -231,16 +231,12 @@ fn qual_poly_constant() {
     let gt = cx.func(&[p, p], Sort::BOOL);
     let f = cx.func(&[p], Sort::INT);
     let q_args = cx.fresh_vars(1);
-    let b = cx.instantiate(Scheme { params: 1, sort: p }, &q_args);
-    let f = cx.instantiate(Scheme { params: 1, sort: f }, &q_args);
+    let b = cx.instantiate(p, &q_args);
+    let f = cx.forall(1, f);
+    let f = cx.instantiate(f, &q_args);
     let gt_args = cx.fresh_vars(1);
-    let gt = cx.instantiate(
-        Scheme {
-            params: 1,
-            sort: gt,
-        },
-        &gt_args,
-    );
+    let gt = cx.forall(1, gt);
+    let gt = cx.instantiate(gt, &gt_args);
     assert_eq!(cx.display_sort(gt).to_string(), "(func 0 (?1 ?1) Bool)");
     unify(&mut cx, b, gt).unwrap();
     assert_eq!(show(&mut cx, f), "(func 0 ((func 0 (?1 ?1) Bool)) Int)");
@@ -255,10 +251,8 @@ fn instances_are_independent() {
     let mut cx = cx.item_cx();
     let p = cx.mk(SortKind::Param(0));
     let vp = cx.app(vec, &[p]).unwrap();
-    let scheme = Scheme {
-        params: 1,
-        sort: cx.func(&[p], vp),
-    };
+    let body = cx.func(&[p], vp);
+    let scheme = cx.forall(1, body);
     let args = cx.fresh_vars(1);
     let a = cx.instantiate(scheme, &args);
     let args = cx.fresh_vars(1);
@@ -281,10 +275,8 @@ fn instances_are_independent() {
 fn instantiation_is_simultaneous() {
     let Fruits { mut cx, vec, .. } = fruits();
     let [p0, p1] = [0, 1].map(|n| cx.mk(SortKind::Param(n)));
-    let scheme = Scheme {
-        params: 2,
-        sort: cx.func(&[p0], p1),
-    };
+    let body = cx.func(&[p0], p1);
+    let scheme = cx.forall(2, body);
     let vp1 = cx.app(vec, &[p1]).unwrap();
     let sort = cx.instantiate(scheme, &[vp1, Sort::INT]);
     assert_eq!(

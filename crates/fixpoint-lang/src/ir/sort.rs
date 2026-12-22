@@ -43,8 +43,8 @@ pub enum SortKind {
     String,
     /// `(_ BitVec n)`: bitvectors of `n` bits, at least one.
     BitVec(u32),
-    /// The parameter `@(n)` of the enclosing [`Scheme`], qualifier or datatype. It is rigid: it unifies only with
-    /// itself and inference variables.
+    /// The parameter `@(n)` of the enclosing [`SortKind::Forall`], qualifier or datatype. It is rigid: it unifies
+    /// only with itself and inference variables.
     Param(u32),
     /// An inference variable, which unification may bind.
     Var(SortVar),
@@ -61,6 +61,16 @@ pub enum SortKind {
         arg: Sort,
         /// The result.
         ret: Sort,
+    },
+    /// A polymorphic sort `(func params ..)`: `body` may mention the parameters `@(0)..@(params - 1)`, at least
+    /// one. It is the sort of a name only, never inside another sort: of a constant, a `forall`'s variable or a
+    /// kvar's parameter. Each use of the name is at an instance of it, except as an argument of a kvar at the same
+    /// sort, which passes it whole.
+    Forall {
+        /// The number of parameters.
+        params: u32,
+        /// The body.
+        body: Sort,
     },
 }
 
@@ -130,23 +140,6 @@ impl SortCtorKind {
             SortCtorKind::Array => 2,
             SortCtorKind::Set => 1,
         }
-    }
-}
-
-/// A polymorphic sort `(func params ..)`: `sort` may mention the parameters `@(0)..@(params - 1)`. A monomorphic
-/// sort is a scheme with no parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Scheme {
-    /// The number of parameters.
-    pub params: u32,
-    /// The body.
-    pub sort: Sort,
-}
-
-impl Scheme {
-    /// `sort`, with no parameters.
-    pub fn ground(sort: Sort) -> Scheme {
-        Scheme { params: 0, sort }
     }
 }
 
@@ -276,11 +269,13 @@ impl Arena {
         }
     }
 
-    /// Whether the schemes `a` and `b` are the same up to the names of their parameters: `b`'s sort is `a`'s with
+    /// Whether the sorts `a` and `b` are the same up to the names of their parameters: `b`'s body is `a`'s with
     /// its parameters renamed one-to-one.
-    pub(crate) fn same_scheme(&self, a: Scheme, b: Scheme) -> bool {
-        let mut renaming = vec![None; a.params as usize];
-        a.params == b.params && self.renames(a.sort, b.sort, &mut renaming)
+    pub(crate) fn same_scheme(&self, a: Sort, b: Sort) -> bool {
+        let (params, a) = self.split_forall(a);
+        let (params_b, b) = self.split_forall(b);
+        let mut renaming = vec![None; params as usize];
+        params == params_b && self.renames(a, b, &mut renaming)
     }
 
     /// Whether `b` is `a` with its parameters renamed one-to-one as `renaming` says, `@(n)` to `renaming[n]`, adding
@@ -317,6 +312,22 @@ impl Arena {
     /// [`ItemCx::resolve`](crate::check::ItemCx::resolve).
     pub fn sort_kind(&self, sort: Sort) -> SortKind {
         self.sort_kinds[sort.index()]
+    }
+
+    /// The polymorphic sort over `params` parameters whose body is `body`; `body` itself if `params` is 0.
+    pub fn forall(&mut self, params: u32, body: Sort) -> Sort {
+        match params {
+            0 => body,
+            _ => self.mk(SortKind::Forall { params, body }),
+        }
+    }
+
+    /// The number of parameters of `sort` and its body: 0 and `sort` itself if it isn't polymorphic.
+    pub fn split_forall(&self, sort: Sort) -> (u32, Sort) {
+        match self.sort_kind(sort) {
+            SortKind::Forall { params, body } => (params, body),
+            _ => (0, sort),
+        }
     }
 
     /// The function sort from `args` to `ret`, curried; `ret` itself if there are no `args`.
@@ -373,25 +384,6 @@ impl Arena {
         fmt::from_fn(move |f| self.fmt_sort(f, sort))
     }
 
-    /// `scheme` written as in the source: its sort, or `(func n ..)` if it has `n` parameters.
-    pub fn display_scheme(&self, scheme: Scheme) -> impl fmt::Display + '_ {
-        fmt::from_fn(
-            move |f| match (scheme.params, self.sort_kind(scheme.sort)) {
-                (0, _) => self.fmt_sort(f, scheme.sort),
-                (n, SortKind::Func { arg, ret }) => {
-                    write!(f, "(func {n} (")?;
-                    self.fmt_sort(f, arg)?;
-                    self.fmt_func(f, ret)
-                }
-                (n, _) => {
-                    write!(f, "(func {n} () ")?;
-                    self.fmt_sort(f, scheme.sort)?;
-                    f.write_str(")")
-                }
-            },
-        )
-    }
-
     /// Writes `sort`.
     fn fmt_sort(&self, f: &mut fmt::Formatter<'_>, sort: Sort) -> fmt::Result {
         match self.sort_kind(sort) {
@@ -407,6 +399,23 @@ impl Arena {
                 f.write_str("(func 0 (")?;
                 self.fmt_sort(f, arg)?;
                 self.fmt_func(f, ret)
+            }
+            SortKind::Forall { params, body } => self.fmt_forall(f, params, body),
+        }
+    }
+
+    /// Writes the polymorphic sort over `params` parameters whose body is `body`: `(func n (args..) ret)`.
+    fn fmt_forall(&self, f: &mut fmt::Formatter<'_>, params: u32, body: Sort) -> fmt::Result {
+        match self.sort_kind(body) {
+            SortKind::Func { arg, ret } => {
+                write!(f, "(func {params} (")?;
+                self.fmt_sort(f, arg)?;
+                self.fmt_func(f, ret)
+            }
+            _ => {
+                write!(f, "(func {params} () ")?;
+                self.fmt_sort(f, body)?;
+                f.write_str(")")
             }
         }
     }

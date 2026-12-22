@@ -12,7 +12,7 @@ import           Control.Monad.Trans.Class      (lift)
 import           Control.Monad.Trans.State.Strict (StateT, put, runStateT)
 import           Data.Char                      (isDigit, isHexDigit)
 import           Data.Data                      (Data)
-import           Data.Generics                  (extM, extQ, extT, gmapM, gmapQ, gmapT)
+import           Data.Generics                  (extM, extQ, extT, gmapM, gmapQ, gmapT, listify)
 import qualified Data.HashMap.Strict            as HM
 import           Data.List                      (isPrefixOf, nub, stripPrefix)
 import           Data.Maybe                     (isJust, mapMaybe)
@@ -47,7 +47,7 @@ lf2smt infer file src = do
 -- | An item of LF's Horn syntax, as `hornP` reads it, but in the order of the query.
 data Item
   = IQual F.Qualifier
-  | IVar (H.Var H.Tag)
+  | IVar [F.Symbol] (H.Var H.Tag)  -- ^ A kvar, with the type variables its applications instantiate (fq2horn's)
   | ICstr (H.Cstr H.Tag)
   | IOpt String
   | ICon F.Symbol F.Sort
@@ -64,7 +64,7 @@ itemP = spaces *> parens body
   where
     body =  IQual <$> (reserved "qualif" *> HP.hQualifierP)
         <|> ICstr <$> (reserved "constraint" *> HP.hCstrP)
-        <|> IVar <$> (reserved "var" *> HP.hVarP)
+        <|> IVar [] <$> (reserved "var" *> HP.hVarP)
         <|> IOpt <$> (reserved "fixpoint" *> lexeme FP.stringR)
         <|> ICon <$> (reserved "constant" *> symbolP) <*> HP.sortP
         <|> IDis <$> (reserved "distinct" *> symbolP) <*> HP.sortP
@@ -174,7 +174,7 @@ distinctGroups items = [ List (Atom "distinct" : (sym' <$> xs)) | (_, xs) <- gro
 item :: Bool -> Item -> Conv [String]
 item infer it = case it of
   IQual q -> one <$> qualifier infer q
-  IVar k -> one <$> var k
+  IVar as k -> one <$> var as k
   ICstr c -> (\c' -> ["(constraint\n" ++ showCstr 1 c' ++ ")"]) <$> cstr c
   IOpt o -> option' o
   ICon x t -> one . decl x <$> sort Nothing t
@@ -225,11 +225,18 @@ qualifier infer q = do
             _        -> ""
       pure (List [Atom (atomText (F.qpSym p) ++ mark), t])
 
-var :: H.Var H.Tag -> Conv SExpr
-var (H.HVar k ts n _) = do
+-- | A kvar's declaration. The type variables `as` that its sorts mention, uninterpreted sorts there, are its sort
+-- parameters, named by `par`, which each application instantiates, as LF's substitutions of type variables,
+-- `$k[@a:=int]`, instantiate them in the kvar's qualifier instances.
+var :: [F.Symbol] -> H.Var H.Tag -> Conv SExpr
+var as (H.HVar k ts n _) = do
   ts' <- mapM (sort Nothing) ts
   let self = if n == min 1 (length ts) then [] else [Atom ":self", Atom (show n)]
-  pure (List ([Atom "var", Atom ('$' : F.symbolString k), List ts'] ++ self))
+      params = [ Atom (F.symbolString a) | a <- as, any (mentionsObj a) ts ]
+      sorts = if null params then List ts' else List [Atom "par", List params, List ts']
+  pure (List ([Atom "var", Atom ('$' : F.symbolString k), sorts] ++ self))
+  where
+    mentionsObj a t = not (null (listify (== F.FObj a) t))
 
 defineFun :: F.Equation -> Conv SExpr
 defineFun e = do
@@ -308,10 +315,10 @@ isFunctionSort = isJust . F.functionSort
 dropFunctionParams :: [Item] -> [Item]
 dropFunctionParams items = dropIn <$> items
   where
-    keep = HM.fromList [ (H.hvName k, kept' k) | IVar k <- items ]
+    keep = HM.fromList [ (H.hvName k, kept' k) | IVar _ k <- items ]
     kept' k = [ i | (i, t) <- zip [0 ..] (H.hvArgs k), i < H.hvSelf k || not (isFunctionSort t) ]
     kept k xs = [ x | (i, x) <- zip [0 :: Int ..] xs, i `elem` HM.lookupDefault [0 ..] k keep ]
-    dropIn (IVar k) = IVar k { H.hvArgs = kept (H.hvName k) (H.hvArgs k) }
+    dropIn (IVar as k) = IVar as k { H.hvArgs = kept (H.hvName k) (H.hvArgs k) }
     dropIn (ICstr c) = ICstr (dropCstr c)
     dropIn it = it
     dropCstr (H.CAnd cs) = H.CAnd (dropCstr <$> cs)

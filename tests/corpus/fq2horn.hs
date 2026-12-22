@@ -56,8 +56,11 @@ when it solves the Horn query. In LF's `.fq` an environment is a set of binders,
 * PLE's items, `define`, `match` and `expand`, and local rewrites are dropped, as nothing reads them without PLE;
 * a sort variable applied to sorts, as in LH's `len :: f a -> Int`, written `(@(1) @(0))`, can be written neither in
   LF's Horn syntax nor in ours: each becomes a fresh sort variable of its own, so `len` takes any sort. This
-  generalizes the query, and the kvars' type substitutions, `$k[@a:=int]`, which only change the sorts in qualifier
-  instances, are dropped. Whether LF's verdict stays the same is for the caller to check;
+  generalizes the query. Whether LF's verdict stays the same is for the caller to check;
+* the kvars' type substitutions, `$k[@a:=int]`, which only change the sorts in qualifier instances, are dropped from
+  the Horn query, which can't write them. In ours, each type variable that a kvar's substitutions instantiate, and
+  that its sorts mention, is a sort parameter of the kvar, `(var $k (par (a) ..))`, which each application
+  instantiates as its arguments' sorts say, as LF's substitution does;
 * a negative sort variable, `@(-1)`, which LF quantifies at each occurrence of the symbol whose sort has it, is
   bound by the symbol's sort, `(func n ..)`, as LF's Horn syntax can't write it;
 * in LF's Horn syntax, `(func n ..)` binds `@(0)..@(n-1)`, so a polymorphic sort inside another can't name the outer
@@ -135,13 +138,15 @@ both file lf out (flags, h) = do
 -- | The items of the Horn query, as `Lf2Smt` reads them from the text `render` writes: in its order, with the kvars'
 -- names and sorts as `render` writes them, and their self parameters as LF's reader takes them.
 items :: [String] -> Horn -> [Item]
-items flags (Horn quals vars cons dis defs dat kuts cstr) = concat
-  [ IOpt <$> flags, IQual <$> quals, IVar . var <$> vars, uncurry ICon <$> cons, uncurry IDis <$> dis
+items flags (Horn quals vars cons dis defs dat kuts cstr tyvars) = concat
+  [ IOpt <$> flags, IQual <$> quals, (\v -> IVar (tyVars v) (var v)) <$> vars, uncurry ICon <$> cons
+  , uncurry IDis <$> dis
   , IFun <$> defs, IData <$> dat, ICut <$> kuts, [ICstr (H.NoTag <$ cstr)] ]
   where
     sorts = Map.fromSet parseableSort (Set.fromList (concatMap H.hvArgs vars))
     var (H.HVar k ts n _) = H.HVar (safeSymbol k) ((sorts Map.!) <$> ts) (self n ts) H.NoTag
     self n ts = if n == 1 then min 1 (length ts) else n
+    tyVars v = safeSymbol <$> Map.findWithDefault [] (H.hvName v) tyvars
 
 -- | Writes `text` to the file `path`, in UTF-8.
 writeUtf8 :: FilePath -> String -> IO ()
@@ -336,6 +341,7 @@ data Horn = Horn
   , hData   :: [F.DataDecl]
   , hCuts   :: [F.KVar]
   , hCstr   :: H.Cstr ()
+  , hTyVars :: Map.Map F.Symbol [F.Symbol]  -- ^ for each kvar, the type variables its applications instantiate
   }
   deriving (Data)
 
@@ -358,7 +364,7 @@ convert allowHo fi kuts = do
   writable roots
   writablePaths ps
   let cstr = rootBinders (parseable roots) (constraints (HS.map safeSymbol globs) (parseablePaths ps))
-  pure (parseable h { hVars = [] }) { hVars = hVars h, hCstr = cstr }
+  pure (parseable h { hVars = [], hTyVars = Map.empty }) { hVars = hVars h, hTyVars = hTyVars h, hCstr = cstr }
 
 -- | The items of the Horn query but its constraint, given its kvars, the kvars it cuts and the constants it needs
 -- besides the query's.
@@ -372,9 +378,24 @@ hornItems fi ks kuts free = Horn
   , hData  = F.ddecls fi
   , hCuts  = nubOn F.kv (sortOn F.kv kuts)
   , hCstr  = H.CAnd []
+  , hTyVars = kvarTyVars fi
   }
   where
     F.MkDefinedFuns defs = F.defns fi
+
+-- | For each kvar, the type variables that its substitutions of type variables, `$k[@a:=int]`, instantiate, in any
+-- application. LF instantiates them in the kvar's qualifier instances at each application; the Horn query, whose
+-- reader drops them, can't say it, and ours makes them the kvar's sort parameters.
+kvarTyVars :: F.FInfo () -> Map.Map F.Symbol [F.Symbol]
+kvarTyVars fi = Map.map (Set.toList . Set.fromList) (Map.fromListWith (++) tyvars)
+  where
+    tyvars = [ (F.kv k, HM.keys tsu) | F.PKVar k tsu _ <- apps ]
+    refts = [ F.sr_reft sr | (_, (_, sr, _)) <- F.bindEnvToList (F.bs fi) ]
+         ++ concat [ [F.sr_reft (F.slhs c), F.sr_reft (F.srhs c)] | c <- HM.elems (F.cm fi) ]
+    apps = concatMap (listify isPKVar . F.reftPred) refts
+    isPKVar :: F.Expr -> Bool
+    isPKVar F.PKVar {} = True
+    isPKVar _          = False
 
 -- | The query with what LF's Horn printer writes but its parser can't read rewritten: names, uninterpreted sorts
 -- applied to sorts, the operators of real arithmetic, and negative numbers. It goes down to the symbols, sorts and sort
@@ -820,7 +841,7 @@ dedup = foldr (\x acc -> x : filter (/= x) acc) []
 -- | The query's text, made as it is written: the fields are taken apart, so that what is written can go. The kvars'
 -- declarations get the rewrites of `parseable` here, each distinct sort once.
 render :: [String] -> Horn -> String
-render flags (Horn quals vars cons dis defs dat kuts cstr) =
+render flags (Horn quals vars cons dis defs dat kuts cstr _) =
   unlines (map oneLine before ++ (varLine sortText <$> vars) ++ map oneLine after ++ ["(constraint"]
            ++ cstrLines 1 ")" cstr)
   where

@@ -3,15 +3,19 @@
 //! binders of constraints scope down the tree like those of expressions; the variable is a free variable of the
 //! arena, which the check step makes and the build step takes in the same order.
 //!
-//! An argument of a kvar at a polymorphic sort is passed whole: it is a `forall`'s variable or a constant of that
-//! sort, not at an instance.
+//! A kvar with sort parameters is instantiated at each application, with fresh inference variables, which its
+//! arguments bind: they are at the sorts of the kvar's parameters at that instance. An argument of a kvar at a
+//! polymorphic sort is passed whole: it is a `forall`'s variable or a constant of that sort, up to the names of its
+//! parameters, not at an instance.
+
+use std::collections::hash_map::Entry;
 
 use super::elab::{NodeSort, Var};
 use super::scope::Lookup;
 use super::{Context, ItemCx};
 use fixpoint_core as core;
 
-use crate::ir::{Arena, FreeVar, GlobalKind, Sort, SortKind};
+use crate::ir::{Arena, Domain, FreeVar, GlobalKind, Sort, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{
     self, Constraint, ConstraintKind, Error, Expr, ExprKind, Ident, KVarApp, Result,
@@ -107,35 +111,58 @@ impl ItemCx<'_> {
         preds.collect()
     }
 
-    /// The check step for a kvar application, whose arguments are at the sorts of the kvar's declaration.
+    /// The check step for a kvar application, whose arguments are at the sorts of the kvar's declaration, at an
+    /// instance of its sort parameters to infer.
     fn check_kvar_app(&mut self, app: &KVarApp) -> Result<()> {
         let kvar = self.resolve_kvar(app.kvar)?;
-        let sorts = self.cstr.kvar(kvar).sorts.clone();
-        if sorts.len() != app.args.len() {
+        let declared = self.cstr.kvar(kvar).sorts.clone();
+        if declared.len() != app.args.len() {
             let found = app.args.len();
             let msg = format!(
                 "`${}` takes {} arguments, found {found}",
                 app.kvar,
-                sorts.len()
+                declared.len()
             );
             return Err(Error::new(app.span, msg));
         }
-        let mut args = app.args.iter().zip(sorts);
-        args.try_for_each(|(e, sort)| match self.sort_kind(sort) {
-            SortKind::Forall { .. } => self.check_whole(e, sort),
-            _ => self.check_expect(e, sort),
-        })
+        let inst = self.fresh_vars(self.kvar_sort_params(&declared));
+        for (e, declared) in app.args.iter().zip(declared) {
+            let sort = self.instantiate_kvar(declared, &inst);
+            match self.sort_kind(sort) {
+                SortKind::Forall { .. } => self.check_whole(e, sort, declared)?,
+                _ => self.check_expect(e, sort)?,
+            }
+        }
+        self.kvar_insts.push_back((inst, app.span));
+        Ok(())
     }
 
-    /// The check step for `e`, an argument of a kvar at the polymorphic sort `sort`: a `forall`'s variable or a
-    /// constant of `sort`, up to the names of its parameters, passed whole.
-    fn check_whole(&mut self, e: &Expr, sort: Sort) -> Result<()> {
+    /// The number of sort parameters of a kvar whose parameters are of `sorts`: each is in some sort.
+    fn kvar_sort_params(&self, sorts: &[Sort]) -> u32 {
+        let max = sorts.iter().filter_map(|&sort| self.max_kparam(sort)).max();
+        max.map_or(0, |n| n + 1)
+    }
+
+    /// The largest `n` of the sort parameters `%(n)` of a kvar in `sort`, if any.
+    fn max_kparam(&self, sort: Sort) -> Option<u32> {
+        match self.sort_kind(sort) {
+            SortKind::KParam { index, .. } => Some(index),
+            _ => (self.children(sort).into_iter())
+                .filter_map(|child| self.max_kparam(child))
+                .max(),
+        }
+    }
+
+    /// The check step for `e`, an argument of a kvar at the polymorphic sort `sort`, the sort `declared` of the
+    /// kvar's parameter at the application's instance: a `forall`'s variable or a constant of `sort`, up to the
+    /// names of its parameters, passed whole.
+    fn check_whole(&mut self, e: &Expr, sort: Sort, declared: Sort) -> Result<()> {
         let var = match e.kind {
             ExprKind::Var(x) => self.whole_var(x, sort),
             _ => None,
         };
         let Some(var) = var else {
-            let sort = self.display_sort(sort);
+            let sort = self.display_sort(declared);
             let msg = format!("expected a variable of the polymorphic sort `{sort}`");
             return Err(Error::new(e.span, msg));
         };
@@ -146,19 +173,24 @@ impl ItemCx<'_> {
         Ok(())
     }
 
-    /// The variable `x` passed whole at `sort`, if it is a `forall`'s variable or a constant of `sort`.
-    fn whole_var(&self, x: Symbol, sort: Sort) -> Option<Var> {
+    /// The variable `x` passed whole at `sort`, if it is a `forall`'s variable or a constant whose sort unifies
+    /// with `sort` ([`ItemCx::unify_schemes`]).
+    fn whole_var(&mut self, x: Symbol, sort: Sort) -> Option<Var> {
         let inst = Vec::new();
         match self.scope.lookup(x) {
-            Some(Lookup::Free(var, s)) if self.same_scheme(s, sort) => {
+            Some(Lookup::Free(var, s)) => {
+                self.unify_schemes(s, sort).ok()?;
                 Some(Var::Free { var, inst })
             }
             Some(_) => None,
             None => {
                 let global = self.global_id(x)?;
-                let g = self.global(global);
-                let constant = g.kind == GlobalKind::Constant && self.same_scheme(g.sort, sort);
-                constant.then_some(Var::Global { global, inst })
+                let g = *self.global(global);
+                if g.kind != GlobalKind::Constant {
+                    return None;
+                }
+                self.unify_schemes(g.sort, sort).ok()?;
+                Some(Var::Global { global, inst })
             }
         }
     }
@@ -167,7 +199,29 @@ impl ItemCx<'_> {
     fn build_kvar_app(&mut self, app: &KVarApp) -> Result<core::Pred<Arena>> {
         let kvar = self.resolve_kvar(app.kvar)?;
         let args = app.args.iter().map(|e| self.build(e)).collect();
-        Ok(core::Pred::KVar(core::KVarApp { kvar, args }))
+        let (inst, _) = self
+            .kvar_insts
+            .pop_front()
+            .expect("the check step instantiates each kvar application");
+        self.join_kvar_domains(kvar, &inst);
+        let inst = inst.into();
+        Ok(core::Pred::KVar(core::KVarApp { kvar, args, inst }))
+    }
+
+    /// Joins the domains of the sorts of `inst`, the instance of an application of `kvar`, into the domains of the
+    /// kvar's sort parameters.
+    fn join_kvar_domains(&mut self, kvar: core::KVarId, inst: &[Sort]) {
+        let domains: Vec<Domain> = inst.iter().map(|&sort| self.domain_of(sort)).collect();
+        match self.kvar_domains.entry(kvar) {
+            Entry::Occupied(mut entry) => {
+                for (d, new) in entry.get_mut().iter_mut().zip(domains) {
+                    *d = d.join(new);
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(domains);
+            }
+        }
     }
 }
 

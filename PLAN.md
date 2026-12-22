@@ -143,8 +143,19 @@ In fixpoint-lang the variable of a constraint's `forall` and a kvar's parameter 
 polymorphic sort: that argument is a `forall`'s variable or a constant of the same sort, up to the names of its
 parameters, passed whole. No qualifier parameter matches a polymorphic kvar parameter. Every local binder (a
 quantifier's, an axiom's, a `let`, a `lam`, the parameters of definitions and qualifiers) is ground: its sort's
-parameters would nest in those of the enclosing qualifier, which sorts can't express. A kvar is never polymorphic,
-so its parameters are the only place a polymorphic sort nests.
+parameters would nest in those of the enclosing qualifier, which sorts can't express. So a kvar's parameters are the
+only place a polymorphic sort nests.
+
+A kvar may have sort parameters, `(var $k (par (T..) (sort..)))`, as LF's kvar applications instantiate type
+variables (`$k[@t:=s]`). They are `SortKind::KParam`, a leaf distinct from `Param`, so a polymorphic parameter
+`(func 1 (@(0)) T)` mentions both without the indices clashing. Each application instantiates them with fresh
+inference variables, which its arguments bind, and the `KVarApp` records the instance (`Lang::Inst`). An argument
+passed whole unifies with the parameter's polymorphic sort by pairing the parameters of both, and an inference
+variable can't be bound to a sort that mentions them, so `T` never stands for `@(0)`. Once the constraint is
+elaborated, each sort parameter gets the smallest domain (`Numeric`, `Ord`, `BitVec` or `Any`) of the sorts the
+applications instantiate it at: a qualifier's sort parameter matches it if its own domain contains that one, so
+qualifier matching runs once per kvar, against the declared sorts, and a candidate is encoded at each application's
+instance.
 
 Rules that follow:
 

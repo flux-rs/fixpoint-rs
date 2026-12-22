@@ -86,10 +86,15 @@ pub struct QualParam {
 }
 
 /// The declaration of a kvar.
+///
+/// The sorts of its parameters may mention its sort parameters, named by `par`, which the parser replaces: the `i`th
+/// by [`SortKind::KParam`]`(i)`.
 #[derive(Debug)]
 pub struct KVarDecl {
     /// The kvar.
     pub name: Ident,
+    /// Its sort parameters, named by `par`: each application instantiates them.
+    pub sort_params: Vec<Ident>,
     /// The sorts of its arguments.
     pub sorts: Vec<Sort>,
     /// How many of the first arguments are self arguments; at most the arity.
@@ -259,7 +264,10 @@ impl TaskOption {
 /// How each item is written, for errors.
 const USAGE: &[(Symbol, &str)] = &[
     (sym::qualif, "(qualif Name ((x sort)..) e)"),
-    (sym::var, "(var $k (sort..))` or `(var $k (sort..) :self n)"),
+    (
+        sym::var,
+        "(var $k sorts)` or `(var $k sorts :self n)`, where `sorts` is `(sort..)` or `(par (T..) (sort..))",
+    ),
     (sym::constraint, "(constraint c)"),
     (sym::declare_const, "(declare-const x sort)"),
     (sym::distinct, "(distinct x y..)"),
@@ -407,13 +415,32 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// The parts of `(var k sorts rest..)`.
+    /// The parts of `(var k sorts rest..)`, where `sorts` is `(sort..)` or `(par (T..) (sort..))`. Each sort
+    /// parameter must be in some sort, which is what each application instantiates it from.
     fn kvar_decl(&self, k: &SExpr, sorts: &'a SExpr, rest: &[SExpr]) -> Result<KVarDecl> {
         let name = self.kvar(k)?;
-        let sorts = self.list_of(sorts, "a list of sorts", |s| self.sort(s))?;
+        let (sort_params, sorts) = match self.list(sorts) {
+            Some([par, rest @ ..]) if self.symbol(par) == Some(sym::par) => match rest {
+                [params, sorts] => (self.sort_params(params)?, sorts),
+                _ => return Err(Error::new(sorts.span, "expected `(par (T..) (sort..))`")),
+            },
+            _ => (Vec::new(), sorts),
+        };
+        let mut sorts = self.list_of(sorts, "a list of sorts", |s| self.sort(s))?;
+        let mut used = vec![false; sort_params.len()];
+        for sort in &mut sorts {
+            bind_kparams(sort, &sort_params, &mut used)?;
+        }
+        if let Some(i) = used.iter().position(|&u| !u) {
+            let param = sort_params[i];
+            let msg =
+                format!("the sort parameter `{param}` is in no sort of the kvar's parameters");
+            return Err(Error::new(param.span, msg));
+        }
         let self_args = self.self_args(rest, sorts.len())?;
         Ok(KVarDecl {
             name,
+            sort_params,
             sorts,
             self_args,
         })
@@ -595,7 +622,8 @@ fn bind_params(sort: &mut Sort, params: &[Ident], var_error: &str) -> Result<()>
         | SortKind::Bool
         | SortKind::Real
         | SortKind::String
-        | SortKind::BitVec(_) => Ok(()),
+        | SortKind::BitVec(_)
+        | SortKind::KParam(_) => Ok(()),
         SortKind::Var(_) => Err(Error::new(sort.span, var_error)),
         SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
             Some(_) if !args.is_empty() => Err(Error::new(
@@ -614,6 +642,38 @@ fn bind_params(sort: &mut Sort, params: &[Ident], var_error: &str) -> Result<()>
             .iter_mut()
             .chain([&mut **ret])
             .try_for_each(|arg| bind_params(arg, params, var_error)),
+    }
+}
+
+/// Replaces the names of a kvar's sort parameters `params` in `sort` by [`SortKind::KParam`], marking in `used` those
+/// it finds. A sort variable `@(n)` there is a parameter of the polymorphic sort around it, and stays.
+fn bind_kparams(sort: &mut Sort, params: &[Ident], used: &mut [bool]) -> Result<()> {
+    match &mut sort.kind {
+        SortKind::Int
+        | SortKind::Bool
+        | SortKind::Real
+        | SortKind::String
+        | SortKind::BitVec(_)
+        | SortKind::Var(_)
+        | SortKind::KParam(_) => Ok(()),
+        SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
+            Some(_) if !args.is_empty() => Err(Error::new(
+                sort.span,
+                format!("the sort parameter `{name}` takes no arguments"),
+            )),
+            Some(i) => {
+                used[i] = true;
+                sort.kind = SortKind::KParam(u32::try_from(i).expect("fewer than 2^32 parameters"));
+                Ok(())
+            }
+            None => args
+                .iter_mut()
+                .try_for_each(|arg| bind_kparams(arg, params, used)),
+        },
+        SortKind::Func { args, ret, .. } => args
+            .iter_mut()
+            .chain([&mut **ret])
+            .try_for_each(|arg| bind_kparams(arg, params, used)),
     }
 }
 
@@ -661,7 +721,7 @@ impl fmt::Display for Qualifier {
         for (i, param) in self.params.iter().enumerate() {
             let sep = if i > 0 { " " } else { "" };
             let mark = if param.wildcard { "#" } else { "" };
-            let sort = param.binder.sort.display_with(&self.sort_params);
+            let sort = param.binder.sort.display_with(&self.sort_params, &[]);
             write!(f, "{sep}({}{mark} {sort})", param.binder.name)?;
         }
         let close = if self.sort_params.is_empty() {
@@ -675,8 +735,21 @@ impl fmt::Display for Qualifier {
 
 impl fmt::Display for KVarDecl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let sorts = List(&self.sorts);
-        write!(f, "(var ${} {sorts} :self {})", self.name, self.self_args)
+        write!(f, "(var ${} ", self.name)?;
+        if !self.sort_params.is_empty() {
+            write!(f, "(par {} ", List(&self.sort_params))?;
+        }
+        f.write_str("(")?;
+        for (i, sort) in self.sorts.iter().enumerate() {
+            let sep = if i > 0 { " " } else { "" };
+            write!(f, "{sep}{}", sort.display_with(&[], &self.sort_params))?;
+        }
+        let close = if self.sort_params.is_empty() {
+            ")"
+        } else {
+            "))"
+        };
+        write!(f, "{close} :self {})", self.self_args)
     }
 }
 
@@ -702,7 +775,7 @@ impl fmt::Display for DataDecl {
             let sep = if i > 0 { " " } else { "" };
             write!(f, "{sep}({}", ctor.name)?;
             for field in &ctor.fields {
-                let sort = field.sort.display_with(&self.params);
+                let sort = field.sort.display_with(&self.params, &[]);
                 write!(f, " ({} {sort})", field.name)?;
             }
             f.write_str(")")?;

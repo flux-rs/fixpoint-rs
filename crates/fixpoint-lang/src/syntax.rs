@@ -76,7 +76,7 @@
 //! ```text
 //! task       ::= item*
 //! item       ::= '(' 'qualif' name qparams expr ')'                 a qualifier
-//!              | '(' 'var' kvar '(' sort* ')' (':self' numeral)? ')'  a kvar and its sorts
+//!              | '(' 'var' kvar ksorts (':self' numeral)? ')'      a kvar and its sorts
 //!              | '(' 'constraint' constraint ')'
 //!              | '(' 'declare-const' name sort ')'
 //!              | '(' 'distinct' name name+ ')'                    constants that are pairwise distinct
@@ -91,6 +91,8 @@
 //!              | ':padding' ('explicit' | 'scope')
 //!              | ':scrape' ('none' | 'head' | 'both')
 //!              | ':higher-order-qualifiers' ('true' | 'false')
+//! ksorts     ::= '(' sort* ')'
+//!              | '(' 'par' '(' name+ ')' '(' sort* ')' ')'        with sort parameters
 //! qparams    ::= '(' param* ')'
 //!              | '(' 'par' '(' name+ ')' '(' param* ')' ')'       with sort parameters
 //! param      ::= '(' name sort ')'                                `x#` is a wildcard, named `x`
@@ -127,6 +129,13 @@
 //!
 //! A qualifier names its sort parameters with `par` too. A sort parameter named by `par` stays abstract in the body:
 //! it unifies only with itself.
+//!
+//! So does a kvar: `(var $k (par (T) (T (func 1 (@(0)) T))))` takes a `T` and a function from any sort to `T`, for
+//! a sort `T` that each application instantiates, inferred from its arguments, as LF's kvar applications do with
+//! their substitutions of type variables (`[@t:=s]` in `.fq`). Each sort parameter must be in the sort of some
+//! parameter. In the sort of a parameter, `@(n)` is a parameter of the polymorphic sort around it, never the kvar's,
+//! and the kvar's sort parameters can't stand for a sort with parameters of its own: an argument passed whole, at a
+//! polymorphic sort, is at that sort for some instance of the kvar's sort parameters that doesn't mention its own.
 //!
 //! A hole `?a` may be in any sort, and is inferred from the expressions of its item, like the sort of a variable:
 //! `(forall ((x ?a)) (= x 1))` makes `?a` `Int`. A hole still open once the item is checked is an error, so a hole in

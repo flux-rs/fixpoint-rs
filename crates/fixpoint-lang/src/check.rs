@@ -55,7 +55,7 @@ use crate::ir::{
     self, Binder, Domain, GlobalId, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortVar,
 };
 use crate::symbol::Symbol;
-use crate::syntax::NodeId;
+use crate::syntax::{NodeId, Span};
 use elab::{NodeMap, NodeSort, Var};
 use lower::Hole;
 
@@ -72,6 +72,9 @@ pub struct Context {
     kvar_names: FxHashMap<Symbol, core::KVarId>,
     /// The constraint being built, which also declares the kvars.
     cstr: core::Builder<ir::Arena>,
+    /// For each kvar with sort parameters that some application instantiates, the smallest domains of the sorts the
+    /// applications instantiate them at, so far.
+    kvar_domains: FxHashMap<core::KVarId, Vec<Domain>>,
 }
 
 /// The state of elaborating one item (a definition, qualifier, axiom or constraint): inference, the scope, and what
@@ -105,6 +108,9 @@ pub struct ItemCx<'a> {
     int_lits: Vec<NodeId>,
     /// The variables of the constraint's `forall`s, in the order the check step binds them, for the build step.
     forall_vars: VecDeque<ir::VarId>,
+    /// The instance of each kvar application, and where the application is, in the order the check step meets
+    /// them, for the build step.
+    kvar_insts: VecDeque<(Vec<Sort>, Span)>,
 }
 
 impl Default for Context {
@@ -137,6 +143,7 @@ impl Context {
             global_names: FxHashMap::default(),
             kvar_names: FxHashMap::default(),
             cstr: core::Builder::new(),
+            kvar_domains: FxHashMap::default(),
         };
         cx.declare_theories();
         cx
@@ -214,6 +221,7 @@ impl<'a> ItemCx<'a> {
             node_binders: NodeMap::new(nodes),
             int_lits: Vec::new(),
             forall_vars: VecDeque::new(),
+            kvar_insts: VecDeque::new(),
         }
     }
 }

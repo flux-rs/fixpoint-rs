@@ -157,6 +157,7 @@ impl ItemCx<'_> {
         self.default_lits()?;
         self.check_holes()?;
         self.resolve_binders();
+        self.resolve_kvar_insts()?;
         let mut sorts = mem::take(&mut self.node_sorts);
         let mut vars = mem::take(&mut self.node_vars);
         for (id, NodeSort { sort, span }) in sorts.iter_mut() {
@@ -187,6 +188,18 @@ impl ItemCx<'_> {
             let sort = self.resolve(sort);
             self.cx.arena.set_var_sort(var, sort);
         }
+    }
+
+    /// Resolves the instances of the kvar applications, which must be closed.
+    fn resolve_kvar_insts(&mut self) -> Result<()> {
+        let mut insts = mem::take(&mut self.kvar_insts);
+        for (inst, span) in &mut insts {
+            for sort in inst {
+                *sort = self.resolve_closed(*sort, *span)?;
+            }
+        }
+        self.kvar_insts = insts;
+        Ok(())
     }
 
     /// `sort` resolved, which must have no inference variables left: else an error at `span`.

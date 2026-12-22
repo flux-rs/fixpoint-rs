@@ -99,13 +99,15 @@ pub enum Pred<L: Lang> {
     KVar(KVarApp<L>),
 }
 
-/// A kvar applied to arguments, at the sorts of its declaration.
+/// A kvar applied to arguments, at the sorts of its declaration, instantiated at `inst`.
 #[derive(Debug)]
 pub struct KVarApp<L: Lang> {
     /// The kvar.
     pub kvar: KVarId,
     /// The arguments, one per sort of the kvar.
     pub args: Vec<L::Expr>,
+    /// The instance of the kvar's sort parameters.
+    pub inst: L::Inst,
 }
 
 /// A variable bound by a `forall`, and its sort.
@@ -304,6 +306,11 @@ impl<L: Lang> Builder<L> {
     /// The declaration of `k`.
     pub fn kvar(&self, k: KVarId) -> &KVarDecl<L> {
         &self.kvars[k]
+    }
+
+    /// The declaration of `k`, to change.
+    pub fn kvar_mut(&mut self, k: KVarId) -> &mut KVarDecl<L> {
+        &mut self.kvars[k]
     }
 
     /// Marks `k` as cut.

@@ -266,6 +266,83 @@ fn polymorphic_kvar_param() {
     }
 }
 
+/// A kvar's sort parameters are instantiated at each application, at sorts inferred from its arguments, also inside
+/// a polymorphic parameter, and recorded in the application.
+#[test]
+fn kvar_sort_params() {
+    let src = "(declare-sort L 1)
+               (var $k (par (T) (T (func 1 (@(0)) T))))
+               (constraint (forall ((f (func 1 (@(0)) Int))) ($k 1 f)))
+               (constraint (forall ((g (func 1 (@(0)) (L Bool)))) (forall ((x (L Bool))) ($k x g))))";
+    let task = elaborate(src).unwrap();
+    let c = &task.constraint;
+    let insts: Vec<String> = (c.heads())
+        .map(|h| match &c.head(h).pred {
+            Pred::KVar(app) => app
+                .inst
+                .iter()
+                .map(|&s| task.arena.display_sort(s).to_string())
+                .collect(),
+            Pred::Expr(_) => unreachable!(),
+        })
+        .collect();
+    assert_eq!(insts, ["Int", "(L Bool)"]);
+    let sorts: Vec<String> = (c.kvar(KVarId::new(0)).sorts.iter())
+        .map(|&s| task.arena.display_sort(s).to_string())
+        .collect();
+    assert_eq!(sorts, ["%(0)", "(func 1 (@(0)) %(0))"]);
+    // Each application at its own instance, and its arguments at the same instance.
+    let src = "(var $k (par (T) (T T)))
+               (constraint (and ($k 1 2) ($k true false)))";
+    elaborate(src).unwrap();
+    let src = "(var $k (par (T) (T T)))
+(constraint ($k 1 true))";
+    assert_eq!(error(src), "2:19: expected a number, found `Bool`");
+    let src = "(var $k (par (T) (T)))
+(constraint (forall ((x ?a)) ($k x)))";
+    assert_eq!(error(src), "2:25: cannot infer the sort `?a`");
+}
+
+/// An argument passed whole is at the kvar's polymorphic parameter's sort for an instance of the kvar's sort
+/// parameters that mentions none of the polymorphic sort's own: `%(0)` can't stand for `@(0)`.
+#[test]
+fn kvar_sort_params_escape() {
+    let msg = "expected a variable of the polymorphic sort `(func 1 (@(0)) %(0))`";
+    let src = "(var $k (par (T) ((func 1 (@(0)) T))))
+               (constraint (forall ((g (func 1 (@(0)) @(0)))) ($k g)))";
+    assert_eq!(error(src), format!("2:67: {msg}"));
+    let src = "(var $k (par (T) ((func 1 (@(0)) T) T)))
+               (constraint (forall ((g (func 1 (@(0)) Int))) ($k g true)))";
+    assert_eq!(error(src), "2:68: cannot unify `Bool` with `Int`");
+}
+
+/// A kvar's sort parameter is in the smallest domain of the sorts its applications instantiate it at, which says
+/// which qualifier parameters match it.
+#[test]
+fn kvar_sort_param_domains() {
+    let decls = "(declare-ord-sort O 0)
+                 (qualif Num (par (A) ((v A))) (>= v 0))
+                 (qualif Ord ((v ?a) (w ?a)) (< v w))
+                 (qualif Eq (par (A) ((v A))) (= v v))
+                 (qualif I ((v Int)) (= v 0))";
+    let matches = |insts: &str| -> Vec<bool> {
+        let src = format!(
+            "{decls}
+(var $k (par (T) (T)))
+(constraint (forall ((o O)) (and {insts})))"
+        );
+        let task = elaborate(&src).unwrap_or_else(|e| panic!("{insts}: {e}"));
+        let k = task.constraint.kvar(KVarId::new(0));
+        (task.qualifiers.iter())
+            .map(|q| q.match_param(&task.arena, 0, &k.sorts[0], &mut q.empty_subst()))
+            .collect()
+    };
+    assert_eq!(matches("($k 1) ($k 1.0)"), [true, true, true, false]);
+    assert_eq!(matches("($k 1) ($k o)"), [false, true, true, false]);
+    assert_eq!(matches("($k 1) ($k true)"), [false, false, true, false]);
+    assert_eq!(matches(""), [false, false, true, false]);
+}
+
 /// A head of several conjuncts is an `and` of heads with the same tag, and the constraint is the conjunction of the
 /// constraint items.
 #[test]

@@ -75,7 +75,8 @@ fn push_apps<'a>(sort: &'a Sort, apps: &mut Vec<&'a Sort>) {
         | SortKind::Real
         | SortKind::String
         | SortKind::BitVec(_)
-        | SortKind::Var(_) => return,
+        | SortKind::Var(_)
+        | SortKind::KParam { .. } => return,
     };
     for arg in args.iter().rev() {
         push_apps(arg, apps);

@@ -53,6 +53,9 @@ pub trait Lang {
     /// The sort of a binder or of an argument of a kvar, possibly polymorphic: over sort parameters, which each use of
     /// a binder instantiates.
     type Scheme: Debug;
+    /// The instance of a kvar application: what the sort parameters of its kvar, if it has any, are instantiated
+    /// at. The core only passes it on to the client, with the application's arguments.
+    type Inst: Debug;
     /// An expression: a Boolean predicate, or an argument of a kvar.
     type Expr: Debug;
     /// What names a head in reports.

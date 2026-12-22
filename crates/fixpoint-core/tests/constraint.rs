@@ -50,6 +50,7 @@ fn app(kvar: KVarId, args: &[&'static str]) -> Pred<S> {
     Pred::KVar(KVarApp {
         kvar,
         args: args.to_vec(),
+        inst: (),
     })
 }
 

@@ -46,6 +46,17 @@ pub enum SortKind {
     /// The parameter `@(n)` of the enclosing [`SortKind::Forall`], qualifier or datatype. It is rigid: it unifies
     /// only with itself and inference variables.
     Param(u32),
+    /// The sort parameter `%(index)` of a kvar, in the sorts of its parameters: each application instantiates it. It
+    /// is rigid, like a `Param`, but it is never a parameter of a [`SortKind::Forall`], so a polymorphic parameter of
+    /// a kvar may mention both. A qualifier's sort parameter matches it if it may be instantiated at every sort in
+    /// `domain`: once the constraint is elaborated, the smallest domain of the sorts that the applications
+    /// instantiate it at.
+    KParam {
+        /// Which parameter of the kvar it is.
+        index: u32,
+        /// The sorts it is instantiated at are in it.
+        domain: Domain,
+    },
     /// An inference variable, which unification may bind.
     Var(SortVar),
     /// A sort constructor applied to its arguments, none for a sort such as an opaque `Obj`.
@@ -145,7 +156,7 @@ impl SortCtorKind {
 
 /// A domain: the sorts that an unbound inference variable may be bound to, or that a qualifier's sort parameter may
 /// be instantiated at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Domain {
     /// Any sort.
     Any,
@@ -168,6 +179,22 @@ impl Domain {
             }
             (a, b) if a == b => Some(a),
             _ => None,
+        }
+    }
+
+    /// Whether every sort in `self` is in `other`.
+    pub(crate) fn within(self, other: Domain) -> bool {
+        self == other || other == Domain::Any || (self, other) == (Domain::Numeric, Domain::Ord)
+    }
+
+    /// Returns the smallest domain with the sorts of both `self` and `other`.
+    pub(crate) fn join(self, other: Domain) -> Domain {
+        if self.within(other) {
+            other
+        } else if other.within(self) {
+            self
+        } else {
+            Domain::Any
         }
     }
 
@@ -215,10 +242,22 @@ impl Arena {
     /// Whether `sort` is in `domain`.
     pub(crate) fn in_domain(&self, sort: Sort, domain: Domain) -> bool {
         match domain {
+            _ if let SortKind::KParam { domain: d, .. } = self.sort_kind(sort) => d.within(domain),
             Domain::Any => true,
             Domain::Numeric => sort == Sort::INT || sort == Sort::REAL,
             Domain::Ord => self.in_domain(sort, Domain::Numeric) || self.is_ordered(sort),
             Domain::BitVec => matches!(self.sort_kind(sort), SortKind::BitVec(_)),
+        }
+    }
+
+    /// The smallest domain with `sort`.
+    pub(crate) fn domain_of(&self, sort: Sort) -> Domain {
+        let domains = [Domain::Numeric, Domain::Ord, Domain::BitVec];
+        match self.sort_kind(sort) {
+            SortKind::KParam { domain, .. } => domain,
+            _ => (domains.into_iter())
+                .find(|&d| self.in_domain(sort, d))
+                .unwrap_or(Domain::Any),
         }
     }
 
@@ -266,40 +305,6 @@ impl Arena {
             }
             // Inference variables are resolved by elaboration, so none is left in a qualifier or a kvar.
             _ => false,
-        }
-    }
-
-    /// Whether the sorts `a` and `b` are the same up to the names of their parameters: `b`'s body is `a`'s with
-    /// its parameters renamed one-to-one.
-    pub(crate) fn same_scheme(&self, a: Sort, b: Sort) -> bool {
-        let (params, a) = self.split_forall(a);
-        let (params_b, b) = self.split_forall(b);
-        let mut renaming = vec![None; params as usize];
-        params == params_b && self.renames(a, b, &mut renaming)
-    }
-
-    /// Whether `b` is `a` with its parameters renamed one-to-one as `renaming` says, `@(n)` to `renaming[n]`, adding
-    /// the renamings it needs.
-    fn renames(&self, a: Sort, b: Sort, renaming: &mut [Option<u32>]) -> bool {
-        match (self.sort_kind(a), self.sort_kind(b)) {
-            (SortKind::Param(n), SortKind::Param(m)) => match renaming[n as usize] {
-                Some(r) => r == m,
-                None if renaming.contains(&Some(m)) => false,
-                None => {
-                    renaming[n as usize] = Some(m);
-                    true
-                }
-            },
-            (SortKind::App { ctor: c, args: xs }, SortKind::App { ctor: d, args: ys }) => {
-                let xs = self.args(xs);
-                let ys = self.args(ys);
-                let mut pairs = xs.iter().zip(ys);
-                c == d && pairs.all(|(&x, &y)| self.renames(x, y, renaming))
-            }
-            (SortKind::Func { arg: xa, ret: xr }, SortKind::Func { arg: ya, ret: yr }) => {
-                self.renames(xa, ya, renaming) && self.renames(xr, yr, renaming)
-            }
-            _ => a == b,
         }
     }
 
@@ -393,6 +398,7 @@ impl Arena {
             SortKind::String => f.write_str("String"),
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
             SortKind::Param(n) => write!(f, "@({n})"),
+            SortKind::KParam { index, .. } => write!(f, "%({index})"),
             SortKind::Var(SortVar(n)) => write!(f, "?{n}"),
             SortKind::App { ctor, args } => self.fmt_app(f, ctor, args),
             SortKind::Func { arg, ret } => {

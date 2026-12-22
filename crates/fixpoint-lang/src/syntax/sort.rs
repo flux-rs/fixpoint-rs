@@ -32,6 +32,10 @@ pub enum SortKind {
     /// A sort variable `@(n)`: the `n`th parameter of the enclosing polymorphic sort, qualifier or datatype. In a
     /// datatype or qualifier, the parser makes them from the names of the parameters, which `par` declares.
     Var(u32),
+    /// The `n`th sort parameter of a kvar, which `par` declares: the parser makes them from their names in the sorts
+    /// of the kvar's parameters. Unlike `@(n)` there, which is a parameter of the polymorphic sort around it, it
+    /// stands for the sort that each application of the kvar instantiates it at.
+    KParam(u32),
     /// `(func params (args..) ret)`: a function from `args` to `ret`, polymorphic in the sort variables
     /// `@(0)..@(params - 1)`. With no `args`, a polymorphic constant of sort `ret`.
     Func {
@@ -141,8 +145,13 @@ impl<'a> Parser<'a> {
 
 impl Sort {
     /// The sort written with the sort variable `@(i)` as `params[i]`, as in the fields of a datatype, whose
-    /// parameters are named; a variable past `params` is written `@(i)`.
-    pub fn display_with<'s>(&'s self, params: &'s [Ident]) -> impl fmt::Display + 's {
+    /// parameters are named, and a kvar's sort parameter `n` as `kparams[n]`; a variable past `params` is written
+    /// `@(i)`, and a kvar's sort parameter past `kparams` `%(n)`.
+    pub fn display_with<'s>(
+        &'s self,
+        params: &'s [Ident],
+        kparams: &'s [Ident],
+    ) -> impl fmt::Display + 's {
         fmt::from_fn(move |f| match &self.kind {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
@@ -153,11 +162,15 @@ impl Sort {
                 Some(param) => write!(f, "{param}"),
                 None => write!(f, "@({n})"),
             },
+            SortKind::KParam(n) => match kparams.get(*n as usize) {
+                Some(param) => write!(f, "{param}"),
+                None => write!(f, "%({n})"),
+            },
             SortKind::App(ctor, args) if args.is_empty() => write!(f, "{ctor}"),
             SortKind::App(ctor, args) => {
                 write!(f, "({ctor}")?;
                 args.iter()
-                    .try_for_each(|arg| write!(f, " {}", arg.display_with(params)))?;
+                    .try_for_each(|arg| write!(f, " {}", arg.display_with(params, kparams)))?;
                 f.write_str(")")
             }
             SortKind::Func {
@@ -168,9 +181,9 @@ impl Sort {
                 write!(f, "(func {n} (")?;
                 for (i, arg) in args.iter().enumerate() {
                     let sep = if i > 0 { " " } else { "" };
-                    write!(f, "{sep}{}", arg.display_with(params))?;
+                    write!(f, "{sep}{}", arg.display_with(params, kparams))?;
                 }
-                write!(f, ") {})", ret.display_with(params))
+                write!(f, ") {})", ret.display_with(params, kparams))
             }
         })
     }
@@ -178,7 +191,7 @@ impl Sort {
 
 impl fmt::Display for Sort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.display_with(&[]))
+        write!(f, "{}", self.display_with(&[], &[]))
     }
 }
 

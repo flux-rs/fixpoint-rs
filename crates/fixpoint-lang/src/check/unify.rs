@@ -102,6 +102,32 @@ impl Context {
             .collect();
         self.with_children(sort, &children)
     }
+
+    /// The sort `sort` of a kvar's parameter with each sort parameter `%(i)` of the kvar's in `domains[i]`.
+    pub(crate) fn with_kparam_domains(&mut self, sort: Sort, domains: &[Domain]) -> Sort {
+        if let SortKind::KParam { index, .. } = self.sort_kind(sort) {
+            let domain = domains[index as usize];
+            return self.mk(SortKind::KParam { index, domain });
+        }
+        let children = self.children(sort);
+        let children: Vec<Sort> = (children.into_iter())
+            .map(|child| self.with_kparam_domains(child, domains))
+            .collect();
+        self.with_children(sort, &children)
+    }
+
+    /// The sort `sort` of a kvar's parameter with the kvar's sort parameter `%(i)` replaced by `args[i]`, inside a
+    /// polymorphic sort too: the sort of the parameter at an application whose instance is `args`.
+    pub fn instantiate_kvar(&mut self, sort: Sort, args: &[Sort]) -> Sort {
+        if let SortKind::KParam { index, .. } = self.sort_kind(sort) {
+            return args[index as usize];
+        }
+        let children = self.children(sort);
+        let children: Vec<Sort> = (children.into_iter())
+            .map(|child| self.instantiate_kvar(child, args))
+            .collect();
+        self.with_children(sort, &children)
+    }
 }
 
 impl ItemCx<'_> {
@@ -195,6 +221,65 @@ impl ItemCx<'_> {
                 children.try_for_each(|(x, y)| self.unify_pair([x, y]))
             }
             _ => Err(Failure::Mismatch(pair)),
+        }
+    }
+
+    /// Unifies the polymorphic sorts `a` and `b` up to the names of their parameters: they have as many parameters,
+    /// and their bodies unify with each parameter of one paired with one parameter of the other, one-to-one. An
+    /// inference variable stands for a sort outside both, so it unifies only with sorts that mention no parameter:
+    /// `(func 1 (@(0)) ?0)` doesn't unify with `(func 1 (@(0)) @(0))`. Sorts that aren't polymorphic unify as
+    /// [`ItemCx::unify`] has it.
+    pub(crate) fn unify_schemes(&mut self, a: Sort, b: Sort) -> Result<(), Failure> {
+        let (params, body_a) = self.split_forall(a);
+        let (params_b, body_b) = self.split_forall(b);
+        if params != params_b {
+            return Err(Failure::Mismatch([a, b]));
+        }
+        let mut pairing = vec![None; params as usize];
+        self.unify_bodies([body_a, body_b], &mut pairing)
+    }
+
+    /// Unifies the two sorts of `pair`, bodies of polymorphic sorts whose parameters are paired by `pairing`: the
+    /// parameter `@(i)` of the first with `@(pairing[i])` of the second. Adds the pairs it needs.
+    fn unify_bodies(
+        &mut self,
+        pair: [Sort; 2],
+        pairing: &mut [Option<u32>],
+    ) -> Result<(), Failure> {
+        let pair = pair.map(|sort| self.probe(sort));
+        match pair.map(|sort| self.sort_kind(sort)) {
+            [SortKind::Param(i), SortKind::Param(j)] => match pairing[i as usize] {
+                Some(paired) if paired == j => Ok(()),
+                None if !pairing.contains(&Some(j)) => {
+                    pairing[i as usize] = Some(j);
+                    Ok(())
+                }
+                _ => Err(Failure::Mismatch(pair)),
+            },
+            [SortKind::Var(_), _] | [_, SortKind::Var(_)] => {
+                if self.mentions_params(pair[0]) || self.mentions_params(pair[1]) {
+                    return Err(Failure::Mismatch(pair));
+                }
+                self.unify_pair(pair)
+            }
+            [ka, kb] if self.same_head(ka, kb) => {
+                let mut children = self
+                    .children(pair[0])
+                    .into_iter()
+                    .zip(self.children(pair[1]));
+                children.try_for_each(|(x, y)| self.unify_bodies([x, y], pairing))
+            }
+            _ if pair[0] == pair[1] => Ok(()),
+            _ => Err(Failure::Mismatch(pair)),
+        }
+    }
+
+    /// Whether `sort` mentions a parameter `@(n)`, through bound variables.
+    fn mentions_params(&mut self, sort: Sort) -> bool {
+        let sort = self.probe(sort);
+        match self.sort_kind(sort) {
+            SortKind::Param(_) => true,
+            _ => (self.children(sort).into_iter()).any(|child| self.mentions_params(child)),
         }
     }
 

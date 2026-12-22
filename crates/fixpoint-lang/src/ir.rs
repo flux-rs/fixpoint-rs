@@ -79,6 +79,7 @@ impl core::Lang for Arena {
     type Var = VarId;
     type KVar = Symbol;
     type Scheme = Sort;
+    type Inst = Box<[Sort]>;
     type Expr = ExprId;
     type Tag = Option<Box<str>>;
     type Qual = Qualifier;

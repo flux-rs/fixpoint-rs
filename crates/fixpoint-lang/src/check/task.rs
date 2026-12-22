@@ -10,6 +10,7 @@
 //! its own: it is checked whole, resolved, and built whole.
 
 use std::collections::hash_map::Entry;
+use std::mem;
 
 use fixpoint_core as core;
 use indexmap::IndexMap;
@@ -62,6 +63,7 @@ impl Context {
                 roots.push(cx.elab_constraint(c)?);
             }
         }
+        self.set_kparam_domains();
         let root = self
             .cstr
             .and(roots)
@@ -230,6 +232,19 @@ impl Context {
         };
         entry.insert(self.cstr.declare_kvar(kvar));
         Ok(())
+    }
+
+    /// Sets the domain of each sort parameter of each kvar to the smallest with the sorts that its applications
+    /// instantiate it at, so that qualifiers match it as they would match those sorts. One that no application
+    /// instantiates stays [`Domain::Any`].
+    fn set_kparam_domains(&mut self) {
+        for (kvar, domains) in mem::take(&mut self.kvar_domains) {
+            let sorts = self.cstr.kvar(kvar).sorts.clone();
+            let sorts = (sorts.into_iter())
+                .map(|sort| self.with_kparam_domains(sort, &domains))
+                .collect();
+            self.cstr.kvar_mut(kvar).sorts = sorts;
+        }
     }
 
     /// Marks the kvar `k` as cut.

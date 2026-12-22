@@ -54,6 +54,10 @@ fn items() {
             "(var $k (Int Int Int) :self 3)",
         ),
         (
+            "(var $k (par (T U) (T (func 1 (@(0)) (Pair U @(0))))))",
+            "(var $k (par (T U) (T (func 1 (@(0)) (Pair U @(0))))) :self 1)",
+        ),
+        (
             "(declare-const len (func 1 ((list @(0))) Int))",
             "(declare-const len (func 1 ((list @(0))) Int))",
         ),
@@ -220,6 +224,18 @@ fn errors() {
         ("(var k (Int))", "1:6: expected a kvar `$k`, found `k`"),
         ("(var $k Int)", "1:9: expected a list of sorts, found `Int`"),
         (
+            "(var $k (par (T U) (T)))",
+            "1:17: the sort parameter `U` is in no sort of the kvar's parameters",
+        ),
+        (
+            "(var $k (par (T) ((T Int))))",
+            "1:19: the sort parameter `T` takes no arguments",
+        ),
+        (
+            "(var $k (par (T) (T) 1))",
+            "1:9: expected `(par (T..) (sort..))`",
+        ),
+        (
             "(var $k (Int) :self 2)",
             "1:21: `:self` is more than the 1 arguments",
         ),
@@ -229,7 +245,10 @@ fn errors() {
         ),
         (
             "(var $k)",
-            "1:1: expected `(var $k (sort..))` or `(var $k (sort..) :self n)`",
+            concat!(
+                "1:1: expected `(var $k sorts)` or `(var $k sorts :self n)`, ",
+                "where `sorts` is `(sort..)` or `(par (T..) (sort..))`",
+            ),
         ),
         (
             "(declare-const and Int)",

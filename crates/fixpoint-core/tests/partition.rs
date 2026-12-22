@@ -32,6 +32,7 @@ fn constraint(n: usize, cuts: &[usize], heads: &[HeadSpec]) -> Constraint<S> {
         Pred::KVar(KVarApp {
             kvar: kvars[k],
             args: vec![],
+            inst: (),
         })
     };
     let mut roots = Vec::new();

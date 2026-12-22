@@ -139,8 +139,9 @@ unsupported = Left . ("unsupported: " ++)
 -- LF's last `distinct`. The sorts that LF takes as uninterpreted are declared first (`sortDecls`), each applied to one
 -- number of arguments (`renameArities`). With `infer`, the sort variables of its qualifiers are holes.
 itemsToSmt :: Bool -> [Item] -> Conv String
-itemsToSmt infer items0 = do
-  let items1 = if allowHo items0 then items0 else dropFunctionParams items0
+itemsToSmt infer items00 = do
+  let items0 = numericSorts items00
+      items1 = if allowHo items0 then items0 else dropFunctionParams items0
   (items2, unpacked) <- rewriteUeqs items1
   when (unpacked && mentions unpackSym items1) $
     unsupported ("`" ++ F.symbolString unpackSym ++ "`, which `~~` needs, is a name in the query")
@@ -155,6 +156,27 @@ itemsToSmt infer items0 = do
   where
     keptItem constants (IDis x _) | x `elem` constants = pure []
     keptItem _ it = item infer it
+
+-- | The items with the type variables that LH marks numeric as `Int`, and those it marks fractional as `Real`. LH marks
+-- a type variable `a` of a `Num` class with a constant `a` of sort `num`, or `frac` for a `Fractional` one, which LF
+-- looks up by name to let `a` unify with `int`, or `real`, as LH's specs need: `fromInteger :: x:Integer -> {v:a |
+-- v = x}` equates an `a` with an integer. LF encodes `a` as `Int`, so its values are the integers: here they are
+-- `Int`'s. The marking constants stay, as the kvars whose environments have them take them as arguments. A kvar's own
+-- sort parameters stay too, in its declaration: each application instantiates them, at `Int` where it is at such a
+-- type variable.
+numericSorts :: [Item] -> [Item]
+numericSorts items = [ numericIn (kept it) it | it <- items ]
+  where
+    marks = HM.fromList [ (x, t) | ICon x t <- items, t `elem` [F.FNum, F.FFrac] ]
+    kept (IVar as _) = foldr HM.delete marks as
+    kept _           = marks
+
+-- | `a` with each sort `FObj x` that `marks` has as `num` as `Int`, and as `frac` as `Real`.
+numericIn :: Data a => HM.HashMap F.Symbol F.Sort -> a -> a
+numericIn marks = gmapT (numericIn marks) `extT` go
+  where
+    go (F.FObj x) | Just t <- HM.lookup x marks = if t == F.FFrac then F.FReal else F.FInt
+    go t = gmapT (numericIn marks) t
 
 -- | Whether the query has LF's option `--allowho`.
 allowHo :: [Item] -> Bool

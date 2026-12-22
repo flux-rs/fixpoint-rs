@@ -47,7 +47,8 @@ when it solves the Horn query. In LF's `.fq` an environment is a set of binders,
   fractional operands, as LF's Horn parser reads neither;
 * a type variable `a` of LH that a class constraint makes numeric, which LH marks with a binder named `a` of sort
   `num` or `frac`, is also a constant of that sort, as LF's Horn reader renames a kvar's parameters, and LF looks
-  the binder up by name to check `v >= 0` for a `v` of sort `a`;
+  the binder up by name to check `v >= 0` for a `v` of sort `a`. In ours, such an `a` is `Int`, or `Real` if
+  `frac` (see `numericSorts` in `Lf2Smt.hs`), as LH's specs equate its values with integers;
 * a binder's name that a constraint mentions out of the binder's scope, as a kvar's parameter that the application
   doesn't give, is bound around the whole constraint, of the binder's sort and refinement `true`: LF declares each
   binder's name as an SMT constant, which nothing constrains there. It isn't a constant, which LF would give the

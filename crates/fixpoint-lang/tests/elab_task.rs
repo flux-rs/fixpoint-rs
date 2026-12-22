@@ -246,12 +246,16 @@ fn polymorphic_kvar_param() {
     assert!(!q.match_param(&task.arena, 0, &k.sorts[0], &mut q.empty_subst()));
     assert!(q.match_param(&task.arena, 0, &k.sorts[1], &mut q.empty_subst()));
     // The same sort up to the names of its parameters.
-    let src = "(var $k ((func 2 (@(1)) (P @(0) @(1)))))
+    let src = "(declare-sort P 2)
+               (var $k ((func 2 (@(1)) (P @(0) @(1)))))
                (constraint (forall ((g (func 2 (@(0)) (P @(1) @(0))))) ($k g)))";
     elaborate(src).unwrap();
-    let src = "(var $k ((func 2 (@(1)) (P @(0) @(1)))))
+    let src = "(declare-sort P 2)
+               (var $k ((func 2 (@(1)) (P @(0) @(1)))))
                (constraint (forall ((g (func 2 (@(0)) (P @(0) @(0))))) ($k g)))";
-    assert!(elaborate(src).is_err());
+    assert!(
+        elaborate(src).is_err_and(|e| e.contains("expected a variable of the polymorphic sort"))
+    );
     let msg = "expected a variable of the polymorphic sort `(func 1 (@(0)) @(0))`";
     for arg in ["g", "(g 1)", "x"] {
         let src = format!(
@@ -445,6 +449,9 @@ fn qualifier_holes() {
         qualifier(src),
         (vec!["@(0)".to_string()], vec![Domain::Numeric])
     );
+    let src = "(qualif Q ((v ?a) (w ?a)) (< v w))";
+    let sorts = vec!["@(0)".to_string(), "@(0)".to_string()];
+    assert_eq!(qualifier(src), (sorts, vec![Domain::Ord]));
     let src = "(qualif Q ((v ?a)) (= v (bvadd v v)))";
     assert_eq!(
         qualifier(src),
@@ -462,7 +469,7 @@ fn qualifier_holes() {
         qualifier(src),
         (vec!["(Pair @(0) @(0))".to_string()], vec![any])
     );
-    let src = format!("{pair}(qualif Q ((v (list ?a))) (= (fst v) 0))");
+    let src = format!("{pair}(qualif Q ((v (list ?a))) (= (fst v) 0))\n(declare-sort list 1)");
     assert_eq!(
         error(&src),
         "2:35: cannot unify `(list ?0)` with `(Pair ?1 ?2)`"
@@ -505,7 +512,7 @@ fn holes() {
     );
     let src = "(define-fun f ((x ?a)) Int 0)";
     assert_eq!(error(src), "1:19: cannot infer the sort `?a`");
-    let src = "(declare-datatype D ((mk (f (list ?a)))))";
+    let src = "(declare-datatype D ((mk (f (list ?a)))))\n(declare-sort list 1)";
     assert_eq!(error(src), "1:35: cannot infer the sort `?a`");
     let src = "(qualif Q ((v (?a Int))) true)";
     assert_eq!(error(src), "1:15: the hole `?a` takes no arguments");
@@ -549,13 +556,74 @@ fn bounded_qualifier_params() {
     assert!(!matches(Sort::STRING));
 }
 
+/// A sort constructor must be declared, once, and `<` compares numbers and the values of ordered sorts only.
+#[test]
+fn declared_sorts() {
+    let decls = "(declare-ord-sort T 0)\n(declare-ord-sort M 1)\n(declare-sort U 0)\n\
+                 (declare-const a T)\n(declare-const b T)\n(declare-const m (M Int))\n(declare-const u U)\n";
+    elaborate(&format!(
+        "{decls}(constraint ((< a b)))\n(constraint ((>= m m)))"
+    ))
+    .unwrap();
+    let cases = [
+        (
+            "(constraint ((< u u)))",
+            "8:17: expected a number or an ordered sort, found `U`",
+        ),
+        (
+            "(constraint ((< a 1)))",
+            "8:19: expected a number, found `T`",
+        ),
+        (
+            "(constraint ((< a m)))",
+            "8:19: cannot unify `(M Int)` with `T`",
+        ),
+        ("(declare-const v V)", "8:18: unknown sort `V`"),
+        (
+            "(declare-const v (U Int))",
+            "8:19: `U` takes 0 sort arguments, found 1",
+        ),
+        ("(declare-sort T 1)", "8:15: `T` is defined twice"),
+    ];
+    for (item, expected) in cases {
+        assert_eq!(error(&format!("{decls}{item}")), expected, "{item}");
+    }
+}
+
+/// A qualifier's sort parameter that its body compares is bounded by [`Domain::Ord`]: it matches numbers and ordered
+/// sorts only.
+#[test]
+fn ordered_qualifier_params() {
+    let src = "(declare-ord-sort T 0)\n(declare-sort U 0)\n(qualif Lt ((x ?a) (y ?a)) (< x y))";
+    let mut task = elaborate(src).unwrap();
+    let mut sort = |name: &str| {
+        let ctor = (task.arena.sort_ctors())
+            .find(|(_, d)| d.name.as_str() == name)
+            .unwrap()
+            .0;
+        task.arena.app(ctor, &[]).unwrap()
+    };
+    let t = sort("T");
+    let u = sort("U");
+    let q = &task.qualifiers[0];
+    let matches = |sort: Sort| {
+        let sort = Scheme { params: 0, sort };
+        q.match_param(&task.arena, 0, &sort, &mut q.empty_subst())
+    };
+    assert!(matches(Sort::INT));
+    assert!(matches(Sort::REAL));
+    assert!(matches(t));
+    assert!(!matches(u));
+    assert!(!matches(Sort::BOOL));
+}
+
 /// A `distinct` item names different constants of one sort, declared by `declare-const`, that are neither
 /// polymorphic nor functions.
 #[test]
 fn distinct() {
     let decls = "(declare-const a Int)\n(declare-const b Int)\n(declare-const p Bool)\n\
                  (declare-const f (func 0 (Int) Int))\n(declare-const nil (func 1 () (list @(0))))\n\
-                 (declare-datatype D ((d)))\n";
+                 (declare-datatype D ((d))) (declare-sort list 1)\n";
     let task = elaborate(&format!("{decls}(distinct a b)\n(distinct p)")).err();
     assert_eq!(task, Some("8:1: expected `(distinct x y..)`".to_string()));
     let task = elaborate(&format!("{decls}(distinct a b)")).unwrap();

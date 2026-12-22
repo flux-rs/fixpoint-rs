@@ -78,6 +78,8 @@ fn items() {
             "(declare-datatype Unit ((unit)))",
             "(declare-datatype Unit ((unit)))",
         ),
+        ("(declare-sort Map 2)", "(declare-sort Map 2)"),
+        ("(declare-ord-sort T 0)", "(declare-ord-sort T 0)"),
         ("(cut $k1)", "(cut $k1)"),
         ("(axiom (= (f 0) 1))", "(axiom (= (f 0) 1))"),
         (
@@ -180,6 +182,16 @@ fn errors() {
         ("x", "1:1: expected an item, found `x`"),
         ("(\"q\")", "1:2: expected an item, found `\"q\"`"),
         ("(foo x)", "1:2: unknown item `foo`"),
+        ("(declare-sort S)", "1:1: expected `(declare-sort Name n)`"),
+        (
+            "(declare-ord-sort S)",
+            "1:1: expected `(declare-ord-sort Name n)`",
+        ),
+        ("(declare-sort Int 0)", "1:15: `Int` is a built-in sort"),
+        (
+            "(declare-ord-sort ?a 1)",
+            "1:19: a sort can't be named `?a`: `?` starts a hole",
+        ),
         (
             "(qualif Q ((x Int)))",
             "1:1: expected `(qualif Name ((x sort)..) e)`",

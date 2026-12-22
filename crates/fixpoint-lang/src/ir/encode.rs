@@ -8,12 +8,9 @@
 //! whole to a kvar at a polymorphic sort ([`SmtContext::value`]); so do polymorphic constants passed whole.
 //!
 //! The sorts and functions of the theories are the solver's own (`Array`, `Set`, `String`, bitvectors, and
-//! [`TheoryFun`]). An opaque sort,
-//! one the task uses but never declares, is encoded as follows:
-//!
-//! - With no arguments, it is an uninterpreted sort.
-//! - Applied to arguments, as in `(Map Int Int)`, it is `Int`, as in LF. SMT-LIB has no uninterpreted sorts with
-//!   parameters that a datatype could use.
+//! [`TheoryFun`]). A sort of a constructor declared with `declare-sort` or `declare-ord-sort`, with or without
+//! arguments, is `Int`, as in LF, and `<` compares an ordered sort's values as integers. The z3 API can't make an
+//! uninterpreted sort with arguments, which a datatype could use at a sort parameter.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -89,8 +86,6 @@ pub struct ArenaEncoder<'a, C: SmtContext> {
     defs: FxHashMap<GlobalId, C::Def>,
     /// Each datatype, with its constructors and their selectors.
     datatypes: FxHashMap<SortCtor, Datatype<C>>,
-    /// The uninterpreted sort of each opaque sort constructor used without arguments, declared when first used.
-    opaque: FxHashMap<SortCtor, C::SortCtor>,
     /// The backend's declaration of each constant, over its sort parameters.
     consts: FxHashMap<GlobalId, C::Const>,
     /// The encoded sorts without sort parameters.
@@ -142,7 +137,6 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             defines: &task.defines,
             defs: FxHashMap::default(),
             datatypes: FxHashMap::default(),
-            opaque: FxHashMap::default(),
             consts: FxHashMap::default(),
             sorts: FxHashMap::default(),
             expanding: Vec::new(),
@@ -186,7 +180,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 for ctor in arena.data_ctors(dt) {
                     let mut fields = Vec::new();
                     for field in &ctor.fields {
-                        let sort = self.field_sort(field.sort, &group, cx)?;
+                        let sort = self.field_sort(field.sort, &group)?;
                         fields.push((field.name.as_str(), sort));
                     }
                     ctors.push(DataCtorDef {
@@ -211,7 +205,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         let arena = self.arena;
         for (g, global) in arena.globals() {
             if global.kind == GlobalKind::Constant {
-                let sort = self.field_sort(global.sort.sort, &[], cx)?;
+                let sort = self.field_sort(global.sort.sort, &[])?;
                 let c = cx.declare_const(global.name.as_str(), global.sort.params, sort)?;
                 self.consts.insert(g, c);
             }
@@ -295,11 +289,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                         let dt = self.datatype(ctor, None)?.0;
                         cx.app_sort(dt, &sorts)?
                     }
-                    SortCtorKind::Opaque if args.is_empty() => {
-                        let c = self.opaque_sort(ctor, cx)?;
-                        cx.app_sort(c, &[])?
-                    }
-                    SortCtorKind::Opaque => cx.int_sort()?,
+                    SortCtorKind::Opaque { .. } => cx.int_sort()?,
                     SortCtorKind::Array => {
                         let [k, v] = args else {
                             unreachable!("elaboration checks the arity of theory sorts")
@@ -323,12 +313,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     /// Describes `s` for the backend: as the sort of a field of a datatype of `group`, the datatypes being defined
     /// together, whose sort parameters `@(n)` are the datatype's own; or, with no `group`, as the sort of a
     /// declaration, whose sort parameters are the declaration's.
-    fn field_sort(
-        &mut self,
-        s: Sort,
-        group: &[SortCtor],
-        cx: &mut C,
-    ) -> Result<FieldSort<C>, EncodeError> {
+    fn field_sort(&mut self, s: Sort, group: &[SortCtor]) -> Result<FieldSort<C>, EncodeError> {
         let arena = self.arena;
         Ok(match arena.sort_kind(s) {
             SortKind::Int => FieldSort::Int,
@@ -339,8 +324,8 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             SortKind::Param(n) => FieldSort::Param(n),
             SortKind::Var(_) => unreachable!("elaboration resolves inference variables"),
             SortKind::Func { arg, ret } => {
-                let arg = self.field_sort(arg, group, cx)?;
-                let ret = self.field_sort(ret, group, cx)?;
+                let arg = self.field_sort(arg, group)?;
+                let ret = self.field_sort(ret, group)?;
                 FieldSort::func(arg, ret)
             }
             SortKind::App { ctor, args } => {
@@ -349,30 +334,27 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                     SortCtorKind::Datatype { .. } => {
                         let mut fields = Vec::new();
                         for &a in args {
-                            fields.push(self.field_sort(a, group, cx)?);
+                            fields.push(self.field_sort(a, group)?);
                         }
                         match group.iter().position(|&c| c == ctor) {
                             Some(i) => FieldSort::Rec(i, fields),
                             None => FieldSort::App(self.datatype(ctor, None)?.0, fields),
                         }
                     }
-                    SortCtorKind::Opaque if args.is_empty() => {
-                        FieldSort::App(self.opaque_sort(ctor, cx)?, vec![])
-                    }
-                    SortCtorKind::Opaque => FieldSort::Int,
+                    SortCtorKind::Opaque { .. } => FieldSort::Int,
                     SortCtorKind::Array => {
                         let [k, v] = args else {
                             unreachable!("elaboration checks the arity of theory sorts")
                         };
-                        let k = self.field_sort(*k, group, cx)?;
-                        let v = self.field_sort(*v, group, cx)?;
+                        let k = self.field_sort(*k, group)?;
+                        let v = self.field_sort(*v, group)?;
                         FieldSort::array(k, v)
                     }
                     SortCtorKind::Set => {
                         let [a] = args else {
                             unreachable!("elaboration checks the arity of theory sorts")
                         };
-                        FieldSort::Set(Box::new(self.field_sort(*a, group, cx)?))
+                        FieldSort::Set(Box::new(self.field_sort(*a, group)?))
                     }
                 }
             }
@@ -386,16 +368,6 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             Some(dt) => Ok(dt),
             None => unsupported("a datatype without constructors", span),
         }
-    }
-
-    /// Returns the uninterpreted sort of the opaque sort constructor `ctor`. Declares it when first asked.
-    fn opaque_sort(&mut self, ctor: SortCtor, cx: &mut C) -> Result<C::SortCtor, EncodeError> {
-        if let Some(&c) = self.opaque.get(&ctor) {
-            return Ok(c);
-        }
-        let c = cx.declare_sort(self.arena.sort_ctor(ctor).name.as_str())?;
-        self.opaque.insert(ctor, c);
-        Ok(c)
     }
 
     /// Encodes each of `es`, in order.
@@ -780,10 +752,10 @@ impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {
         self.arena.var(*v).name.as_str()
     }
 
-    fn scheme(&mut self, s: &Scheme, cx: &mut C) -> Result<core::Scheme<C>, EncodeError> {
+    fn scheme(&mut self, s: &Scheme, _cx: &mut C) -> Result<core::Scheme<C>, EncodeError> {
         Ok(core::Scheme {
             params: s.params,
-            sort: self.field_sort(s.sort, &[], cx)?,
+            sort: self.field_sort(s.sort, &[])?,
         })
     }
 

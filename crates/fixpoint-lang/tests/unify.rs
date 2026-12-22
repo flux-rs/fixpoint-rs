@@ -33,7 +33,11 @@ struct Fruits {
 
 fn fruits() -> Fruits {
     let mut cx = Context::new();
-    let apple = declare(&mut cx, "Apple", SortCtorKind::Opaque);
+    let opaque = SortCtorKind::Opaque {
+        arity: 0,
+        ordered: false,
+    };
+    let apple = declare(&mut cx, "Apple", opaque);
     let apple = cx.app(apple, &[]).unwrap();
     let vec = declare(&mut cx, "Vec", SortCtorKind::Datatype { arity: 1 });
     Fruits { cx, apple, vec }
@@ -72,7 +76,11 @@ fn sort_ctors_are_declared_once() {
     let name = Symbol::intern("Vec");
     assert_eq!(cx.sort_ctor_id(name), Some(vec));
     assert_eq!(cx.sort_ctor(vec).name, name);
-    assert_eq!(cx.declare_sort_ctor(name, SortCtorKind::Opaque), Err(vec));
+    let opaque = SortCtorKind::Opaque {
+        arity: 1,
+        ordered: false,
+    };
+    assert_eq!(cx.declare_sort_ctor(name, opaque), Err(vec));
     assert_eq!(cx.sort_ctor(vec).kind, SortCtorKind::Datatype { arity: 1 });
 }
 
@@ -179,22 +187,19 @@ fn int_and_real_dont_mix() {
     );
 }
 
-/// A theory sort or datatype takes as many arguments as it declares; an opaque sort takes any number, but its
-/// applications to different numbers of sorts differ.
+/// A sort constructor, a datatype's or an opaque sort's, takes as many arguments as it declares.
 #[test]
 fn arity() {
-    let Fruits { mut cx, apple, vec } = fruits();
+    let Fruits { mut cx, vec, .. } = fruits();
     let mut cx = cx.item_cx();
     assert_eq!(
         cx.app(vec, &[]).unwrap_err(),
         "`Vec` takes 1 sort argument, found 0"
     );
     let ctor = cx.sort_ctor_id(Symbol::intern("Apple")).unwrap();
-    let applied = cx.app(ctor, &[Sort::INT]).unwrap();
-    assert_eq!(cx.display_sort(applied).to_string(), "(Apple Int)");
     assert_eq!(
-        unify(&mut cx, apple, applied).unwrap_err(),
-        "cannot unify `Apple` with `(Apple Int)`"
+        cx.app(ctor, &[Sort::INT]).unwrap_err(),
+        "`Apple` takes 0 sort arguments, found 1"
     );
 }
 

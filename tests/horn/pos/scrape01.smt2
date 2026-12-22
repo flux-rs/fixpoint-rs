@@ -1,6 +1,7 @@
 ;@ safe
 (set-option :scrape head)
 
+(declare-sort MUnit 0)
 
 (qualif Le ((a0 Int) (a1 Int)) (<= a0 a1))
 

@@ -1,7 +1,7 @@
 //! Elaborating a task, in an order that makes every name known before it is used:
 //!
-//! 1. the sort constructors of `declare-datatype` items, before any sort is lowered, and then the
-//!    constructors, selectors and testers of the datatypes;
+//! 1. the sort constructors of `declare-datatype`, `declare-sort` and `declare-ord-sort` items, before any sort is
+//!    lowered, and then the constructors, selectors and testers of the datatypes;
 //! 2. constants, the signatures of definitions, and kvars;
 //! 3. the bodies of definitions, qualifiers and axioms, and the constants of `distinct` items;
 //! 4. the constraints.
@@ -81,11 +81,22 @@ impl Context {
         })
     }
 
-    /// Declares the sort constructors of `declare-datatype` items, and then defines the datatypes.
+    /// Declares the sort constructors of `declare-datatype`, `declare-sort` and `declare-ord-sort` items, and then
+    /// defines the datatypes.
     fn declare_sorts(&mut self, task: &Task) -> Result<()> {
         for item in &task.items {
-            if let ItemKind::Datatype(d) = &item.kind {
-                self.declare_new_sort(d.name, SortCtorKind::Datatype { arity: d.arity() })?;
+            match &item.kind {
+                ItemKind::Datatype(d) => {
+                    self.declare_new_sort(d.name, SortCtorKind::Datatype { arity: d.arity() })?;
+                }
+                ItemKind::Sort(s) => {
+                    let kind = SortCtorKind::Opaque {
+                        arity: s.arity,
+                        ordered: s.ordered,
+                    };
+                    self.declare_new_sort(s.name, kind)?;
+                }
+                _ => {}
             }
         }
         let datatypes: Vec<_> = task.items.iter().filter_map(datatype).collect();
@@ -115,7 +126,8 @@ impl Context {
             let name = ctor.name.name;
             ctors.push(DataCtor { name, fields });
         }
-        let datatype = self.sort_ctor_or_opaque(d.name.name);
+        let datatype =
+            (self.sort_ctor_id(d.name.name)).expect("`declare_sorts` declares each datatype");
         self.define_datatype(datatype, ctors)
             .map_err(|name| defined_twice(name, span_in(d, name)))
     }

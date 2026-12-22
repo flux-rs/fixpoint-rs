@@ -12,7 +12,7 @@ use std::ops::Range;
 use fixpoint_data_structures::Idx;
 
 use super::{Context, ItemCx};
-use crate::ir::{Scheme, Sort, SortCtor, SortCtorKind, SortKind};
+use crate::ir::{Scheme, Sort, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, NodeId, Result, Span};
 
@@ -64,23 +64,12 @@ impl Context {
         cx.check_holes()?;
         Ok(value)
     }
-
-    /// The sort constructor `name`, declared opaque if it isn't declared.
-    pub(crate) fn sort_ctor_or_opaque(&mut self, name: Symbol) -> SortCtor {
-        match self.sort_ctor_id(name) {
-            Some(ctor) => ctor,
-            None => self
-                .declare_sort_ctor(name, SortCtorKind::Opaque)
-                .unwrap_or_else(|ctor| ctor),
-        }
-    }
 }
 
 impl ItemCx<'_> {
-    /// The sort written `sort` in the item, which may mention the item's sort parameters and holes. A name that
-    /// isn't a declared sort constructor is declared opaque, as LF takes any name it doesn't know as an
-    /// uninterpreted sort. Theory sorts and datatypes must have as many arguments as they take, and a function sort
-    /// can't be polymorphic (see [`Context::lower_scheme`]).
+    /// The sort written `sort` in the item, which may mention the item's sort parameters and holes. A name must be
+    /// a declared sort constructor, applied to as many arguments as it takes, and a function sort can't be
+    /// polymorphic (see [`Context::lower_scheme`]).
     pub(crate) fn lower_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         match &sort.kind {
             syntax::SortKind::Func {
@@ -100,7 +89,10 @@ impl ItemCx<'_> {
                 )),
             },
             syntax::SortKind::App(name, args) => {
-                let ctor = self.sort_ctor_or_opaque(name.name);
+                let Some(ctor) = self.sort_ctor_id(name.name) else {
+                    let msg = format!("unknown sort `{name}`");
+                    return Err(Error::new(name.span, msg));
+                };
                 let args = self.lower_sorts(args)?;
                 self.app(ctor, &args)
                     .map_err(|msg| Error::new(name.span, msg))

@@ -104,8 +104,13 @@ pub struct SortCtorDecl {
 /// What a sort constructor is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortCtorKind {
-    /// An uninterpreted sort, taking any number of arguments, as LF treats any name it doesn't know.
-    Opaque,
+    /// An uninterpreted sort constructor, declared with `declare-sort`, or with `declare-ord-sort` if `ordered`.
+    Opaque {
+        /// The number of arguments.
+        arity: u32,
+        /// Whether `<`, `<=`, `>` and `>=` compare the values of its sorts.
+        ordered: bool,
+    },
     /// `(Array k v)`, of the theory `ArraysEx`.
     Array,
     /// `(Set a)`: sets as cvc5 has them, which are finite.
@@ -118,13 +123,12 @@ pub enum SortCtorKind {
 }
 
 impl SortCtorKind {
-    /// Returns the number of arguments the constructor takes. `None` for an opaque sort, which takes any number.
-    pub fn arity(self) -> Option<u32> {
+    /// Returns the number of arguments the constructor takes.
+    pub fn arity(self) -> u32 {
         match self {
-            SortCtorKind::Opaque => None,
-            SortCtorKind::Array => Some(2),
-            SortCtorKind::Set => Some(1),
-            SortCtorKind::Datatype { arity } => Some(arity),
+            SortCtorKind::Opaque { arity, .. } | SortCtorKind::Datatype { arity } => arity,
+            SortCtorKind::Array => 2,
+            SortCtorKind::Set => 1,
         }
     }
 }
@@ -154,6 +158,9 @@ pub enum Domain {
     Any,
     /// `Int` or `Real`.
     Numeric,
+    /// A sort whose values `<`, `<=`, `>` and `>=` compare: `Int`, `Real`, or an ordered sort, of a constructor
+    /// declared with `declare-ord-sort`.
+    Ord,
     /// A `(_ BitVec n)`.
     BitVec,
 }
@@ -163,6 +170,9 @@ impl Domain {
     pub(crate) fn meet(self, other: Domain) -> Option<Domain> {
         match (self, other) {
             (Domain::Any, c) | (c, Domain::Any) => Some(c),
+            (Domain::Ord, Domain::Numeric) | (Domain::Numeric, Domain::Ord) => {
+                Some(Domain::Numeric)
+            }
             (a, b) if a == b => Some(a),
             _ => None,
         }
@@ -173,6 +183,7 @@ impl Domain {
         match self {
             Domain::Any => "a sort",
             Domain::Numeric => "a number",
+            Domain::Ord => "a number or an ordered sort",
             Domain::BitVec => "a bitvector",
         }
     }
@@ -213,7 +224,19 @@ impl Arena {
         match domain {
             Domain::Any => true,
             Domain::Numeric => sort == Sort::INT || sort == Sort::REAL,
+            Domain::Ord => self.in_domain(sort, Domain::Numeric) || self.is_ordered(sort),
             Domain::BitVec => matches!(self.sort_kind(sort), SortKind::BitVec(_)),
+        }
+    }
+
+    /// Whether `sort` is of an ordered sort constructor, declared with `declare-ord-sort`.
+    fn is_ordered(&self, sort: Sort) -> bool {
+        match self.sort_kind(sort) {
+            SortKind::App { ctor, .. } => matches!(
+                self.sort_ctor(ctor).kind,
+                SortCtorKind::Opaque { ordered: true, .. }
+            ),
+            _ => false,
         }
     }
 
@@ -276,8 +299,7 @@ impl Arena {
                 let xs = self.args(xs);
                 let ys = self.args(ys);
                 let mut pairs = xs.iter().zip(ys);
-                // An opaque constructor takes any number of arguments.
-                c == d && xs.len() == ys.len() && pairs.all(|(&x, &y)| self.renames(x, y, renaming))
+                c == d && pairs.all(|(&x, &y)| self.renames(x, y, renaming))
             }
             (SortKind::Func { arg: xa, ret: xr }, SortKind::Func { arg: ya, ret: yr }) => {
                 self.renames(xa, ya, renaming) && self.renames(xr, yr, renaming)
@@ -309,12 +331,10 @@ impl Arena {
         &self.sort_lists[args.index()]
     }
 
-    /// `ctor` applied to `args`; `Err` with a message if a theory sort or datatype takes another number of
-    /// arguments.
+    /// `ctor` applied to `args`; `Err` with a message if it takes another number of arguments.
     pub fn app(&mut self, ctor: SortCtor, args: &[Sort]) -> Result<Sort, String> {
-        if let Some(arity) = self.sort_ctor(ctor).kind.arity()
-            && arity as usize != args.len()
-        {
+        let arity = self.sort_ctor(ctor).kind.arity();
+        if arity as usize != args.len() {
             let name = self.sort_ctor(ctor).name;
             let plural = if arity == 1 { "" } else { "s" };
             let found = args.len();

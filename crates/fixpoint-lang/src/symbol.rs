@@ -205,6 +205,8 @@ symbols! {
         distinct: "distinct",
         define_fun: "define-fun",
         declare_datatype: "declare-datatype",
+        declare_sort: "declare-sort",
+        declare_ord_sort: "declare-ord-sort",
         par: "par",
         cut: "cut",
         axiom: "axiom",

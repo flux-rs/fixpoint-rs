@@ -44,11 +44,23 @@ fn instance(cx: &mut ItemCx, name: &str) -> Sort {
     cx.instantiate(global.sort, &args)
 }
 
-/// A context with the datatype `Vec`, and the theories.
+/// A context with the datatype `Vec`, the opaque sorts `a##a29r`, of no argument, and `list` and `Main.List`, of
+/// one, and the theories.
 fn context() -> Context {
     let mut cx = Context::new();
     declare(&mut cx, "Vec", SortCtorKind::Datatype { arity: 1 });
+    declare(&mut cx, "a##a29r", opaque(0));
+    declare(&mut cx, "list", opaque(1));
+    declare(&mut cx, "Main.List", opaque(1));
     cx
+}
+
+/// The kind of an opaque sort constructor of `arity` arguments, not ordered.
+fn opaque(arity: u32) -> SortCtorKind {
+    SortCtorKind::Opaque {
+        arity,
+        ordered: false,
+    }
 }
 
 #[test]
@@ -71,15 +83,10 @@ fn lowers_sorts() {
         ("(func 0 () Int)", "Int"),
         ("(list a##a29r)", "(list a##a29r)"),
         ("(Main.List Int)", "(Main.List Int)"),
-        ("(Main.List Int Bool)", "(Main.List Int Bool)"),
     ];
     for (src, printed) in cases {
         assert_eq!(lower(&mut cx, src, 2).unwrap(), printed, "{src}");
     }
-    let kind = cx
-        .sort_ctor(cx.sort_ctor_id(Symbol::intern("a##a29r")).unwrap())
-        .kind;
-    assert_eq!(kind, SortCtorKind::Opaque);
 }
 
 #[test]
@@ -103,6 +110,13 @@ fn lowering_errors() {
             "1:2: `Vec` takes 1 sort argument, found 2",
         ),
         ("(Array)", 0, "1:2: `Array` takes 2 sort arguments, found 0"),
+        (
+            "(Main.List Int Bool)",
+            0,
+            "1:2: `Main.List` takes 1 sort argument, found 2",
+        ),
+        ("a##a29r1", 0, "1:1: unknown sort `a##a29r1`"),
+        ("(Vec Apple)", 0, "1:6: unknown sort `Apple`"),
         (
             "(Vec (Array Int))",
             0,

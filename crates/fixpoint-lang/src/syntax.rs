@@ -39,7 +39,8 @@
 //! ```
 //!
 //! `Int`, `Bool`, `Real` (also `int`, `bool`, `real`) and `String` are built in, and so are bitvectors. Every other
-//! name, such as `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing. A name that
+//! name, such as `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing: a theory's, or
+//! one that the task declares, with `declare-datatype`, `declare-sort` or `declare-ord-sort`. A name that
 //! starts with `?`, such as `?a`, is a hole: a sort to infer, the same for each occurrence of the name in an item.
 //!
 //! # Expressions
@@ -81,6 +82,8 @@
 //!              | '(' 'distinct' name name+ ')'                    constants that are pairwise distinct
 //!              | '(' 'define-fun' name '(' binder* ')' sort expr ')'
 //!              | '(' 'declare-datatype' name datatype ')'
+//!              | '(' 'declare-sort' name numeral ')'              an uninterpreted sort constructor
+//!              | '(' 'declare-ord-sort' name numeral ')'          one whose sorts are ordered
 //!              | '(' 'cut' kvar ')'
 //!              | '(' 'axiom' axiom ')'
 //!              | '(' 'set-option' option ')'                      an option (below)
@@ -116,6 +119,11 @@
 //! declares, of one sort that is neither polymorphic nor a function sort. As in SMT-LIB, the sort parameters of a
 //! datatype are named by `par`, and its fields refer to them by name, never as `@(n)`; the parser replaces the `i`th
 //! parameter by `@(i)`.
+//!
+//! `(declare-sort Name n)` is SMT-LIB's command: `Name` is an uninterpreted sort constructor of `n` arguments, so
+//! `(Name s1 .. sn)` is a sort, and every sort that is neither built in, a theory's nor a datatype must be declared
+//! this way. `(declare-ord-sort Name n)` declares one whose sorts are ordered too: `<`, `<=`, `>` and `>=` compare
+//! their values, as they do numbers. The order is total, as LF has it: the sorts of both are encoded as `Int`.
 //!
 //! A qualifier names its sort parameters with `par` too. A sort parameter named by `par` stays abstract in the body:
 //! it unifies only with itself.
@@ -164,5 +172,5 @@ pub use span::{Error, Result, Span};
 pub(crate) use task::is_hole;
 pub use task::{
     Axiom, ConstDecl, DataCtor, DataDecl, DefineFun, Item, ItemKind, KVarDecl, Padding, QualParam,
-    Qualifier, Scrape, Task, TaskOption, parse,
+    Qualifier, Scrape, SortDecl, Task, TaskOption, parse,
 };

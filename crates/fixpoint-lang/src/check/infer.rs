@@ -83,7 +83,8 @@ impl ItemCx<'_> {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => self.numbers(es),
             BinOp::Mod => self.all_of(es, Sort::INT),
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                self.numbers(es)?;
+                let sort = self.fresh_ord_var();
+                self.all_of(es, sort)?;
                 Ok(Sort::BOOL)
             }
             BinOp::Eq | BinOp::Ne => {

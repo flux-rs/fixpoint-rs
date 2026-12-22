@@ -50,6 +50,8 @@ pub enum ItemKind {
     /// `(declare-datatype Name ((ctor (field sort)..)..))`, or with sort parameters
     /// `(declare-datatype Name (par (T..) ((ctor (field sort)..)..)))`.
     Datatype(DataDecl),
+    /// `(declare-sort Name n)` or `(declare-ord-sort Name n)`: an uninterpreted sort constructor of `n` arguments.
+    Sort(SortDecl),
     /// `(cut $k)`: `$k` must be cut, not eliminated.
     Cut(Ident),
     /// `(axiom ..)`
@@ -132,6 +134,17 @@ impl DataDecl {
     pub fn arity(&self) -> u32 {
         u32::try_from(self.params.len()).expect("fewer than 2^32 sort parameters")
     }
+}
+
+/// The declaration of an uninterpreted sort constructor.
+#[derive(Debug)]
+pub struct SortDecl {
+    /// The sort constructor.
+    pub name: Ident,
+    /// The number of arguments it takes.
+    pub arity: u32,
+    /// Whether its sorts are ordered, declared with `declare-ord-sort`: `<`, `<=`, `>` and `>=` compare their values.
+    pub ordered: bool,
 }
 
 /// A constructor of a datatype.
@@ -255,6 +268,8 @@ const USAGE: &[(Symbol, &str)] = &[
         sym::declare_datatype,
         "(declare-datatype Name ((ctor (field sort)..)..))",
     ),
+    (sym::declare_sort, "(declare-sort Name n)"),
+    (sym::declare_ord_sort, "(declare-ord-sort Name n)"),
     (sym::cut, "(cut $k)"),
     (sym::axiom, "(axiom e)"),
     (sym::set_option, "(set-option :name value)"),
@@ -327,6 +342,8 @@ impl<'a> Parser<'a> {
                 body: self.expr(body)?,
             }),
             (sym::declare_datatype, [name, dec]) => ItemKind::Datatype(self.datatype(name, dec)?),
+            (sym::declare_sort, [name, n]) => ItemKind::Sort(self.sort_decl(name, n, false)?),
+            (sym::declare_ord_sort, [name, n]) => ItemKind::Sort(self.sort_decl(name, n, true)?),
             (sym::cut, [k]) => ItemKind::Cut(self.kvar(k)?),
             (sym::axiom, [a]) => ItemKind::Axiom(self.axiom(a)?),
             (sym::set_option, [name, value]) => ItemKind::Option(self.option(name, value)?),
@@ -450,6 +467,24 @@ impl<'a> Parser<'a> {
             name,
             params,
             ctors,
+        })
+    }
+
+    /// The parts of `(declare-sort name n)`, or of `(declare-ord-sort name n)` if `ordered`.
+    fn sort_decl(&self, name: &SExpr, n: &SExpr, ordered: bool) -> Result<SortDecl> {
+        let name = self.ident(name)?;
+        if builtin(name.name).is_some() {
+            let msg = format!("`{name}` is a built-in sort");
+            return Err(Error::new(name.span, msg));
+        }
+        if is_hole(name.name) {
+            let msg = format!("a sort can't be named `{name}`: `?` starts a hole");
+            return Err(Error::new(name.span, msg));
+        }
+        Ok(SortDecl {
+            name,
+            arity: self.u32(n)?,
+            ordered,
         })
     }
 
@@ -601,6 +636,14 @@ impl fmt::Display for Item {
             }
             ItemKind::DefineFun(d) => write!(f, "{d}"),
             ItemKind::Datatype(d) => write!(f, "{d}"),
+            ItemKind::Sort(s) => {
+                let word = if s.ordered {
+                    "declare-ord-sort"
+                } else {
+                    "declare-sort"
+                };
+                write!(f, "({word} {} {})", s.name, s.arity)
+            }
             ItemKind::Cut(k) => write!(f, "(cut ${k})"),
             ItemKind::Axiom(a) => write!(f, "{a}"),
             ItemKind::Option(o) => write!(f, "(set-option {} {})", o.name(), o.value()),

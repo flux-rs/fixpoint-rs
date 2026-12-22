@@ -18,5 +18,7 @@ Where fixpoint-rs behaves differently from LF. **LF bug** marks what LF should f
 - **Qualifiers are sort-checked once.** Sort parameters are named (`par`) or inferred (`?a`), and a qualifier that
   doesn't sort is an error. LF checks each instance and silently drops ill-sorted ones, so a qualifier that never
   sorts is dead without a warning (three in LH's tests).
-- **Uninterpreted sorts are SMT sorts.** LF encodes them, type variables and function sorts as `Int`.
+- **Sorts are declared.** A sort that isn't built in, a theory's or a datatype must be declared, with its arity:
+  `(declare-sort S n)`, or `(declare-ord-sort S n)` for one whose values are compared with `<`, `<=`, `>` and `>=`.
+  LF takes any unknown name as a sort, of any arity. Both are encoded as `Int`, as LF does.
 - **`distinct` takes no function-sorted constants.** LF silently drops them, polymorphic ones included.

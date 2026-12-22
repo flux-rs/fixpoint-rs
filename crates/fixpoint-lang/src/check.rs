@@ -174,8 +174,8 @@ impl Context {
         }
     }
 
-    /// Declares the sort constructor `name`; `Err` with the existing one if `name` is already declared. Names that
-    /// are never declared are opaque ([`Context::lower_sort`]), so declare the others before lowering sorts.
+    /// Declares the sort constructor `name`; `Err` with the existing one if `name` is already declared. A name that
+    /// is never declared is an unknown sort ([`Context::lower_sort`]), so declare them all before lowering sorts.
     pub fn declare_sort_ctor(
         &mut self,
         name: Symbol,

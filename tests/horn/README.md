@@ -1,7 +1,8 @@
 # Horn regression tests
 
 `pos/` and `neg/` are the Horn tests of [liquid-fixpoint](https://github.com/ucsd-progsys/liquid-fixpoint) at commit
-`6e57b83`, under its license (`LICENSE`). We have changed them:
+`6e57b83`, under its license (`LICENSE`), and a few of our own, for what LF doesn't have: `pos/ord-sort`,
+`neg/ord-sort` and `pos/sort-params` declare sorts with `declare-sort` and `declare-ord-sort`. We have changed LF's:
 
 - Each file starts with a directive line (below).
 - The PLE tests (`ple*`) are removed, since PLE is out of scope (PLAN.md), and so is the `define` in
@@ -44,6 +45,11 @@
 - LF's bitvectors are written with SMT-LIB's names: `(_ BitVec 32)` for `(BitVec Size32)`, `((_ int_to_bv 32) x)`
   for `(int_to_bv32 x)`, `(ubv_to_int x)` for `(bv32_to_int x)`, `#x01` for `(lit "#x01" (BitVec Size8))`, and
   `((_ rotate_right 7) x)` for `(app (_ rotate_right 7) x)`. Curried calls of the `bv` functions are uncurried.
+- A sort that LF takes as uninterpreted because it doesn't know the name is declared, with SMT-LIB's `declare-sort`:
+  `(declare-sort MUnit 0)` in `pos/scrape01`. The generated corpus declares every such sort, LF's `num` and `Frac`
+  included, and with `declare-ord-sort` those whose values the query compares, as LF's sort checking has it. A sort
+  that LF applies to different numbers of arguments, as LH does its abstract refinements, `Pred`, and the sorts it
+  uses unapplied, is one sort per number of arguments: `Pred$2` for `Pred` applied to two.
 - `_` is reserved, as in SMT-LIB, so a variable named `_` is named `_$`.
 - A `forall` of a constraint binds its variable only, and its guard is an implication of its own:
   `(forall ((x Int)) (=> p c))` for LF's `(forall ((x Int) p) c)`, and `(forall ((x Int)) c)` where `p` is `(true)`.

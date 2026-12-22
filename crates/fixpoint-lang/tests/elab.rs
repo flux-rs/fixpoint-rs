@@ -140,7 +140,10 @@ fn integer_literals() {
 fn comparisons() {
     let cases = [("(< i 1)", "(< i 1)"), ("(>= 1 x)", "(>= 1 x)")];
     let errors = [
-        ("(< b 1)", "1:4: expected a number, found `Bool`"),
+        (
+            "(< b 1)",
+            "1:4: expected a number or an ordered sort, found `Bool`",
+        ),
         ("(> x i)", "1:6: cannot unify `Int` with `Real`"),
     ];
     check(&cases, &errors);

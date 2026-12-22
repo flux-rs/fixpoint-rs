@@ -860,7 +860,9 @@ fresh variables, and unification is on a union-find with an occurs check, by pla
 follow flux's rule (`SortVarVal` in flux's `rty/mod.rs`), not LF's (1.2): a variable may be numeric, which only `Int`
 or `Real` solves, and `Int` never mixes with `Real`. The environment has constants, constructors, selectors and
 testers, and takes theory signatures as input (S3 provides them; L4 connects the two). Parsed sorts are lowered to the
-context's; an undeclared sort name is an opaque constructor, as in LF.
+context's; a sort name that isn't built in, a theory's or a datatype's must be declared by `declare-sort` or
+`declare-ord-sort`, with its arity, where LF takes any unknown name as an opaque sort of any arity. A comparison
+(`<`, `<=`, `>`, `>=`) takes numbers or values of an ordered sort (`Domain::Ord`).
 
 *Refs:* LF `SortCheck.hs` from `unify1` on.
 *Accept:* unit tests for each rule: variables, structure, arities, the occurs check, rigid parameters and numbers.
@@ -900,9 +902,9 @@ Implement `Encoder` (and `Inspect`, once F5 is merged). Datatypes in dependency 
 - `((f x) y)` is a call of `f` when `f` is a global that takes two arguments, as in LF's `splitEApp`.
 - A definition applied in its own body, directly or not, is an error when encoded. Elaboration accepts it, since
   the name of a `define-fun` is in scope in its body; rejecting it there, with a span, would be better.
-- An opaque sort without arguments is an uninterpreted sort; an opaque sort applied to arguments is `Int`, as in
-  LF, since SMT-LIB has no parametric uninterpreted sorts a datatype could use. Theory sorts and functions are the
-  solver's (S3).
+- A declared sort, ordered or not, with or without arguments, is `Int`, as in LF: z3's C API has no parametric
+  uninterpreted sorts, and an ordered sort's comparisons are then `Int`'s, total, which is faster than z3's
+  `linear-order` and works in cvc5. Theory sorts and functions are the solver's (S3).
 - Function sorts, `lam` and applying a function-sorted value are `Unsupported` errors, until L6.
 
 *Refs:* LF `Smt/Interface.hs` for the preamble, `sortSmtSort` in `Types/Theories.hs`.

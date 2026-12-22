@@ -114,6 +114,12 @@ impl ItemCx<'_> {
         self.new_var(Domain::Numeric)
     }
 
+    /// A fresh unbound inference variable that only a sort whose values `<` compares may bind: `Int`, `Real` or an
+    /// ordered sort.
+    pub fn fresh_ord_var(&mut self) -> Sort {
+        self.new_var(Domain::Ord)
+    }
+
     /// A fresh unbound inference variable that only a `(_ BitVec n)` may bind.
     pub fn fresh_bitvec_var(&mut self) -> Sort {
         self.new_var(Domain::BitVec)

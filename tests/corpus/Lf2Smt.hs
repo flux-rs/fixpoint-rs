@@ -14,7 +14,7 @@ import           Data.Char                      (isDigit, isHexDigit)
 import           Data.Data                      (Data)
 import           Data.Generics                  (extM, extQ, extT, gmapM, gmapQ, gmapT, listify)
 import qualified Data.HashMap.Strict            as HM
-import           Data.List                      (isPrefixOf, nub, stripPrefix)
+import           Data.List                      (isPrefixOf, stripPrefix)
 import qualified Data.Map.Strict                as M
 import           Data.Maybe                     (fromMaybe, isJust)
 import qualified Data.Set                       as S
@@ -30,14 +30,13 @@ import qualified Language.Fixpoint.Horn.Types   as H
 import qualified Language.Fixpoint.Parse        as FP
 import qualified Language.Fixpoint.Types        as F
 
--- | Converts the query `src`, LF's Horn syntax, to ours; with `infer`, the sort variables of its qualifiers are holes.
--- `Left` says why it can't.
-lf2smt :: Bool -> FilePath -> String -> IO (Either String String)
-lf2smt infer file src = do
+-- | Converts the query `src`, LF's Horn syntax, to ours. `Left` says why it can't.
+lf2smt :: FilePath -> String -> IO (Either String String)
+lf2smt file src = do
   parsed <- try (evaluate (FP.doParse' (many itemP) file src))
   pure $ case parsed of
     Left err -> Left (show (err :: F.Error))
-    Right items -> itemsToSmt infer items
+    Right items -> itemsToSmt False items
 
 --------------------------------------------------------------------------------------------------------------------
 -- Reading
@@ -132,30 +131,27 @@ type Conv = Either String
 unsupported :: String -> Conv a
 unsupported = Left . ("unsupported: " ++)
 
--- | The query in our syntax. Without `--allowho`, LF drops the function-sorted parameters of kvars. LF's `distinct`
--- declares a constant, as `constant` does, which may declare it too, and makes it distinct from the other `distinct`
--- constants of its sort; here `declare-const` declares it, once, and our `distinct` items make them distinct, after
--- LF's last `distinct`. The sorts that LF takes as uninterpreted are declared first (`sortDecls`), each applied to one
--- number of arguments (`renameArities`). A qualifier the same as an earlier one but for its names is left out
--- (`uniqueQuals`). With `infer`, the sort variables of its qualifiers are holes.
+-- | The query in our syntax. LF's `distinct` declares a constant, as `constant` does, which may declare it too, and
+-- makes it distinct from the other `distinct` constants of its sort; here `declare-const` declares it, once, and our
+-- `distinct` items make them distinct, after LF's last `distinct`. The sorts that LF takes as uninterpreted are
+-- declared first (`sortDecls`). A qualifier the same as an earlier one but for its names is left out (`uniqueQuals`).
+-- With `infer`, the sort variables of its qualifiers are holes.
 itemsToSmt :: Bool -> [Item] -> Conv String
-itemsToSmt infer items00 = do
-  let items0 = numericSorts items00
-      items1 = if allowHo items0 then items0 else dropFunctionParams items0
+itemsToSmt infer items0 = do
+  items1 <- pruned (numericSorts items0)
   (items2, unpacked) <- rewriteUeqs items1
   when (unpacked && mentions unpackSym items1) $
     unsupported ("`" ++ F.symbolString unpackSym ++ "`, which `~~` needs, is a name in the query")
-  items3 <- renameArities ([ ICon unpackSym unpackSort | unpacked ] ++ items2)
+  (sorts, items3) <- sortDecls ([ ICon unpackSym unpackSort | unpacked ] ++ items2)
   items <- uniqueQuals infer items3
-  let constants = [ x | ICon x _ <- items ]
+  let constants = S.fromList [ x | ICon x _ <- items ]
       lastDis = last (Nothing : [ Just i | (i, IDis _ _) <- zip [0 :: Int ..] items ])
   out <- concat <$> sequence
     [ (++ [ show_ g | Just i == lastDis, g <- distinctGroups items ]) <$> keptItem constants it
     | (i, it) <- zip [0 ..] items ]
-  sorts <- sortDecls items
   pure (unlines (sorts ++ out))
   where
-    keptItem constants (IDis x _) | x `elem` constants = pure []
+    keptItem constants (IDis x _) | S.member x constants = pure []
     keptItem _ it = item infer it
 
 -- | The items with the type variables that LH marks numeric as `Int`, and those it marks fractional as `Real`. LH marks
@@ -166,7 +162,9 @@ itemsToSmt infer items00 = do
 -- sort parameters stay too, in its declaration: each application instantiates them, at `Int` where it is at such a
 -- type variable.
 numericSorts :: [Item] -> [Item]
-numericSorts items = [ numericIn (kept it) it | it <- items ]
+numericSorts items
+  | HM.null marks = items
+  | otherwise     = [ numericIn (kept it) it | it <- items ]
   where
     marks = HM.fromList [ (x, t) | ICon x t <- items, t `elem` [F.FNum, F.FFrac] ]
     kept (IVar as _) = foldr HM.delete marks as
@@ -174,7 +172,7 @@ numericSorts items = [ numericIn (kept it) it | it <- items ]
 
 -- | `a` with each sort `FObj x` that `marks` has as `num` as `Int`, and as `frac` as `Real`.
 numericIn :: Data a => HM.HashMap F.Symbol F.Sort -> a -> a
-numericIn marks = gmapT (numericIn marks) `extT` go
+numericIn marks = gmapT (numericIn marks) `extT` go `extT` (id :: F.Symbol -> F.Symbol)
   where
     go (F.FObj x) | Just t <- HM.lookup x marks = if t == F.FFrac then F.FReal else F.FInt
     go t = gmapT (numericIn marks) t
@@ -184,21 +182,20 @@ allowHo :: [Item] -> Bool
 allowHo items = not (null [ () | IOpt "--allowho" <- items ])
 
 -- | The `distinct` items of LF, as ours: the constants of each sort that isn't a function sort, if there are two or
--- more, in order. LF asserts the others distinct as nothing: no function, and a constant alone.
+-- more, in order, the sorts in the order they first come. LF asserts the others distinct as nothing: no function, and
+-- a constant alone.
 distinctGroups :: [Item] -> [SExpr]
-distinctGroups items = [ List (Atom "distinct" : (sym' <$> xs)) | (_, xs) <- groups, length xs > 1 ]
+distinctGroups items = [ List (Atom "distinct" : (sym' <$> groups M.! k)) | k <- nubOrd (fst <$> dis)
+                                                                       , length (groups M.! k) > 1 ]
   where
     dis = [ (show_ s, x) | IDis x t <- items, not (isFunctionSort t), Right s <- [sort Nothing t] ]
-    groups = foldl add [] dis
-    add gs (k, x) = case lookup k gs of
-      Just _  -> [ (k', if k' == k then xs ++ [x] else xs) | (k', xs) <- gs ]
-      Nothing -> gs ++ [(k, [x])]
+    groups = M.fromListWith (flip (++)) [ (k, [x]) | (k, x) <- dis ]
 
 item :: Bool -> Item -> Conv [String]
 item infer it = case it of
   IQual q -> one <$> qualifier infer q
   IVar as k -> one <$> var as k
-  ICstr c -> (\c' -> ["(constraint\n" ++ showCstr 1 c' ++ ")"]) <$> cstr c
+  ICstr c -> (\c' -> ["(constraint\n" ++ showCstr 1 c' ")"]) <$> cstr c
   IOpt o -> option' o
   ICon x t -> one . decl x <$> sort Nothing t
   IDis x t -> one . decl x <$> sort Nothing t
@@ -345,17 +342,21 @@ pred' (H.Reft e)   = (\e' -> List [e']) <$> expr e
 pred' (H.Var k es) = List . (Atom ('$' : F.symbolString k) :) <$> mapM expr es
 pred' (H.PAnd ps)  = List . (Atom "and" :) <$> mapM pred' ps
 
--- | Prints a constraint with one binder, hypothesis or conjunct per line.
-showCstr :: Int -> SExpr -> String
+-- | Prints a constraint with one binder, hypothesis or conjunct per line, as a difference string, which a constraint's
+-- depth, thousands of binders in LH's, doesn't make quadratic.
+showCstr :: Int -> SExpr -> ShowS
 showCstr depth c = case c of
-  List [Atom "and"] -> pad ++ "(and)"
-  List (Atom "and" : kids) -> pad ++ "(and\n" ++ joinLines (showCstr (depth + 1) <$> kids) ++ ")"
-  List [Atom "forall", bs, body] -> pad ++ "(forall " ++ show_ bs ++ "\n" ++ showCstr (depth + 1) body ++ ")"
-  List [Atom "=>", p, body] -> pad ++ "(=> " ++ show_ p ++ "\n" ++ showCstr (depth + 1) body ++ ")"
-  _ -> pad ++ show_ c
+  List [Atom "and"] -> pad . showString "(and)"
+  List (Atom "and" : kids) ->
+    pad . showString "(and\n" . joined (showCstr (depth + 1) <$> kids) . showChar ')'
+  List [Atom "forall", bs, body] ->
+    pad . showString "(forall " . shows_ bs . showChar '\n' . showCstr (depth + 1) body . showChar ')'
+  List [Atom "=>", p, body] ->
+    pad . showString "(=> " . shows_ p . showChar '\n' . showCstr (depth + 1) body . showChar ')'
+  _ -> pad . shows_ c
   where
-    pad = replicate (2 * depth) ' '
-    joinLines = foldr1 (\a b -> a ++ "\n" ++ b)
+    pad = showString (replicate (2 * depth) ' ')
+    joined = foldr1 (\a b -> a . showChar '\n' . b)
 
 -- | Whether LF's sort is a function sort as LF's `functionSort` has it: with sort parameters or arguments, so that a
 -- polymorphic constant is one too.
@@ -364,74 +365,83 @@ isFunctionSort = isJust . F.functionSort
 
 -- | The items without the parameters of kvars whose sort is a function sort, except self parameters, and without their
 -- arguments in the kvars' applications, as LF's `sanitizeWfC` and `dropDeadSubsts` drop them without `--allowho`.
-dropFunctionParams :: [Item] -> [Item]
-dropFunctionParams items = dropIn <$> items
+pruned :: [Item] -> Conv [Item]
+pruned items
+  | allowHo items = pure items
+  | otherwise     = pure (prune <$> items)
   where
-    keep = HM.fromList [ (H.hvName k, kept' k) | IVar _ k <- items ]
-    kept' k = [ i | (i, t) <- zip [0 ..] (H.hvArgs k), i < H.hvSelf k || not (isFunctionSort t) ]
-    kept k xs = [ x | (i, x) <- zip [0 :: Int ..] xs, i `elem` HM.lookupDefault [0 ..] k keep ]
-    dropIn (IVar as k) = IVar as k { H.hvArgs = kept (H.hvName k) (H.hvArgs k) }
-    dropIn (ICstr c) = ICstr (dropCstr c)
-    dropIn it = it
-    dropCstr (H.CAnd cs) = H.CAnd (dropCstr <$> cs)
-    dropCstr (H.All (H.Bind x t p m) c) = H.All (H.Bind x t (dropPred p) m) (dropCstr c)
-    dropCstr (H.Head p m) = H.Head (dropPred p) m
-    dropPred (H.Var k es) = H.Var k (kept k es)
-    dropPred (H.PAnd ps) = H.PAnd (dropPred <$> ps)
-    dropPred p = p
+    masks = HM.fromList [ (H.hvName k, mask k) | IVar _ k <- items ]
+    mask k = [ i < H.hvSelf k || not (isFunctionSort t) | (i, t) <- zip [0 ..] (H.hvArgs k) ]
+    kept k xs = maybe xs (\m -> [ x | (True, x) <- zip m xs ]) (HM.lookup k masks)
+    prune (IVar as k) = IVar as k { H.hvArgs = kept (H.hvName k) (H.hvArgs k) }
+    prune (ICstr c) = ICstr (pruneCstr c)
+    prune it = it
+    pruneCstr (H.CAnd cs) = H.CAnd (pruneCstr <$> cs)
+    pruneCstr (H.All (H.Bind x t p m) c) = H.All (H.Bind x t (prunePred p) m) (pruneCstr c)
+    pruneCstr (H.Head p m) = H.Head (prunePred p) m
+    prunePred (H.Var k es) = H.Var k (kept k es)
+    prunePred (H.PAnd ps) = H.PAnd (prunePred <$> ps)
+    prunePred p = p
 
 --------------------------------------------------------------------------------------------------------------------
 -- Sort declarations
 --------------------------------------------------------------------------------------------------------------------
 
 -- | The declarations of the sorts that LF takes as uninterpreted, those that `sort` writes by a name that isn't built
--- in, a theory's or a datatype's, as `(declare-ord-sort S n)`: LF's sort checking lets a comparison, `<`, `<=`, `>` or
--- `>=`, take the values of any of them, as it encodes them all as `Int`. A sort applied to different numbers of
--- arguments, which LF allows, can't be declared.
-sortDecls :: [Item] -> Conv [String]
-sortDecls items = mapM decl (nub (fst <$> ctors))
-  where
-    datatypes = [ F.symbolString (F.symbol tc) | IData (F.DDecl tc _ _) <- items ]
-    builtin = ["Int", "Bool", "Real", "String", "int", "bool", "real"]
-    ctors = nub [ c | c@(x, _) <- concatMap sortCtors (sortsIn items), x `notElem` builtin ++ datatypes ]
-    decl x = case [ n | (y, n) <- ctors, y == x ] of
-      [n] -> pure ("(declare-ord-sort " ++ x ++ " " ++ show n ++ ")")
-      _   -> unsupported ("sort `" ++ x ++ "` applied to different numbers of arguments")
-
--- | The items with each sort constructor that they apply to different numbers of arguments, which LF allows, as one
--- of its own for each number: `Pred` applied to two arguments as `Pred$2`. LF's sort checking never unifies two of
--- them, and its encoding makes them all `Int`. LH's abstract refinements, `Pred`, take any number of arguments, and LH
--- uses some sort constructors unapplied, as the arguments of others.
-renameArities :: [Item] -> Conv [Item]
-renameArities items = do
-  let ctors = nub (concatMap sortCtors (sortsIn items))
-      names = nub (fst <$> ctors) ++ [ F.symbolString (F.symbol tc) | IData (F.DDecl tc _ _) <- items ]
-      over = nub [ x | (x, n) <- ctors, (y, m) <- ctors, x == y, n /= m ]
-      clashes = [ x | x <- over, (y, n) <- ctors, x == y, arityName x n `elem` names ]
+-- in, a theory's or a datatype's, as `(declare-ord-sort S n)`, in the order they first come, and the items with each
+-- sort constructor that they apply to different numbers of arguments, which LF allows, as one of its own for each
+-- number: `Pred` applied to two arguments as `Pred$2`. LF's sort checking lets a comparison, `<`, `<=`, `>` or `>=`,
+-- take the values of any of them, as it encodes them all as `Int`, and it never unifies two of `Pred`'s. LH's
+-- abstract refinements, `Pred`, take any number of arguments, and LH uses some sort constructors unapplied, as the
+-- arguments of others. A kvar's sort parameters are its own, not declared ones.
+sortDecls :: [Item] -> Conv ([String], [Item])
+sortDecls items = do
+  let uses = nubOrd (concatMap itemUses items)
+      datatypes = S.fromList [ F.symbolString (F.symbol tc) | IData (F.DDecl tc _ _) <- items ]
+      builtin = S.fromList ["Int", "Bool", "Real", "String", "int", "bool", "real"]
+      arities = M.fromListWith (+) [ (x, 1 :: Int) | (x, _) <- uses ]
+      over = M.keysSet (M.filter (> 1) arities)
+      names = M.keysSet arities <> datatypes
+      clashes = [ x | (x, n) <- uses, S.member x over, S.member (arityName x n) names ]
+      name (x, n) = if S.member x over then arityName x n else x
+      decl u = "(declare-ord-sort " ++ name u ++ " " ++ show (snd u) ++ ")"
   mapM_ (\x -> unsupported ("sort `" ++ x ++ "` at several arities, whose names for them are taken")) (take 1 clashes)
-  pure (renameIn over items)
+  pure ( [ decl u | u@(x, _) <- uses, not (S.member x (builtin <> datatypes)) ]
+       , if S.null over then items else renameIn over items )
+  where
+    itemUses (IVar as k) = [ u | u@(x, _) <- concatMap sortCtors (H.hvArgs k), x `notElem` (F.symbolString <$> as) ]
+    itemUses it = concatMap sortCtors (sortsIn it)
 
 -- | The name of the sort constructor `x` applied to `n` arguments, if `x` is applied to different numbers.
 arityName :: String -> Int -> String
 arityName x n = x ++ "$" ++ show n
 
 -- | `a` with the sort constructors named in `over` named for their numbers of arguments.
-renameIn :: Data a => [String] -> a -> a
-renameIn over = gmapT (renameIn over) `extT` go
+renameIn :: Data a => S.Set String -> a -> a
+renameIn over = gmapT (renameIn over) `extT` go `extT` (id :: F.Symbol -> F.Symbol)
   where
     go t = case F.unFApp t of
       [F.FFunc a b] -> F.FFunc (go a) (go b)
       [F.FAbs i a] -> F.FAbs i (go a)
       h : args -> foldl F.FApp (renameHead (length args) h) (go <$> args)
       [] -> t
-    renameHead n (F.FObj x) | F.symbolString x `elem` over = F.FObj (F.symbol (arityName (F.symbolString x) n))
-    renameHead n (F.FTC c) | tyconText c `elem` over = F.FTC (tycon (arityName (tyconText c) n))
+    renameHead n (F.FObj x) | S.member (F.symbolString x) over = F.FObj (F.symbol (arityName (F.symbolString x) n))
+    renameHead n (F.FTC c) | S.member (tyconText c) over = F.FTC (tycon (arityName (tyconText c) n))
     renameHead _ h = h
     tycon = F.symbolFTycon . F.dummyLoc . F.symbol
 
--- | The sorts in `a`, outermost only.
+-- | The sorts in `a`, outermost only, not going into symbols.
 sortsIn :: Data a => a -> [F.Sort]
-sortsIn = (concat . gmapQ sortsIn) `extQ` (\t -> [t :: F.Sort])
+sortsIn = (concat . gmapQ sortsIn) `extQ` (\t -> [t :: F.Sort]) `extQ` (const [] :: F.Symbol -> [F.Sort])
+
+-- | The distinct elements of a list, in the order they first come.
+nubOrd :: Ord a => [a] -> [a]
+nubOrd = go S.empty
+  where
+    go _ [] = []
+    go seen (x : xs)
+      | S.member x seen = go seen xs
+      | otherwise       = x : go (S.insert x seen) xs
 
 -- | The sort constructors that `sort` writes by name in `t`, with the number of arguments of each application.
 sortCtors :: F.Sort -> [(String, Int)]
@@ -559,8 +569,12 @@ symbolsIn = (concat . gmapQ symbolsIn) `extQ` (\s -> [s :: F.Symbol]) `extQ` (co
 data SExpr = Atom String | List [SExpr]
 
 show_ :: SExpr -> String
-show_ (Atom a)  = a
-show_ (List xs) = "(" ++ unwords (show_ <$> xs) ++ ")"
+show_ e = shows_ e ""
+
+shows_ :: SExpr -> ShowS
+shows_ (Atom a)        = showString a
+shows_ (List [])       = showString "()"
+shows_ (List (x : xs)) = showChar '(' . shows_ x . foldr (\y r -> showChar ' ' . shows_ y . r) (showChar ')') xs
 
 sym' :: F.Symbol -> SExpr
 sym' = Atom . atomText

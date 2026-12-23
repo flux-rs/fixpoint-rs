@@ -28,10 +28,9 @@
 - A qualifier names its sort parameters with `par`, as a datatype does: `(qualif Q (par (T0) ((v T0) (xs (List
   T0)))) e)` for LF's `(qualif Q ((v @(0)) (xs (List @(0)))) e)`. The generated LH corpus writes them as holes
   instead, `((v ?0) (xs (List ?0)))`, which are inferred from the body, as LF checks each instance of a qualifier
-  and drops those that don't sort, where a sort parameter named by `par` is abstract (`fq2horn`'s LH conversion,
-  or `fq2horn --smt --infer`). The generated corpus leaves out a qualifier that is the same as an earlier one but
-  for its name and the names of its parameters: LH writes a qualifier again under another name for each module that
-  has it, so Base's 822 qualifiers are 202.
+  and drops those that don't sort, where a sort parameter named by `par` is abstract. The generated corpus leaves
+  out a qualifier that is the same as an earlier one but for its name and the names of its parameters: LH writes a
+  qualifier again under another name for each module that has it, so Base's 822 qualifiers are 202.
 - LF's `(distinct x sort)` declares `x`, as `constant` does, and makes it distinct from the other `distinct`
   constants of its sort, unless the sort is a function sort (polymorphic ones included). Here `x` is declared by one
   `declare-const`, even if a `constant` declares it too, and the `distinct` constants of each sort that isn't a
@@ -49,12 +48,12 @@
   for `(int_to_bv32 x)`, `(ubv_to_int x)` for `(bv32_to_int x)`, `#x01` for `(lit "#x01" (BitVec Size8))`, and
   `((_ rotate_right 7) x)` for `(app (_ rotate_right 7) x)`. Curried calls of the `bv` functions are uncurried.
 - A sort that LF takes as uninterpreted because it doesn't know the name is declared, with SMT-LIB's `declare-sort`:
-  `(declare-sort MUnit 0)` in `pos/scrape01`. The generated corpus declares every such sort, LF's `num` and `Frac`
-  included, with `declare-ord-sort`, as LF's sort checking lets `<`, `<=`, `>` and `>=` compare the values of any of
-  them: a kvar's sort parameter instantiated at one that weren't ordered couldn't take a qualifier that compares
-  values of the parameter's sort. A sort that LF applies to different numbers of arguments, as LH does its abstract
-  refinements, `Pred`, and the sorts it uses unapplied, is one sort per number of arguments: `Pred$2` for `Pred`
-  applied to two.
+  `(declare-sort MUnit 0)` in `pos/scrape01`. The generated corpus declares every such sort with `declare-ord-sort`,
+  as LF's sort checking lets `<`, `<=`, `>` and `>=` compare the values of any of them: a kvar's sort parameter
+  instantiated at one that weren't ordered couldn't take a qualifier that compares values of the parameter's sort. A
+  kvar's own sort parameters aren't declared. A sort that LF applies to different numbers of arguments, as LH does
+  its abstract refinements, `Pred`, and the sorts it uses unapplied, is one sort per number of arguments: `Pred$2`
+  for `Pred` applied to two.
 - `_` is reserved, as in SMT-LIB, so a variable named `_` is named `_$`.
 - A `forall` of a constraint binds its variable only, and its guard is an implication of its own:
   `(forall ((x Int)) (=> p c))` for LF's `(forall ((x Int) p) c)`, and `(forall ((x Int)) c)` where `p` is `(true)`.

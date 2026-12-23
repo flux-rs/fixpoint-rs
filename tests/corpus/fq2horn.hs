@@ -3,13 +3,12 @@ LF's `.smt2` syntax, the one flux writes; and rewrites a Horn query, flux's or L
 
 Usage: fq2horn FILE.fq            writes the Horn query to stdout
        fq2horn FILE.fq LF OUT     writes the Horn query to LF, and in our syntax to OUT, from the query in memory,
-                                  with the sort variables of qualifiers as holes, as `--smt --infer` would from LF,
-                                  and with the kvars' sort parameters, which LF lacks; if it can't be written in ours,
-                                  LF is written and the exit code is 4
+                                  with the sort variables of qualifiers as holes, and with the kvars' sort
+                                  parameters, which LF lacks; if it can't be written in ours, LF is written and the
+                                  exit code is 4
        fq2horn --flags FILE.fq    prints, one per line, the LF flags of the options LH solved FILE with
-       fq2horn --smt IN OUT [DIRECTIVE] [--infer]
-                                  writes the Horn query IN in our syntax to OUT, with `;@ DIRECTIVE` first if given;
-                                  with `--infer`, the sort variables of qualifiers are holes, as for LH's queries. A
+       fq2horn --smt IN OUT [DIRECTIVE]
+                                  writes the Horn query IN in our syntax to OUT, with `;@ DIRECTIVE` first if given. A
                                   form it doesn't convert is an error (exit 2)
 
 The query is read from FILE.bfq, which LH saves beside FILE.fq, if it is there: LF's `.fq` printer and parser don't
@@ -120,14 +119,14 @@ main = do
   args <- getArgs
   case args of
     ["--flags", file]         -> readFile file >>= run (pure . unlines) . flagsOf
-    "--smt" : src : dst : more -> smt src dst (filter (/= "--infer") more) ("--infer" `elem` more)
+    "--smt" : src : dst : more -> smt src dst more
     [file]                    -> withQuery file (fmap (uncurry render))
     [file, lf, out]           -> withQuery file (>>= both file lf out)
     _                         -> die 2 usage
   where
     run k = either failed (\flags -> k flags >>= putStr)
     withQuery file k = readFile file >>= \src -> run (k . horn file src) (flagsOf src)
-    usage = "usage: fq2horn [--flags] FILE.fq | fq2horn FILE.fq LF OUT | fq2horn --smt IN OUT [DIRECTIVE] [--infer]"
+    usage = "usage: fq2horn [--flags] FILE.fq | fq2horn FILE.fq LF OUT | fq2horn --smt IN OUT [DIRECTIVE]"
 
 -- | Writes the Horn query of `file`, given with its flags, to `lf`, and in our syntax to `out`.
 both :: FilePath -> FilePath -> FilePath -> ([String], Horn) -> IO String
@@ -154,14 +153,13 @@ items flags (Horn quals vars cons dis defs dat kuts cstr tyvars) = concat
 writeUtf8 :: FilePath -> String -> IO ()
 writeUtf8 path text = withFile path WriteMode (\o -> hSetEncoding o utf8 >> hPutStr o text)
 
--- | Converts the Horn query `src` to ours, as `dst`, with `;@ directive` first if one is given; with `infer`, the sort
--- variables of qualifiers are holes, as for LH's queries.
-smt :: FilePath -> FilePath -> [String] -> Bool -> IO ()
-smt src dst directive infer = do
+-- | Converts the Horn query `src` to ours, as `dst`, with `;@ directive` first if one is given.
+smt :: FilePath -> FilePath -> [String] -> IO ()
+smt src dst directive = do
   h <- openFile src ReadMode
   hSetEncoding h utf8
   text <- hGetContents h
-  result <- lf2smt infer src text
+  result <- lf2smt src text
   case (result, directive) of
     (Left err, _)    -> hPutStrLn stderr (src ++ ": " ++ err) >> exitWith (ExitFailure 2)
     (Right out, [])  -> writeUtf8 dst out

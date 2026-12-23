@@ -156,9 +156,11 @@ elaborated, each sort parameter gets the smallest domain (`Numeric`, `Ord`, `Bit
 applications instantiate it at: a qualifier's sort parameter matches it if its own domain contains that one, so
 qualifier matching runs once per kvar, against the declared sorts, and a candidate is encoded at each application's
 instance: `Encoder::qual` takes it, and instantiates the kvar's sort parameters in the sorts the qualifier's are
-bound to. A solution by elimination equates the arguments of one application with those of another, so the
-frontend cuts a kvar whose applications instantiate its sort parameters at sorts encoded differently. Sorts that are
-all encoded as `Int` (`Int` and the declared sorts) are encoded alike, which is LF's encoding of all instances.
+bound to. Elimination solves a kvar with its heads' cubes, and a head at an instance gives a cube at that
+instance, so `Partition` cuts a kvar whose live applications have different instances (`Lang::Inst: Eq`): its
+solution must be a formula at the kvar's sort parameters. LF mixes the cubes of all instances instead, which can
+give a solution that doesn't sort-check (`v || v = 5` at `a`), and which z3 accepts only by coercing `Bool` to
+`Int`. Sorts encoded alike, such as two declared sorts, are different instances too.
 
 Rules that follow:
 

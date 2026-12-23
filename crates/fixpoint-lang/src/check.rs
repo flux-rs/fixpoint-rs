@@ -81,10 +81,6 @@ pub struct Context {
 struct KVarInstances {
     /// For each sort parameter, the smallest domain of the sorts it is instantiated at.
     domains: Vec<Domain>,
-    /// The first instance, with its sorts as they are encoded ([`Context::encoded_alike`]).
-    encoded: Vec<Sort>,
-    /// Whether every instance is encoded as the first is.
-    alike: bool,
 }
 
 /// The state of elaborating one item (a definition, qualifier, axiom or constraint): inference, the scope, and what

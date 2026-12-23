@@ -214,22 +214,15 @@ impl ItemCx<'_> {
     /// parameters at.
     fn record_kvar_inst(&mut self, kvar: core::KVarId, inst: &[Sort]) {
         let domains: Vec<Domain> = inst.iter().map(|&sort| self.domain_of(sort)).collect();
-        let encoded: Vec<Sort> = inst.iter().map(|&sort| self.encoded_alike(sort)).collect();
         match self.kvar_instances.entry(kvar) {
             Entry::Occupied(mut entry) => {
                 let insts = entry.get_mut();
                 for (d, new) in insts.domains.iter_mut().zip(domains) {
                     *d = d.join(new);
                 }
-                insts.alike &= insts.encoded == encoded;
             }
             Entry::Vacant(entry) => {
-                let alike = true;
-                entry.insert(KVarInstances {
-                    domains,
-                    encoded,
-                    alike,
-                });
+                entry.insert(KVarInstances { domains });
             }
         }
     }

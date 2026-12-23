@@ -42,9 +42,10 @@ when it solves the Horn query. In LF's `.fq` an environment is a set of binders,
   itself; a substitution of a name that isn't a parameter means nothing, and is dropped;
 * a symbol that isn't plain is encoded, as LF's `.fq` printer does it, as `GHC.Internal.Tuple.()` is
   `GHC.Internal.Tuple.$40$$41$`, but LF's list constructor `[]`, which its printer writes as `list`;
-* an uninterpreted sort applied to sorts, `(m a)`, as of a rigid type variable `m` of LH, is a sort constructor's,
-  `(Obj$m a)`, and real multiplication and division, `*.` and `/.`, are `*` and `/`, which LF takes as real ones on
-  fractional operands, as LF's Horn parser reads neither;
+* in LF's Horn syntax, an uninterpreted sort applied to sorts, `(m a)`, as of a rigid type variable `m` of LH, is a
+  sort constructor's, `(Obj$m a)`, as LF's Horn parser reads an uninterpreted sort only alone; ours writes `(m a)`,
+  with `m` a sort constructor (see `sortDecls` in `Lf2Smt.hs`). Real multiplication and division, `*.` and `/.`, are
+  `*` and `/`, which LF takes as real ones on fractional operands, as LF's Horn parser reads neither;
 * a type variable `a` of LH that a class constraint makes numeric, which LH marks with a binder named `a` of sort
   `num` or `frac`, is also a constant of that sort, as LF's Horn reader renames a kvar's parameters, and LF looks
   the binder up by name to check `v >= 0` for a `v` of sort `a`. In ours, such an `a` is `Int`, or `Real` if
@@ -56,9 +57,9 @@ when it solves the Horn query. In LF's `.fq` an environment is a set of binders,
   qualifiers of every kvar, but if of a function sort, which LF's Horn syntax can't write as a binder's;
 * LF's names of string literals, `lit$..`, aren't declared, as `sanitize` declares them from the literals;
 * PLE's items, `define`, `match` and `expand`, and local rewrites are dropped, as nothing reads them without PLE;
-* a sort variable applied to sorts, as in LH's `len :: f a -> Int`, written `(@(1) @(0))`, can be written neither in
-  LF's Horn syntax nor in ours: each becomes a fresh sort variable of its own, so `len` takes any sort. This
-  generalizes the query. Whether LF's verdict stays the same is for the caller to check;
+* a sort variable applied to sorts, as in LH's `len :: f a -> Int`, written `(@(1) @(0))`, can't be written in LF's
+  Horn syntax: there, each becomes a fresh sort variable of its own, so `len` takes any sort, which generalizes the
+  query. Ours writes it as `(par (A (B 1)) (func ((B A)) Int))`, a sort variable that is a sort constructor;
 * the kvars' type substitutions, `$k[@a:=int]`, which only change the sorts in qualifier instances, are dropped from
   the Horn query, which can't write them. In ours, each type variable that a kvar's substitutions instantiate, and
   that its sorts mention, is a sort parameter of the kvar, `(var $k (par (a) ..))`, which each application
@@ -361,8 +362,8 @@ convert allowHo fi kuts = do
       h = hornItems fi ks kuts [ xt | xt@(_, t) <- free, isFunctionSort t ]
       declared = HS.fromList (fst <$> hCons h)
       roots = [ xt | xt@(x, t) <- free, not (isFunctionSort t), not (HS.member x declared) ]
-  writable h
-  writable roots
+  writable (forLf h)
+  writable [ (x, erasedSort t) | (x, t) <- roots ]
   writablePaths ps
   let cstr = rootBinders (parseable roots) (constraints (HS.map safeSymbol globs) (parseablePaths ps))
   pure (parseable h { hVars = [], hTyVars = Map.empty }) { hVars = hVars h, hTyVars = hTyVars h, hCstr = cstr }
@@ -372,7 +373,7 @@ convert allowHo fi kuts = do
 hornItems :: F.FInfo () -> KEnv -> [F.KVar] -> [(F.Symbol, F.Sort)] -> Horn
 hornItems fi ks kuts free = Horn
   { hQuals = eraseQual . F.remakeQual <$> F.quals fi
-  , hVars  = eraseVar . kVar <$> sortOn (H.hvName . kVar) (HM.elems ks)
+  , hVars  = kVar <$> sortOn (H.hvName . kVar) (HM.elems ks)
   , hCons  = nubOn fst (constants (F.gLits fi) ++ numericObjs fi ++ free)
   , hDis   = constants (F.dLits fi)
   , hDefs  = eraseEqn <$> defs
@@ -413,7 +414,6 @@ parseableExpr e = case gmapT parseable e of
   e'                     -> e'
 
 parseableSort :: F.Sort -> F.Sort
-parseableSort (F.FApp (F.FObj m) t) = F.FApp (parseableSort (objSort m)) (parseableSort t)
 parseableSort (F.FObj x)            = F.FObj (safeSymbol x)
 parseableSort (F.FTC c)             = F.FTC (safeTycon c)
 parseableSort t                     = mapChildren parseableSort t
@@ -422,8 +422,9 @@ parseableSort t                     = mapChildren parseableSort t
 parseablePaths :: Paths -> Paths
 parseablePaths (Paths hbinds heads) = Paths (parseable <$> hbinds) [ (path, parseable h) | (path, h) <- heads ]
 
+-- | Fails on a binder or head that LF's Horn syntax can't write, as `cstrLines` writes it.
 writablePaths :: Paths -> Conv ()
-writablePaths (Paths hbinds heads) = mapM_ writable (Map.elems hbinds) >> mapM_ (writable . snd) heads
+writablePaths (Paths hbinds heads) = mapM_ (writable . erasedBind) (Map.elems hbinds) >> mapM_ (writable . snd) heads
 
 -- | A symbol as LF's `.fq` printer writes it: as it is if it's plain, and else encoded, as `GHC.Internal.Tuple.()` is
 -- `GHC.Internal.Tuple.$40$$41$`. LF's Horn printer writes symbols as they are, which a `(` breaks.
@@ -438,9 +439,16 @@ safeTycon c
   | F.isListTC c = c
   | otherwise    = gmapT (mkT (fmap safeSymbol :: F.LocSymbol -> F.LocSymbol)) c
 
--- | The head of an uninterpreted sort `m` applied to sorts, `(m a)`, as of a rigid type variable `m` of LH, as a sort
--- constructor, `(Obj$m a)`, as LF's Horn parser reads an uninterpreted sort only alone. LF gives both the same SMT
--- sort, and unifies both alike.
+-- | `a` with each uninterpreted sort `m` applied to sorts, `(m a)`, as of a rigid type variable `m` of LH, as a sort
+-- constructor's, `(Obj$m a)`, as LF's Horn parser reads an uninterpreted sort only alone. LF gives both the same SMT
+-- sort, and unifies both alike. Ours writes `(m a)`.
+objSorts :: Data a => a -> a
+objSorts = gmapT objSorts `extT` go `extT` (id :: F.Symbol -> F.Symbol)
+  where
+    go (F.FApp (F.FObj m) t) = F.FApp (objSort m) (go t)
+    go t                     = mapChildren go t
+
+-- | The sort constructor `Obj$m` for the uninterpreted sort `m` (see `objSorts`).
 objSort :: F.Symbol -> F.Sort
 objSort m = F.fTyconSort (F.symbolFTycon (F.dummyLoc (F.symbol ("Obj$" <> F.symbolString m))))
 
@@ -751,21 +759,44 @@ eraseSorts ts
       | Just v <- lookup t fresh = v
       | otherwise                = mapChildren replace t
 
--- | The sort of a constant or binder, as LF's Horn syntax can write it, where `(func n ..)` binds `@(0)..@(n-1)`
--- and so can't name, inside, a variable that an outer `func` binds. Every `FAbs`, even inside a function's argument,
--- moves to the top, renamed apart: a rank-2 sort, as of a class's dictionary constructor, becomes rank-1, which
--- generalizes it. LF quantifies a symbol's negative sort variables, `@(-1)`, at each occurrence of the symbol, as if
--- `FAbs` bound them: they are bound at the top too, and so is a variable that is free under an `FAbs`, as LF's own
--- `.fq` printer and parser make it. Then the applied sort variables are erased, as `eraseSorts` does, and the
--- variables are numbered from 0.
+-- | The sort of a constant or binder, where `(func n ..)` binds `@(0)..@(n-1)` and so can't name, inside, a variable
+-- that an outer `func` binds. Every `FAbs`, even inside a function's argument, moves to the top, renamed apart: a
+-- rank-2 sort, as of a class's dictionary constructor, becomes rank-1, which generalizes it. LF quantifies a symbol's
+-- negative sort variables, `@(-1)`, at each occurrence of the symbol, as if `FAbs` bound them: they are bound at the
+-- top too, and so is a variable that is free under an `FAbs`, as LF's own `.fq` printer and parser make it. Then the
+-- variables are numbered from 0, in the order they first appear.
 symbolSort :: F.Sort -> F.Sort
 symbolSort t
-  | not (hasAbs t) && null (appliedIn t) && not (any (< 0) (varsIn t)) = t
-  | otherwise = poly (renumber (eraseSorts [dropAbs t]))
+  | not (hasAbs t) && not (any (< 0) (varsIn t)) = t
+  | otherwise = polySort (renumberOne (dropAbs t))
+
+-- | `symbolSort`'s sort as LF's Horn syntax can write it: with its applied sort variables erased, as `eraseSorts`
+-- does, and the variables numbered from 0 again.
+erasedSort :: F.Sort -> F.Sort
+erasedSort t
+  | null (appliedIn t) = t
+  | otherwise          = polySort (renumberOne (eraseOne (dropAbs t)))
+
+-- | `renumber` and `eraseSorts` of one sort.
+renumberOne, eraseOne :: F.Sort -> F.Sort
+renumberOne t = case renumber [t] of
+  [t'] -> t'
+  _    -> t
+eraseOne t = case eraseSorts [t] of
+  [t'] -> t'
+  _    -> t
+
+-- | The sort that binds the variables of `body`, numbered from 0, at the top.
+polySort :: F.Sort -> F.Sort
+polySort body
+  | n > 0     = F.mkPoly (n - 1) body
+  | otherwise = body
   where
-    poly [body] | n <- length (dedup (varsIn body)), n > 0 = F.mkPoly (n - 1) body
-    poly [body] = body
-    poly _      = t
+    n = length (dedup (varsIn body))
+
+-- | A binder of `symbolSort`'s sort with the sort as LF's Horn syntax can write it (see `erasedSort`).
+erasedBind :: H.Bind a -> H.Bind a
+erasedBind (H.Bind x t p a) = H.Bind x (erasedSort t) p a
 
 hasAbs :: F.Sort -> Bool
 hasAbs (F.FAbs _ _) = True
@@ -839,14 +870,31 @@ dedup = foldr (\x acc -> x : filter (/= x) acc) []
 
 -- | Prints each item on a line, and the constraint with a line per binder and head, indented under `and` only, so
 -- that a chain of binders doesn't drift right.
--- | The query's text, made as it is written: the fields are taken apart, so that what is written can go. The kvars'
--- declarations get the rewrites of `parseable` here, each distinct sort once.
+-- | The query's text, made as it is written: the fields are taken apart, so that what is written can go. It is the
+-- query as LF's Horn syntax can write it (see `forLf`); the constraint gets those rewrites in `cstrLines`, a binder
+-- and a head at a time. The kvars' declarations get the rewrites of `parseable` here, each distinct sort once.
 render :: [String] -> Horn -> String
-render flags (Horn quals vars cons dis defs dat kuts cstr _) =
+render flags h = case forLf h of
+  Horn quals vars cons dis defs dat kuts cstr _ ->
+    let sortTexts = Map.fromSet (oneLine . F.toHornSMT . objSorts . parseableSort)
+                                (Set.fromList (concatMap H.hvArgs vars))
+     in renderItems flags sortTexts quals vars cons dis defs dat kuts cstr
+
+-- | The query but its constraint as LF's Horn syntax can write it: the applied sort variables of the constants' and
+-- kvars' sorts erased (`erasedSort`, `eraseVar`), and the applied uninterpreted sorts as sort constructors
+-- (`objSorts`). The kvars' sorts get `objSorts` in `render`.
+forLf :: Horn -> Horn
+forLf h = (objSorts h { hVars = [], hCstr = H.CAnd [], hCons = erased <$> hCons h, hDis = erased <$> hDis h })
+            { hVars = eraseVar <$> hVars h, hCstr = hCstr h }
+  where
+    erased (x, t) = (x, erasedSort t)
+
+renderItems :: [String] -> Map.Map F.Sort String -> [F.Qualifier] -> [H.Var ()] -> [(F.Symbol, F.Sort)]
+            -> [(F.Symbol, F.Sort)] -> [F.Equation] -> [F.DataDecl] -> [F.KVar] -> H.Cstr () -> String
+renderItems flags sortTexts quals vars cons dis defs dat kuts cstr =
   unlines (map oneLine before ++ (varLine sortText <$> vars) ++ map oneLine after ++ ["(constraint"]
            ++ cstrLines 1 ")" cstr)
   where
-    sortTexts = Map.fromSet (oneLine . F.toHornSMT . parseableSort) (Set.fromList (concatMap H.hvArgs vars))
     sortText t = sortTexts Map.! t
     before = [ many [P.text "fixpoint", P.text (show f)] | f <- flags ] ++ (F.toHornSMT <$> quals)
     after = concat
@@ -867,10 +915,12 @@ varLine sortText (H.HVar k ts n _) =
     self = if n == 1 then "" else " :self " ++ show n
 
 -- | The lines of a constraint, the last followed by the given closing parentheses: a line is written whole as it comes,
--- so the lines can be written out as they are made.
+-- so the lines can be written out as they are made. Its binders and heads are written as LF's Horn syntax can write
+-- them (see `forLf`).
 cstrLines :: Int -> String -> H.Cstr () -> [String]
-cstrLines d end (H.Head p _) = [indent d (oneLine (F.toHornSMT p)) ++ end]
-cstrLines d end (H.All b c)  = indent d ("(forall " ++ oneLine (F.toHornSMT b)) : cstrLines d (')' : end) c
+cstrLines d end (H.Head p _) = [indent d (oneLine (F.toHornSMT (objSorts p))) ++ end]
+cstrLines d end (H.All b c)  =
+  indent d ("(forall " ++ oneLine (F.toHornSMT (objSorts (erasedBind b)))) : cstrLines d (')' : end) c
 cstrLines d end (H.CAnd [])  = [indent d "(and)" ++ end]
 cstrLines d end (H.CAnd cs)  = indent d "(and" : andLines (d + 1) (')' : end) cs
 

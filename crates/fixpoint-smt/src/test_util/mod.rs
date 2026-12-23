@@ -157,13 +157,18 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
         Ok((a.eq(hy, nine)?, vec![]))
     })?;
     goals.push((t, "sat"));
-    // Lists at `Int`, with `nil` at its instance, and selectors and testers.
+    // Lists at `Int`, with `nil` at its instance, and selectors and testers, which are at the instance too.
     let nil_int = a.instantiate(nil, list_int)?;
+    let cons_int = a.instantiate(cons, list_int)?;
     let empty = a.app(nil_int, &[])?;
     let l1 = a.app(cons, &[one, empty])?;
     let h = a.app(head, &[l1])?;
     let tl = a.app(tail, &[l1])?;
-    let parts = [a.tester(cons, l1)?, a.eq(h, one)?, a.tester(nil, tl)?];
+    let parts = [
+        a.tester(cons_int, l1)?,
+        a.eq(h, one)?,
+        a.tester(nil_int, tl)?,
+    ];
     goals.push((a.and(&parts)?, "valid"));
     // Trees: `kids(node(leaf, nil))` is a leaf, and no forest contains itself.
     let lf = a.app(leaf, &[])?;
@@ -175,7 +180,12 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let g = a.app(grow, &[n, fo])?;
     goals.push((a.eq(fo, g)?, "unsat"));
     let xs = constant(a, "xs", list_int)?;
-    goals.push((a.tester(cons, xs)?, "sat"));
+    goals.push((a.tester(cons_int, xs)?, "sat"));
+    // A list of lists, which uses lists at a second instance, at which the tester is too.
+    let list_list = a.app_sort(*list, &[list_int])?;
+    let xss = constant(a, "xss", list_list)?;
+    let nil_list = a.instantiate(nil, list_list)?;
+    goals.push((a.tester(nil_list, xss)?, "sat"));
     // Rose trees: a branch is not a bud, and the children of a branch may be all buds.
     let bud = a.app(bud, &[])?;
     let buds = a.op(Op::ConstArray(roses, bud))?;

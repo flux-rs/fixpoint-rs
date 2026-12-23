@@ -63,6 +63,8 @@ pub(crate) enum TermKind {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Head {
     Fun(FunId),
+    /// The tester of a constructor, or of one at an instance. z3 takes `(_ is ctor)` as ambiguous once the datatype is
+    /// used at two instances, so z3's is printed with the instance's signature: `(_ is (ctor (fields) sort))`.
     Tester(FunId),
     /// A theory function, as `(as .. sort)` if a sort is given.
     Builtin(&'static str, Box<[u32]>, Option<SmtSort>),
@@ -94,8 +96,9 @@ pub(crate) enum FunKind {
     Building,
     Defined(Box<[TermId]>, SmtSort, TermId),
     Ctor(Box<[FunId]>),
-    /// A constructor at an instance of its datatype, printed `(as ctor sort)`; its symbol is the constructor's.
-    Instance(SmtSort),
+    /// A constructor at an instance of its datatype, printed `(as ctor sort)`, with the sorts of its fields at the
+    /// instance, for z3's tester (see [`Head::Tester`]); its symbol is the constructor's.
+    Instance(SmtSort, Box<[SmtSort]>),
     Selector(SmtSort),
 }
 
@@ -218,6 +221,25 @@ impl TermArena {
 
     fn intern_sort(&mut self, kind: SortKind) -> SmtSort {
         SmtSort(to_u32(self.sorts.insert_full(kind).0))
+    }
+
+    /// `s` with each sort parameter `$Ti` replaced by `args[i]`.
+    fn substitute(&mut self, s: SmtSort, args: &[SmtSort]) -> SmtSort {
+        let kind = match self.sort_kind(s).clone() {
+            SortKind::Param(i) => return args[i as usize],
+            SortKind::Builtin(name, indices, xs) => {
+                SortKind::Builtin(name, indices, self.substitute_all(&xs, args))
+            }
+            SortKind::Ctor(c, xs) => SortKind::Ctor(c, self.substitute_all(&xs, args)),
+            SortKind::Func(f, a, r) => {
+                SortKind::Func(f, self.substitute(a, args), self.substitute(r, args))
+            }
+        };
+        self.intern_sort(kind)
+    }
+
+    fn substitute_all(&mut self, sorts: &[SmtSort], args: &[SmtSort]) -> Box<[SmtSort]> {
+        sorts.iter().map(|&s| self.substitute(s, args)).collect()
     }
 
     fn symbol(&mut self, hint: &str, default: &str, sep: char) -> Box<str> {
@@ -505,16 +527,26 @@ impl SmtContext for TermArena {
         }
         let (symbol, kind) = self.fun(ctor);
         let instance = match (kind, self.sort_kind(sort)) {
-            (FunKind::Ctor(_), SortKind::Ctor(c, args)) => {
+            (FunKind::Ctor(selectors), SortKind::Ctor(c, args)) => {
                 let sort_ctor = &self.sort_ctors[*c as usize];
-                sort_ctor.ctors.contains(&ctor) && args.len() == sort_ctor.arity as usize
+                let ok = sort_ctor.ctors.contains(&ctor) && args.len() == sort_ctor.arity as usize;
+                ok.then(|| (symbol.clone(), selectors.clone(), args.clone()))
             }
-            _ => false,
+            _ => None,
         };
-        if !instance {
+        let Some((symbol, selectors, args)) = instance else {
             return Err(Error::NotAnInstance(symbol.to_string()));
-        }
-        self.funs.push((symbol.clone(), FunKind::Instance(sort)));
+        };
+        let fields = selectors.iter().map(|&sel| match self.fun(sel).1 {
+            FunKind::Selector(s) => s,
+            _ => unreachable!("a constructor's fields are selectors"),
+        });
+        let fields = fields.collect::<Vec<_>>();
+        let fields = fields
+            .into_iter()
+            .map(|s| self.substitute(s, &args))
+            .collect();
+        self.funs.push((symbol, FunKind::Instance(sort, fields)));
         let f = FunId(to_u32(self.funs.len() - 1));
         self.instances.insert((ctor, sort), f);
         Ok(f)

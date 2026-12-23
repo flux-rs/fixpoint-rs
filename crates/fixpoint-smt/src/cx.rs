@@ -100,7 +100,8 @@ pub trait SmtContext {
     fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term>;
     /// The constructor `ctor` at the instance `sort` of its datatype: `(as ctor sort)`.
     fn instantiate(&mut self, ctor: Self::Fun, sort: Self::Sort) -> Result<Self::Fun>;
-    /// `((_ is ctor) t)`.
+    /// `((_ is ctor) t)`, where `ctor` is a constructor of `t`'s datatype, or one at `t`'s sort, as
+    /// [`instantiate`](Self::instantiate) gives it, which a parametric datatype's tester must be for z3's text format.
     fn tester(&mut self, ctor: Self::Fun, t: Self::Term) -> Result<Self::Term>;
     /// A quantifier over `vars`, each given by hint and sort over sort parameters, as for
     /// [`declare_const`](Self::declare_const). `body` builds the body and multi-patterns over the bound variables,

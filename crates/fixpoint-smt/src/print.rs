@@ -12,7 +12,7 @@ use crate::arena::{
     for_each_child,
 };
 use crate::cx::{LitKind, Quantifier};
-use crate::{Error, Result};
+use crate::{Dialect, Error, Result};
 
 /// The terms that have a name in a solver session. Keep one per session (from `Default`), and pass it to every
 /// print.
@@ -196,7 +196,7 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
         let arena = self.arena;
         let as_sort = match head {
             Head::Fun(f) => match arena.fun(*f) {
-                (symbol, FunKind::Instance(s)) => {
+                (symbol, FunKind::Instance(s, _)) => {
                     write!(self.out, "(as {symbol}")?;
                     Some(s)
                 }
@@ -206,7 +206,7 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
                 }
             },
             Head::Tester(f) => {
-                write!(self.out, "(_ is {})", arena.fun(*f).0)?;
+                self.tester(*f)?;
                 None
             }
             Head::Builtin(name, indices, as_sort) => {
@@ -221,6 +221,26 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
         self.out.write_all(b" ")?;
         self.sort(*s)?;
         Ok(self.out.write_all(b")")?)
+    }
+
+    /// Writes the tester of `f`, a constructor or one at an instance: `(_ is ctor)`, or z3's `(_ is (ctor (fields)
+    /// sort))` for an instance (see [`Head::Tester`]).
+    fn tester(&mut self, f: FunId) -> Result<()> {
+        let arena = self.arena;
+        let (symbol, kind) = arena.fun(f);
+        let (FunKind::Instance(sort, fields), Dialect::Z3) = (kind, arena.dialect()) else {
+            return Ok(write!(self.out, "(_ is {symbol})")?);
+        };
+        write!(self.out, "(_ is ({symbol} (")?;
+        for (i, &s) in fields.iter().enumerate() {
+            if i > 0 {
+                self.out.write_all(b" ")?;
+            }
+            self.sort(s)?;
+        }
+        self.out.write_all(b") ")?;
+        self.sort(*sort)?;
+        Ok(self.out.write_all(b"))")?)
     }
 
     /// Writes a quantifier over `vars`.
@@ -346,7 +366,7 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
             FunKind::Unapplied(..)
             | FunKind::Building
             | FunKind::Ctor(_)
-            | FunKind::Instance(_)
+            | FunKind::Instance(..)
             | FunKind::Selector(_) => return Ok(()),
         }
         Ok(self.out.write_all(b")\n")?)

@@ -634,7 +634,13 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 cx.app(f, args)?
             }
             GlobalKind::Tester { datatype: dt, ctor } => {
-                let f = self.datatype(dt, span)?.1[ctor as usize].ctor;
+                let (sort_ctor, ctors) = self.datatype(dt, span)?;
+                let sort_ctor = *sort_ctor;
+                let mut f = ctors[ctor as usize].ctor;
+                if !sorts.is_empty() {
+                    let sort = cx.app_sort(sort_ctor, &sorts)?;
+                    f = cx.instantiate(f, sort)?;
+                }
                 cx.tester(f, args[0])?
             }
             GlobalKind::Define => {

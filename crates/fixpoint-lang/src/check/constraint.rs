@@ -7,12 +7,10 @@
 //! arguments bind: they are at the sorts of the kvar's parameters at that instance. An argument of a kvar at a
 //! polymorphic sort is passed whole, as any variable checked at a polymorphic sort is ([`super::infer`]).
 
-use std::collections::hash_map::Entry;
-
-use super::{Context, ItemCx, KVarInstances};
+use super::{Context, ItemCx};
 use fixpoint_core as core;
 
-use crate::ir::{Arena, Domain, FreeVar, Sort};
+use crate::ir::{Arena, FreeVar, Sort};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Constraint, ConstraintKind, Error, Ident, KVarApp, Result};
 
@@ -128,29 +126,8 @@ impl ItemCx<'_> {
     fn build_kvar_app(&mut self, app: &KVarApp) -> Result<core::Pred<Arena>> {
         let kvar = self.resolve_kvar(app.kvar)?;
         let args = app.args.iter().map(|e| self.build(e)).collect();
-        let inst = self.node_args(app.id).to_vec();
-        if !inst.is_empty() {
-            self.record_kvar_inst(kvar, &inst);
-        }
-        let inst = inst.into();
+        let inst = self.node_args(app.id).into();
         Ok(core::Pred::KVar(core::KVarApp { kvar, args, inst }))
-    }
-
-    /// Records `inst`, the instance of an application of `kvar`, in what its applications instantiate its sort
-    /// parameters at.
-    fn record_kvar_inst(&mut self, kvar: core::KVarId, inst: &[Sort]) {
-        let domains: Vec<Domain> = inst.iter().map(|&sort| self.domain_of(sort)).collect();
-        match self.kvar_instances.entry(kvar) {
-            Entry::Occupied(mut entry) => {
-                let insts = entry.get_mut();
-                for (d, new) in insts.domains.iter_mut().zip(domains) {
-                    *d = d.join(new);
-                }
-            }
-            Entry::Vacant(entry) => {
-                entry.insert(KVarInstances { domains });
-            }
-        }
     }
 }
 

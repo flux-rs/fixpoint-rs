@@ -10,14 +10,14 @@
 //! its own: it is checked whole, resolved, and built whole.
 
 use std::collections::hash_map::Entry;
-use std::mem;
 
 use fixpoint_core as core;
 use indexmap::IndexMap;
+use rustc_hash::FxHashMap;
 
 use super::{Context, ItemCx, sanitize};
 use crate::ir::{
-    self, Axiom, Binder, DataCtor, DefineFun, Domain, Field, Global, GlobalId, GlobalKind,
+    self, Arena, Axiom, Binder, DataCtor, DefineFun, Domain, Field, Global, GlobalId, GlobalKind,
     LocalVar, QualParam, Qualifier, Sort, SortCtorKind,
 };
 use crate::symbol::Symbol;
@@ -63,7 +63,6 @@ impl Context {
                 roots.push(cx.elab_constraint(c)?);
             }
         }
-        self.finish_kvar_insts();
         let root = self
             .cstr
             .and(roots)
@@ -72,6 +71,7 @@ impl Context {
             .cstr
             .finish(root)
             .expect("each constraint item is a tree");
+        set_kvar_domains(&mut self.arena, &constraint);
         Ok(ir::Task {
             arena: self.arena,
             qualifiers,
@@ -217,7 +217,7 @@ impl Context {
 
     /// Declares the kvar `k`: its signature in the arena, and the kvar in the constraint. Its sort parameters are
     /// the parameters of a binder around the sorts of its parameters, of any domain until its applications are
-    /// elaborated ([`Context::finish_kvar_insts`]).
+    /// elaborated ([`set_kvar_domains`]).
     fn declare_kvar(&mut self, k: &syntax::KVarDecl) -> Result<()> {
         let params = u32::try_from(k.sort_params.len()).expect("fewer than 2^32 sort parameters");
         let sorts = k
@@ -240,17 +240,6 @@ impl Context {
         let params = self.mk_domains(&vec![Domain::Any; k.sort_params.len()]);
         self.declare_kvar_sig(name, Binder::bind_with_vars(sorts, params));
         Ok(())
-    }
-
-    /// Sets the domain of each sort parameter of each kvar to the smallest with the sorts that its applications
-    /// instantiate it at, so that qualifiers match it as they would match those sorts; one that no application
-    /// instantiates stays [`Domain::Any`].
-    fn finish_kvar_insts(&mut self) {
-        for (kvar, insts) in mem::take(&mut self.kvar_instances) {
-            let name = self.cstr.kvar(kvar).name;
-            let params = self.mk_domains(&insts.domains);
-            self.set_kvar_params(name, params);
-        }
     }
 
     /// Marks the kvar `k` as cut.
@@ -373,4 +362,43 @@ fn span_in(d: &syntax::DataDecl, name: Symbol) -> Span {
         }
     }
     span
+}
+
+/// The kvar applications of `constraint`: those of its heads and of its guards.
+fn kvar_apps(constraint: &core::Constraint<Arena>) -> impl Iterator<Item = &core::KVarApp<Arena>> {
+    let heads = constraint.heads().map(|h| &constraint.head(h).pred);
+    let guards = constraint
+        .nodes()
+        .flat_map(|node| match constraint.kind(node) {
+            core::NodeKind::Implies { guards, .. } => guards.as_slice(),
+            _ => &[],
+        });
+    heads.chain(guards).filter_map(|pred| match pred {
+        core::Pred::KVar(app) => Some(app),
+        core::Pred::Expr(_) => None,
+    })
+}
+
+/// Sets the domain in `arena` of each sort parameter of each kvar to the smallest with the sorts that its
+/// applications in `constraint` instantiate it at, so that qualifiers match it as they would match those sorts; one
+/// that no application instantiates stays [`Domain::Any`].
+fn set_kvar_domains(arena: &mut Arena, constraint: &core::Constraint<Arena>) {
+    let mut domains: FxHashMap<core::KVarId, Vec<Domain>> = FxHashMap::default();
+    for app in kvar_apps(constraint).filter(|app| !app.inst.is_empty()) {
+        let new = app.inst.iter().map(|&sort| arena.domain_of(sort));
+        match domains.entry(app.kvar) {
+            Entry::Occupied(mut entry) => {
+                for (d, new) in entry.get_mut().iter_mut().zip(new) {
+                    *d = d.join(new);
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(new.collect());
+            }
+        }
+    }
+    for (kvar, domains) in domains {
+        let params = arena.mk_domains(&domains);
+        arena.set_kvar_params(constraint.kvar(kvar).name, params);
+    }
 }

@@ -47,7 +47,7 @@ mod theory;
 pub use encode::{ArenaEncoder, EncodeError};
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
 pub use sort::{
-    Domain, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst, SortVar,
+    Domain, InferVar, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst,
 };
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
 pub use theory::{Indexed, TheoryFun};

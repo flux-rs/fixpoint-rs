@@ -206,7 +206,7 @@ pub fn sort() -> impl Strategy<Value = Sort> {
         Just(()).prop_map(|()| mk_sort(SortKind::Bool)),
         Just(()).prop_map(|()| mk_sort(SortKind::Real)),
         Just(()).prop_map(|()| mk_sort(SortKind::String)),
-        (0..3u32).prop_map(|n| mk_sort(SortKind::Var(n))),
+        (0..3u32).prop_map(|n| mk_sort(SortKind::Param(n))),
         (1..=128u32).prop_map(|n| mk_sort(SortKind::BitVec(n))),
         ctor().prop_map(|c| mk_sort(SortKind::App(c, Vec::new()))),
     ];

@@ -75,7 +75,7 @@ fn push_apps<'a>(sort: &'a Sort, apps: &mut Vec<&'a Sort>) {
         | SortKind::Real
         | SortKind::String
         | SortKind::BitVec(_)
-        | SortKind::Var(_)
+        | SortKind::Param(_)
         | SortKind::KParam { .. } => return,
     };
     for arg in args.iter().rev() {
@@ -105,6 +105,6 @@ fn visit(apps: &Apps<'_>, d: Symbol, seen: &mut FxHashSet<Symbol>) {
 
 /// Whether `args` are `@(0)..@(params - 1)`.
 fn is_regular(args: &[Sort], params: u32) -> bool {
-    let is_var = |(arg, i): (&Sort, u32)| matches!(arg.kind, SortKind::Var(n) if n == i);
+    let is_var = |(arg, i): (&Sort, u32)| matches!(arg.kind, SortKind::Param(n) if n == i);
     args.len() == params as usize && args.iter().zip(0..).all(is_var)
 }

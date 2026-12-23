@@ -16,7 +16,7 @@
 //! result. A sort constructor, unlike in LF, is applied to all its arguments at once, a [`SortList`](ir::SortList),
 //! and [`ir::Arena::app`] checks their number. A polymorphic sort is a [`SortKind::Forall`], whose parameters
 //! `@(i)` are [`SortKind::Param`] in its body; using it means instantiating it with fresh inference variables
-//! ([`SortKind::Var`]), which unification binds. The variables stay in the arena's sorts, but no sort of the IR
+//! ([`SortKind::Infer`]), which unification binds. The variables stay in the arena's sorts, but no sort of the IR
 //! mentions them.
 //!
 //! Names are resolved by the context, in three namespaces: sort constructors, globals ([`Global`](ir::Global)) and
@@ -52,7 +52,7 @@ use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
 use crate::ir::{
-    self, Binder, Domain, GlobalId, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortVar,
+    self, Binder, Domain, GlobalId, InferVar, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{NodeId, Span};
@@ -93,7 +93,7 @@ pub struct ItemCx<'a> {
     /// The context of the task.
     cx: &'a mut Context,
     /// The classes of inference variables, and what each is bound to (see [`unify`]).
-    vars: InPlaceUnificationTable<SortVar>,
+    vars: InPlaceUnificationTable<InferVar>,
     /// The variables in scope where elaboration is.
     scope: scope::Scope,
     /// The holes the item writes, by name, in the order it first writes them.

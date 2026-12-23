@@ -58,7 +58,7 @@ pub enum SortKind {
         domain: Domain,
     },
     /// An inference variable, which unification may bind.
-    Var(SortVar),
+    Infer(InferVar),
     /// A sort constructor applied to its arguments, none for a sort such as an opaque `Obj`.
     App {
         /// The sort constructor.
@@ -87,12 +87,12 @@ pub enum SortKind {
 
 /// An inference variable of the elaboration of an item ([`ItemCx`](crate::check::ItemCx)), the key of its union-find.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SortVar(u32);
+pub struct InferVar(u32);
 
-impl SortVar {
+impl InferVar {
     /// The variable numbered `n`.
-    pub(crate) fn from_u32(n: u32) -> SortVar {
-        SortVar(n)
+    pub(crate) fn from_u32(n: u32) -> InferVar {
+        InferVar(n)
     }
 
     /// The number of the variable.
@@ -399,7 +399,7 @@ impl Arena {
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
             SortKind::Param(n) => write!(f, "@({n})"),
             SortKind::KParam { index, .. } => write!(f, "%({index})"),
-            SortKind::Var(SortVar(n)) => write!(f, "?{n}"),
+            SortKind::Infer(InferVar(n)) => write!(f, "?{n}"),
             SortKind::App { ctor, args } => self.fmt_app(f, ctor, args),
             SortKind::Func { arg, ret } => {
                 f.write_str("(func 0 (")?;

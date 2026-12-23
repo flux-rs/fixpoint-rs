@@ -622,8 +622,8 @@ pub(crate) fn is_hole(name: Symbol) -> bool {
     name.as_str().starts_with('?')
 }
 
-/// Replaces each of `params` in `sort` by its sort variable: the `i`th by `@(i)`. The sorts of a datatype's fields
-/// and of a qualifier's parameters name their sort parameters; a sort variable there is an error, `var_error`.
+/// Replaces each of `params` in `sort` by its sort parameter: the `i`th by `@(i)`. The sorts of a datatype's fields
+/// and of a qualifier's parameters name their sort parameters; an `@(n)` there is an error, `var_error`.
 fn bind_params(sort: &mut Sort, params: &[Ident], var_error: &str) -> Result<()> {
     match &mut sort.kind {
         SortKind::Int
@@ -632,14 +632,14 @@ fn bind_params(sort: &mut Sort, params: &[Ident], var_error: &str) -> Result<()>
         | SortKind::String
         | SortKind::BitVec(_)
         | SortKind::KParam(_) => Ok(()),
-        SortKind::Var(_) => Err(Error::new(sort.span, var_error)),
+        SortKind::Param(_) => Err(Error::new(sort.span, var_error)),
         SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
             Some(_) if !args.is_empty() => Err(Error::new(
                 sort.span,
                 format!("the sort parameter `{name}` takes no arguments"),
             )),
             Some(i) => {
-                sort.kind = SortKind::Var(u32::try_from(i).expect("fewer than 2^32 parameters"));
+                sort.kind = SortKind::Param(u32::try_from(i).expect("fewer than 2^32 parameters"));
                 Ok(())
             }
             None => args
@@ -654,7 +654,7 @@ fn bind_params(sort: &mut Sort, params: &[Ident], var_error: &str) -> Result<()>
 }
 
 /// Replaces the names of a kvar's sort parameters `params` in `sort` by [`SortKind::KParam`], marking in `used` those
-/// it finds. A sort variable `@(n)` there is a parameter of the polymorphic sort around it, and stays.
+/// it finds. An `@(n)` there is a parameter of the polymorphic sort around it, and stays.
 fn bind_kparams(sort: &mut Sort, params: &[Ident], used: &mut [bool]) -> Result<()> {
     match &mut sort.kind {
         SortKind::Int
@@ -662,7 +662,7 @@ fn bind_kparams(sort: &mut Sort, params: &[Ident], used: &mut [bool]) -> Result<
         | SortKind::Real
         | SortKind::String
         | SortKind::BitVec(_)
-        | SortKind::Var(_)
+        | SortKind::Param(_)
         | SortKind::KParam(_) => Ok(()),
         SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
             Some(_) if !args.is_empty() => Err(Error::new(

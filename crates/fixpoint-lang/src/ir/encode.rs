@@ -272,7 +272,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             SortKind::Forall { .. } => {
                 unreachable!("a polymorphic sort is the sort of a name, never inside one")
             }
-            SortKind::Var(_) => unreachable!("elaboration resolves inference variables"),
+            SortKind::Infer(_) => unreachable!("elaboration resolves inference variables"),
             SortKind::Param(n) | SortKind::KParam { index: n, .. } => match inst.get(n as usize) {
                 Some(&s) => s,
                 None => return Err(EncodeError::UnboundSortParam(n)),
@@ -326,7 +326,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             SortKind::Real => FieldSort::Real,
             SortKind::String => FieldSort::String,
             SortKind::Param(n) => FieldSort::Param(n),
-            SortKind::Var(_) => unreachable!("elaboration resolves inference variables"),
+            SortKind::Infer(_) => unreachable!("elaboration resolves inference variables"),
             SortKind::KParam { .. } => {
                 unreachable!("a kvar's sort parameter is only in the kvar's sorts")
             }
@@ -934,7 +934,7 @@ impl Arena {
             | SortKind::BitVec(_)
             | SortKind::Param(_)
             | SortKind::KParam { .. }
-            | SortKind::Var(_) => {}
+            | SortKind::Infer(_) => {}
         }
     }
 }

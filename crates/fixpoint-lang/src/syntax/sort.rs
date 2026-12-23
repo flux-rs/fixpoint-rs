@@ -29,14 +29,14 @@ pub enum SortKind {
     Real,
     /// `String`.
     String,
-    /// A sort variable `@(n)`: the `n`th parameter of the enclosing polymorphic sort, qualifier or datatype. In a
+    /// A sort parameter `@(n)`: the `n`th parameter of the enclosing polymorphic sort, qualifier or datatype. In a
     /// datatype or qualifier, the parser makes them from the names of the parameters, which `par` declares.
-    Var(u32),
+    Param(u32),
     /// The `n`th sort parameter of a kvar, which `par` declares: the parser makes them from their names in the sorts
     /// of the kvar's parameters. Unlike `@(n)` there, which is a parameter of the polymorphic sort around it, it
     /// stands for the sort that each application of the kvar instantiates it at.
     KParam(u32),
-    /// `(func params (args..) ret)`: a function from `args` to `ret`, polymorphic in the sort variables
+    /// `(func params (args..) ret)`: a function from `args` to `ret`, polymorphic in the sort parameters
     /// `@(0)..@(params - 1)`. With no `args`, a polymorphic constant of sort `ret`.
     Func {
         /// The number of sort parameters.
@@ -94,12 +94,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// An atom as a sort: a sort variable or a name.
+    /// An atom as a sort: a sort parameter or a name.
     fn sort_atom(&self, e: &SExpr) -> Result<SortKind> {
         match self.atom(e) {
             Some((AtomKind::SortVar, text)) => text[2..text.len() - 1]
                 .parse()
-                .map(SortKind::Var)
+                .map(SortKind::Param)
                 .map_err(|_| Error::new(e.span, format!("`{text}` is too large"))),
             Some((AtomKind::Symbol, _)) => {
                 let name = self.ident(e)?;
@@ -144,8 +144,8 @@ impl<'a> Parser<'a> {
 }
 
 impl Sort {
-    /// The sort written with the sort variable `@(i)` as `params[i]`, as in the fields of a datatype, whose
-    /// parameters are named, and a kvar's sort parameter `n` as `kparams[n]`; a variable past `params` is written
+    /// The sort written with the sort parameter `@(i)` as `params[i]`, as in the fields of a datatype, whose
+    /// parameters are named, and a kvar's sort parameter `n` as `kparams[n]`; a parameter past `params` is written
     /// `@(i)`, and a kvar's sort parameter past `kparams` `%(n)`.
     pub fn display_with<'s>(
         &'s self,
@@ -158,7 +158,7 @@ impl Sort {
             SortKind::Real => f.write_str("Real"),
             SortKind::String => f.write_str("String"),
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
-            SortKind::Var(n) => match params.get(*n as usize) {
+            SortKind::Param(n) => match params.get(*n as usize) {
                 Some(param) => write!(f, "{param}"),
                 None => write!(f, "@({n})"),
             },

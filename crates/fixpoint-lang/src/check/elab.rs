@@ -143,7 +143,7 @@ impl ItemCx<'_> {
         for id in mem::take(&mut self.int_lits) {
             let NodeSort { sort, span } = self.node_sorts[id];
             let resolved = self.resolve(sort);
-            if let SortKind::Var(_) = self.sort_kind(resolved) {
+            if let SortKind::Infer(_) = self.sort_kind(resolved) {
                 self.unify(sort, Sort::INT, span)?;
             }
         }
@@ -214,7 +214,7 @@ impl ItemCx<'_> {
     /// Whether `sort` has inference variables.
     pub(crate) fn has_vars(&self, sort: Sort) -> bool {
         match self.sort_kind(sort) {
-            SortKind::Var(_) => true,
+            SortKind::Infer(_) => true,
             _ => (self.children(sort).into_iter()).any(|child| self.has_vars(child)),
         }
     }

@@ -17,7 +17,7 @@
 use ena::unify::{UnifyKey, UnifyValue};
 
 use super::{Context, ItemCx};
-use crate::ir::{Domain, Sort, SortKind, SortVar};
+use crate::ir::{Domain, InferVar, Sort, SortKind};
 use crate::syntax::{Error, Result, Span};
 
 /// Why a step of unification failed.
@@ -45,19 +45,19 @@ pub enum VarValue {
     Known(Sort),
 }
 
-impl UnifyKey for SortVar {
+impl UnifyKey for InferVar {
     type Value = VarValue;
 
     fn index(&self) -> u32 {
         self.as_u32()
     }
 
-    fn from_index(index: u32) -> SortVar {
-        SortVar::from_u32(index)
+    fn from_index(index: u32) -> InferVar {
+        InferVar::from_u32(index)
     }
 
     fn tag() -> &'static str {
-        "SortVar"
+        "InferVar"
     }
 }
 
@@ -155,7 +155,7 @@ impl ItemCx<'_> {
     /// A fresh unbound inference variable of `domain`.
     fn new_var(&mut self, domain: Domain) -> Sort {
         let var = self.vars.new_key(VarValue::Unknown { domain });
-        self.mk(SortKind::Var(var))
+        self.mk(SortKind::Infer(var))
     }
 
     /// `n` fresh inference variables, to instantiate a scheme with `n` parameters.
@@ -178,14 +178,14 @@ impl ItemCx<'_> {
     /// The representative of `sort`: what its class is bound to, or the root of the class if unbound, if it is a
     /// variable; `sort` itself otherwise.
     fn probe(&mut self, sort: Sort) -> Sort {
-        let SortKind::Var(var) = self.sort_kind(sort) else {
+        let SortKind::Infer(var) = self.sort_kind(sort) else {
             return sort;
         };
         match self.vars.probe_value(var) {
             VarValue::Known(bound) => bound,
             VarValue::Unknown { .. } => {
                 let root = self.vars.find(var);
-                self.mk(SortKind::Var(root))
+                self.mk(SortKind::Infer(root))
             }
         }
     }
@@ -213,9 +213,9 @@ impl ItemCx<'_> {
             return Ok(());
         }
         match pair.map(|sort| self.sort_kind(sort)) {
-            [SortKind::Var(x), SortKind::Var(y)] => self.vars.unify_var_var(x, y),
-            [SortKind::Var(var), _] => self.bind(var, pair),
-            [_, SortKind::Var(var)] => self.bind(var, [b, a]),
+            [SortKind::Infer(x), SortKind::Infer(y)] => self.vars.unify_var_var(x, y),
+            [SortKind::Infer(var), _] => self.bind(var, pair),
+            [_, SortKind::Infer(var)] => self.bind(var, [b, a]),
             [ka, kb] if self.same_head(ka, kb) => {
                 let mut children = self.children(a).into_iter().zip(self.children(b));
                 children.try_for_each(|(x, y)| self.unify_pair([x, y]))
@@ -256,7 +256,7 @@ impl ItemCx<'_> {
                 }
                 _ => Err(Failure::Mismatch(pair)),
             },
-            [SortKind::Var(_), _] | [_, SortKind::Var(_)] => {
+            [SortKind::Infer(_), _] | [_, SortKind::Infer(_)] => {
                 if self.mentions_params(pair[0]) || self.mentions_params(pair[1]) {
                     return Err(Failure::Mismatch(pair));
                 }
@@ -298,7 +298,7 @@ impl ItemCx<'_> {
     /// Binds the class of `var`, the unbound representative `pair[0]`, to `pair[1]`, which isn't a variable,
     /// unless `var` occurs there or `pair[1]` isn't in its domain. If `pair[1]` is one of the item's sort
     /// parameters, the parameter is bounded by the domain instead.
-    fn bind(&mut self, var: SortVar, pair: [Sort; 2]) -> Result<(), Failure> {
+    fn bind(&mut self, var: InferVar, pair: [Sort; 2]) -> Result<(), Failure> {
         let VarValue::Unknown { domain } = self.vars.probe_value(var) else {
             unreachable!("only an unbound representative is bound")
         };
@@ -337,7 +337,7 @@ impl ItemCx<'_> {
     /// [`ItemCx::generalize`] of one sort.
     fn generalize_sort(&mut self, sort: Sort) {
         let sort = self.probe(sort);
-        let SortKind::Var(var) = self.sort_kind(sort) else {
+        let SortKind::Infer(var) = self.sort_kind(sort) else {
             for child in self.children(sort) {
                 self.generalize_sort(child);
             }
@@ -355,10 +355,10 @@ impl ItemCx<'_> {
     }
 
     /// Whether the representative `var` occurs in `sort`, through bound variables.
-    fn occurs(&mut self, var: SortVar, sort: Sort) -> bool {
+    fn occurs(&mut self, var: InferVar, sort: Sort) -> bool {
         let sort = self.probe(sort);
         match self.sort_kind(sort) {
-            SortKind::Var(other) => other == var,
+            SortKind::Infer(other) => other == var,
             _ => (self.children(sort).into_iter()).any(|child| self.occurs(var, child)),
         }
     }

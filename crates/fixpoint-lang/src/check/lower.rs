@@ -121,12 +121,12 @@ impl ItemCx<'_> {
             syntax::SortKind::Real => Ok(Sort::REAL),
             syntax::SortKind::String => Ok(Sort::STRING),
             syntax::SortKind::BitVec(n) => Ok(self.mk(SortKind::BitVec(n))),
-            syntax::SortKind::Var(n) if n < params => Ok(self.mk(SortKind::Param(n))),
+            syntax::SortKind::Param(n) if n < params => Ok(self.mk(SortKind::Param(n))),
             syntax::SortKind::KParam(index) => Ok(self.mk(SortKind::KParam {
                 index,
                 domain: Domain::Any,
             })),
-            syntax::SortKind::Var(n) => {
+            syntax::SortKind::Param(n) => {
                 let msg =
                     format!("`@({n})` is out of range: the number of sort parameters is {params}");
                 Err(Error::new(sort.span, msg))

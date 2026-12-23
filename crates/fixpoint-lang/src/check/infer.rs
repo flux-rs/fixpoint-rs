@@ -104,7 +104,8 @@ impl ItemCx<'_> {
                 return Ok(sort);
             }
             Some(Lookup::Free(var, sort)) => {
-                let (sort, inst) = self.instantiate_binder(sort);
+                let scheme = self.scheme(sort);
+                let (sort, inst) = self.instantiate_binder_with_fresh_vars(scheme);
                 self.node_vars.insert(id, Var::Free { var, inst });
                 return Ok(sort);
             }
@@ -113,28 +114,17 @@ impl ItemCx<'_> {
         let Some(global) = self.global_id(x) else {
             return Err(Error::new(span, format!("unbound variable `{x}`")));
         };
-        let sort = self.global(global).sort;
-        let (params, _) = self.split_forall(sort);
-        let inst = match self.global(global).kind {
+        let scheme = self.scheme(self.global(global).sort);
+        let (sort, inst) = match self.global(global).kind {
             GlobalKind::Theory(f) if f.over_bitvectors() => {
-                (0..params).map(|_| self.fresh_bitvec_var()).collect()
+                let params = self.param_count(scheme.bound_vars());
+                let inst: Vec<Sort> = (0..params).map(|_| self.fresh_bitvec_var()).collect();
+                (scheme.instantiate(self, &inst), inst)
             }
-            _ => self.fresh_vars(params),
+            _ => self.instantiate_binder_with_fresh_vars(scheme),
         };
-        let sort = self.instantiate(sort, &inst);
         self.node_vars.insert(id, Var::Global { global, inst });
         Ok(sort)
-    }
-
-    /// The sort of a use of a `forall`'s variable of sort `sort`, and the instance it is at: fresh variables if
-    /// `sort` is polymorphic, none if not.
-    fn instantiate_binder(&mut self, sort: Sort) -> (Sort, Vec<Sort>) {
-        let (params, _) = self.split_forall(sort);
-        if params == 0 {
-            return (sort, Vec::new());
-        }
-        let inst = self.fresh_vars(params);
-        (self.instantiate(sort, &inst), inst)
     }
 
     /// The literal `lit`, the node `id`. An integer is of a fresh numeric sort, `Int` unless the context says

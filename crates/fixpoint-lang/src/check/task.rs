@@ -235,8 +235,7 @@ impl Context {
         };
         entry.insert(self.cstr.declare_kvar(kvar));
         let params = self.mk_domains(&vec![Domain::Any; k.sort_params.len()]);
-        let value = sorts;
-        self.declare_kvar_sig(name, Binder { params, value });
+        self.declare_kvar_sig(name, Binder::bind_with_vars(sorts, params));
         Ok(())
     }
 

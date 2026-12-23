@@ -48,7 +48,7 @@ pub use encode::{ArenaEncoder, EncodeError};
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
 pub use sort::{
     Binder, Domain, DomainList, InferVar, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind,
-    SortList, SortSubst,
+    SortList, SortSubst, Substitute,
 };
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
 pub use theory::{Indexed, TheoryFun};
@@ -94,7 +94,8 @@ impl core::Lang for Arena {
     }
 
     fn is_func_param(&self, kvar: &Symbol, i: usize) -> bool {
-        let (_, body) = self.split_forall(self.kvar_sig(*kvar).value[i]);
+        let sort = self.kvar_sig(*kvar).as_deref().skip_binder()[i];
+        let body = self.scheme(sort).skip_binder();
         matches!(self.sort_kind(body), SortKind::Func { .. })
     }
 
@@ -129,7 +130,8 @@ impl core::Qualifier<Arena> for Qualifier {
         su: &mut SortSubst,
     ) -> bool {
         let sig = arena.kvar_sig(*kvar);
-        self.match_sort(arena, i, sig.value[j], arena.domains(sig.params), su)
+        let sort = sig.as_deref().skip_binder()[j];
+        self.match_sort(arena, i, sort, arena.domains(sig.bound_vars()), su)
     }
 }
 
@@ -373,6 +375,8 @@ impl Arena {
             let made = arena.mk(kind);
             debug_assert_eq!(made, sort);
         }
+        let made = arena.mk_domains(&[]);
+        debug_assert_eq!(made, DomainList::EMPTY);
         for (ctor, name, kind) in [
             (SortCtor::ARRAY, sym::Array, SortCtorKind::Array),
             (SortCtor::SET, sym::Set, SortCtorKind::Set),
@@ -439,10 +443,8 @@ impl Arena {
 
     /// Sets the domains of the sort parameters of the declared kvar `kvar` to `params`.
     pub(crate) fn set_kvar_params(&mut self, kvar: Symbol, params: DomainList) {
-        self.kvars
-            .get_mut(&kvar)
-            .expect("the kvar is declared")
-            .params = params;
+        let sig = self.kvars.get_mut(&kvar).expect("the kvar is declared");
+        *sig = Binder::bind_with_vars(sig.as_ref().skip_binder().clone(), params);
     }
 
     /// Sets the sort of the free variable `var` to `sort`: its sort resolved, once elaboration has inferred it.

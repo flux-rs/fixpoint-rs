@@ -115,21 +115,16 @@ impl ItemCx<'_> {
     /// instance of its sort parameters to infer.
     fn check_kvar_app(&mut self, app: &KVarApp) -> Result<()> {
         self.resolve_kvar(app.kvar)?;
-        let sig = self.kvar_sig(app.kvar.name);
-        let declared = sig.value.clone();
-        let params = self.param_count(sig.params);
-        if declared.len() != app.args.len() {
+        let sig = self.kvar_sig(app.kvar.name).clone();
+        let arity = sig.as_deref().skip_binder().len();
+        if arity != app.args.len() {
             let found = app.args.len();
-            let msg = format!(
-                "`${}` takes {} arguments, found {found}",
-                app.kvar,
-                declared.len()
-            );
+            let msg = format!("`${}` takes {arity} arguments, found {found}", app.kvar);
             return Err(Error::new(app.span, msg));
         }
-        let inst = self.fresh_vars(params);
-        for (e, &declared) in app.args.iter().zip(&declared) {
-            let sort = self.substitute(declared, &inst);
+        let declared = sig.as_deref().skip_binder().to_vec();
+        let (sorts, inst) = self.instantiate_binder_with_fresh_vars(sig);
+        for ((e, &sort), &declared) in app.args.iter().zip(&sorts).zip(&declared) {
             match self.sort_kind(sort) {
                 SortKind::Forall(_) => self.check_whole(e, sort, declared)?,
                 _ => self.check_expect(e, sort)?,
@@ -154,7 +149,7 @@ impl ItemCx<'_> {
         };
         self.node_vars.insert(e.id, var);
         let span = e.span;
-        let (_, sort) = self.split_forall(sort);
+        let sort = self.scheme(sort).skip_binder();
         self.node_sorts.insert(e.id, NodeSort { sort, span });
         Ok(())
     }

@@ -231,12 +231,12 @@ fn qual_poly_constant() {
     let gt = cx.func(&[p, p], Sort::BOOL);
     let f = cx.func(&[p], Sort::INT);
     let q_args = cx.fresh_vars(1);
-    let b = cx.instantiate(p, &q_args);
+    let b = cx.substitute(p, &q_args);
     let f = cx.forall(1, f);
-    let f = cx.instantiate(f, &q_args);
+    let f = cx.scheme(f).instantiate(&mut cx, &q_args);
     let gt_args = cx.fresh_vars(1);
     let gt = cx.forall(1, gt);
-    let gt = cx.instantiate(gt, &gt_args);
+    let gt = cx.scheme(gt).instantiate(&mut cx, &gt_args);
     assert_eq!(cx.display_sort(gt).to_string(), "(func (?1 ?1) Bool)");
     unify(&mut cx, b, gt).unwrap();
     assert_eq!(show(&mut cx, f), "(func ((func (?1 ?1) Bool)) Int)");
@@ -254,9 +254,9 @@ fn instances_are_independent() {
     let body = cx.func(&[p], vp);
     let scheme = cx.forall(1, body);
     let args = cx.fresh_vars(1);
-    let a = cx.instantiate(scheme, &args);
+    let a = cx.scheme(scheme).instantiate(&mut cx, &args);
     let args = cx.fresh_vars(1);
-    let b = cx.instantiate(scheme, &args);
+    let b = cx.scheme(scheme).instantiate(&mut cx, &args);
     assert_eq!(cx.display_sort(a).to_string(), "(func (?0) (Vec ?0))");
     assert_eq!(cx.display_sort(b).to_string(), "(func (?1) (Vec ?1))");
     for (sort, arg) in [(a, Sort::INT), (b, Sort::BOOL)] {
@@ -267,10 +267,12 @@ fn instances_are_independent() {
     }
     let vr = cx.app(vec, &[Sort::REAL]).unwrap();
     let expected = cx.func(&[Sort::REAL], vr);
-    assert_eq!(cx.instantiate(scheme, &[Sort::REAL]), expected);
+    let sort = cx.scheme(scheme).instantiate(&mut cx, &[Sort::REAL]);
+    assert_eq!(sort, expected);
 }
 
-/// Instantiating replaces all parameters at once: those in the arguments stay.
+/// Instantiating replaces all parameters at once: those in the arguments stay. Substituting fewer arguments
+/// than there are parameters leaves the others.
 #[test]
 fn instantiation_is_simultaneous() {
     let Fruits { mut cx, vec, .. } = fruits();
@@ -278,9 +280,9 @@ fn instantiation_is_simultaneous() {
     let body = cx.func(&[p0], p1);
     let scheme = cx.forall(2, body);
     let vp1 = cx.app(vec, &[p1]).unwrap();
-    let sort = cx.instantiate(scheme, &[vp1, Sort::INT]);
+    let sort = cx.scheme(scheme).instantiate(&mut cx, &[vp1, Sort::INT]);
     assert_eq!(cx.display_sort(sort).to_string(), "(func ((Vec B)) Int)");
-    let sort = cx.instantiate(scheme, &[Sort::BOOL]);
+    let sort = cx.substitute(body, &[Sort::BOOL]);
     assert_eq!(cx.display_sort(sort).to_string(), "(func (Bool) B)");
 }
 

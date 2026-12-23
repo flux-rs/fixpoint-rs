@@ -16,8 +16,8 @@
 
 use ena::unify::{UnifyKey, UnifyValue};
 
-use super::{Context, ItemCx};
-use crate::ir::{Binder, Domain, InferVar, Sort, SortKind};
+use super::ItemCx;
+use crate::ir::{Binder, Domain, InferVar, Sort, SortKind, Substitute};
 use crate::syntax::{Error, Result, Span};
 
 /// Why a step of unification failed.
@@ -81,45 +81,6 @@ impl UnifyValue for VarValue {
     }
 }
 
-impl Context {
-    /// The body of the polymorphic sort `sort` with its parameters replaced by `args` ([`Context::substitute`]):
-    /// with [`ItemCx::fresh_vars`], an instance to infer. A sort that isn't polymorphic is its own instance.
-    pub fn instantiate(&mut self, sort: Sort, args: &[Sort]) -> Sort {
-        let (_, body) = self.split_forall(sort);
-        self.substitute(body, args)
-    }
-
-    /// `sort`, under a binder whose parameters are replaced by `args`: the parameter `i` by `args[i]`, numbered past
-    /// their own parameters inside the polymorphic sorts of `sort`. Parameters past the end of `args` stay. The
-    /// `args` mention no parameters, so they are the same at any depth: instantiating a binder is the same for a
-    /// constant, a `forall`'s variable or a kvar.
-    pub fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
-        self.substitute_at(sort, 0, args)
-    }
-
-    /// [`Context::substitute`] of `sort`, inside polymorphic sorts of `depth` parameters in all, between it and the
-    /// binder being instantiated.
-    fn substitute_at(&mut self, sort: Sort, depth: u32, args: &[Sort]) -> Sort {
-        match self.sort_kind(sort) {
-            SortKind::Param(i) if i >= depth => {
-                args.get((i - depth) as usize).copied().unwrap_or(sort)
-            }
-            SortKind::Forall(b) => {
-                let depth = depth + self.param_count(b.params);
-                let value = self.substitute_at(b.value, depth, args);
-                self.mk(SortKind::Forall(Binder { value, ..b }))
-            }
-            _ => {
-                let children = self.children(sort);
-                let children: Vec<Sort> = (children.into_iter())
-                    .map(|child| self.substitute_at(child, depth, args))
-                    .collect();
-                self.with_children(sort, &children)
-            }
-        }
-    }
-}
-
 impl ItemCx<'_> {
     /// A fresh unbound inference variable.
     pub fn fresh_var(&mut self) -> Sort {
@@ -140,6 +101,16 @@ impl ItemCx<'_> {
     /// A fresh unbound inference variable that only a `(_ BitVec n)` may bind.
     pub fn fresh_bitvec_var(&mut self) -> Sort {
         self.new_var(Domain::BitVec)
+    }
+
+    /// Instantiates `binder` with a fresh unbound inference variable per parameter, and returns the instance with
+    /// the variables: none if `binder` has no parameters.
+    pub fn instantiate_binder_with_fresh_vars<T: Substitute>(
+        &mut self,
+        binder: Binder<T>,
+    ) -> (T, Vec<Sort>) {
+        let vars = self.fresh_vars(self.param_count(binder.bound_vars()));
+        (binder.instantiate(self, &vars), vars)
     }
 
     /// A fresh unbound inference variable of `domain`.
@@ -220,13 +191,14 @@ impl ItemCx<'_> {
     /// `(par (A) (func (A) ?0))` doesn't unify with `(par (A) (func (A) A))`. Sorts that aren't polymorphic unify as
     /// [`ItemCx::unify`] has it.
     pub(crate) fn unify_schemes(&mut self, a: Sort, b: Sort) -> Result<(), Failure> {
-        let (params, body_a) = self.split_forall(a);
-        let (params_b, body_b) = self.split_forall(b);
-        if params != params_b {
+        let [scheme_a, scheme_b] = [a, b].map(|sort| self.scheme(sort));
+        let params = self.param_count(scheme_a.bound_vars());
+        if params != self.param_count(scheme_b.bound_vars()) {
             return Err(Failure::Mismatch([a, b]));
         }
         let mut pairing = vec![None; params as usize];
-        self.unify_bodies([body_a, body_b], &mut pairing)
+        let bodies = [scheme_a.skip_binder(), scheme_b.skip_binder()];
+        self.unify_bodies(bodies, &mut pairing)
     }
 
     /// Unifies the two sorts of `pair`, bodies of polymorphic sorts whose parameters are paired by `pairing`: the

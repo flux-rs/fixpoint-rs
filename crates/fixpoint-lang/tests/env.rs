@@ -52,9 +52,8 @@ fn global(cx: &Context, name: &str) -> Global {
 /// The global `name`, its sort instantiated with fresh variables.
 fn instance(cx: &mut ItemCx, name: &str) -> Sort {
     let global = global(cx, name);
-    let (params, _) = cx.split_forall(global.sort);
-    let args = cx.fresh_vars(params);
-    cx.instantiate(global.sort, &args)
+    let scheme = cx.scheme(global.sort);
+    cx.instantiate_binder_with_fresh_vars(scheme).0
 }
 
 /// A context with the datatype `Vec`, the opaque sorts `a##a29r`, of no argument, and `list` and `Main.List`, of
@@ -134,20 +133,23 @@ fn lowering_errors() {
 fn lowers_schemes() {
     let mut cx = context();
     let s = scheme(&mut cx, "(par (A B) (func (A (Vec B)) B))");
-    let (params, body) = cx.split_forall(s);
-    assert_eq!(params, 2);
-    assert_eq!(cx.display_sort(body).to_string(), "(func (A (Vec B)) B)");
+    let b = cx.scheme(s);
+    assert_eq!(cx.param_count(b.bound_vars()), 2);
+    assert_eq!(
+        cx.display_sort(b.skip_binder()).to_string(),
+        "(func (A (Vec B)) B)"
+    );
     assert_eq!(
         cx.display_sort(s).to_string(),
         "(par (A B) (func (A (Vec B)) B))"
     );
     let s = scheme(&mut cx, "(par (A) (Vec A))");
-    let (params, body) = cx.split_forall(s);
-    assert_eq!(params, 1);
-    assert_eq!(cx.display_sort(body).to_string(), "(Vec A)");
+    let b = cx.scheme(s);
+    assert_eq!(cx.param_count(b.bound_vars()), 1);
+    assert_eq!(cx.display_sort(b.skip_binder()).to_string(), "(Vec A)");
     assert_eq!(cx.display_sort(s).to_string(), "(par (A) (Vec A))");
     let s = scheme(&mut cx, "(Vec int)");
-    assert_eq!(cx.split_forall(s).0, 0);
+    assert!(!cx.is_polymorphic(s));
 }
 
 #[test]
@@ -262,9 +264,9 @@ fn datatypes() {
     ];
     for (name, sort, kind) in cases {
         let global = global(&cx, name);
-        let (params, body) = cx.split_forall(global.sort);
-        assert_eq!(params, 1, "{name}");
-        assert_eq!(cx.display_sort(body).to_string(), sort, "{name}");
+        let b = cx.scheme(global.sort);
+        assert_eq!(cx.param_count(b.bound_vars()), 1, "{name}");
+        assert_eq!(cx.display_sort(b.skip_binder()).to_string(), sort, "{name}");
         assert_eq!(global.kind, kind, "{name}");
     }
     let names: Vec<_> = cx

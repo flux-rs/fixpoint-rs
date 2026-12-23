@@ -290,7 +290,8 @@ fn kvar_sort_params() {
     let sorts: Vec<String> = (task
         .arena
         .kvar_sig(c.kvar(KVarId::new(0)).name)
-        .value
+        .as_deref()
+        .skip_binder()
         .iter())
     .map(|&s| task.arena.display_sort(s).to_string())
     .collect();

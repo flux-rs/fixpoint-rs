@@ -10,14 +10,14 @@
 //!
 //! Elaborated sorts are separate from the parsed sorts of [`crate::syntax::sort`]: they have no spans and their names
 //! are resolved. A [`Sort`] is a `Copy` handle to a sort hash-consed in an arena, so equal sorts are equal handles.
-//! Its structure ([`SortKind`]) and its printing ([`ir::Arena::display_sort`]) go through the arena.
+//! Its structure ([`SortKind`](ir::SortKind)) and its printing ([`ir::Arena::display_sort`]) go through the arena.
 //!
 //! Function sorts are curried, as in liquid-fixpoint (LF, `Types/Sorts.hs`): a function sort has one argument and a
 //! result. A sort constructor, unlike in LF, is applied to all its arguments at once, a [`SortList`](ir::SortList),
-//! and [`ir::Arena::app`] checks their number. A polymorphic sort is a [`SortKind::Forall`], whose parameters
-//! are [`SortKind::Param`]s in its body; using it means instantiating it with fresh inference variables
-//! ([`SortKind::Infer`]), which unification binds. The variables stay in the arena's sorts, but no sort of the IR
-//! mentions them.
+//! and [`ir::Arena::app`] checks their number. A polymorphic sort is a [`SortKind::Forall`](ir::SortKind::Forall),
+//! whose parameters are [`SortKind::Param`](ir::SortKind::Param)s in its body; using it means instantiating it with
+//! fresh inference variables ([`SortKind::Infer`](ir::SortKind::Infer)), which unification binds. The variables stay
+//! in the arena's sorts, but no sort of the IR mentions them.
 //!
 //! Names are resolved by the context, in three namespaces: sort constructors, globals ([`Global`](ir::Global)) and
 //! kvars. A sort may share its name with a global, as a datatype with its constructor. Parsed sorts become sorts of
@@ -53,7 +53,6 @@ use rustc_hash::FxHashMap;
 
 use crate::ir::{
     self, Domain, GlobalId, InferVar, LocalVar, Sort, SortCtor, SortCtorDecl, SortCtorKind,
-    SortKind,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{NodeId, Span};
@@ -160,37 +159,6 @@ impl Context {
     pub fn item_cx(&mut self) -> ItemCx<'_> {
         let none = NodeId::new(0)..NodeId::new(0);
         ItemCx::new(self, none, 0)
-    }
-
-    /// The sorts inside `sort`: the arguments of an application, or the argument and result of a function.
-    fn children(&self, sort: Sort) -> Vec<Sort> {
-        match self.sort_kind(sort) {
-            SortKind::App { args, .. } => self.args(args).to_vec(),
-            SortKind::Func { arg, ret } => vec![arg, ret],
-            SortKind::Forall(b) => vec![b.value],
-            _ => Vec::new(),
-        }
-    }
-
-    /// `sort` with the sorts inside, as [`Context::children`] lists them, replaced by `children`.
-    fn with_children(&mut self, sort: Sort, children: &[Sort]) -> Sort {
-        match self.sort_kind(sort) {
-            SortKind::App { ctor, .. } => self.mk_app(ctor, children),
-            SortKind::Func { .. } => {
-                let [arg, ret] = children else {
-                    unreachable!("a function sort has two children")
-                };
-                self.mk(SortKind::Func {
-                    arg: *arg,
-                    ret: *ret,
-                })
-            }
-            SortKind::Forall(b) => self.mk(SortKind::Forall(ir::Binder {
-                params: b.params,
-                value: children[0],
-            })),
-            _ => sort,
-        }
     }
 
     /// Declares the sort constructor `name`; `Err` with the existing one if `name` is already declared. A name that

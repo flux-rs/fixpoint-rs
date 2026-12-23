@@ -35,16 +35,102 @@ newtype_index! {
     pub struct DomainList;
 }
 
+impl DomainList {
+    /// The empty list, of a binder of no parameters.
+    pub const EMPTY: DomainList = DomainList(0);
+}
+
 /// Sort parameters bound over `value`, numbered from the innermost binder (de Bruijn): in `value`, the parameters
 /// `0..n` are the binder's own `n`, and `n + i` is the parameter `i` of the binder around it. A
 /// polymorphic sort is one ([`SortKind::Forall`]), and so is the signature of a kvar, whose parameters' sorts
 /// mention its sort parameters, inside their own polymorphic sorts too.
+///
+/// The fields are private: [`Binder::instantiate`] replaces the parameters, and [`Binder::skip_binder`] goes under the
+/// binder explicitly, leaving them free in what it returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Binder<T> {
     /// The domain of each parameter: the sorts it may be instantiated at.
-    pub params: DomainList,
+    params: DomainList,
     /// What the parameters are bound over.
-    pub value: T,
+    value: T,
+}
+
+impl<T> Binder<T> {
+    /// Binds parameters of the domains in `params` over `value`.
+    pub fn bind_with_vars(value: T, params: DomainList) -> Binder<T> {
+        Binder { params, value }
+    }
+
+    /// Binds no parameters over `value`.
+    pub fn dummy(value: T) -> Binder<T> {
+        Binder::bind_with_vars(value, DomainList::EMPTY)
+    }
+
+    /// Returns the domains of the parameters.
+    pub fn bound_vars(&self) -> DomainList {
+        self.params
+    }
+
+    /// Returns what the parameters are bound over, in which they are free.
+    pub fn skip_binder(self) -> T {
+        self.value
+    }
+
+    /// Borrows what the parameters are bound over.
+    pub fn as_ref(&self) -> Binder<&T> {
+        self.rebind(&self.value)
+    }
+
+    /// Binds the same parameters over `value`.
+    pub fn rebind<U>(&self, value: U) -> Binder<U> {
+        Binder::bind_with_vars(value, self.params)
+    }
+}
+
+impl<T: std::ops::Deref> Binder<T> {
+    /// Borrows the target of what the parameters are bound over.
+    pub fn as_deref(&self) -> Binder<&T::Target> {
+        self.rebind(&*self.value)
+    }
+}
+
+impl<T: Substitute> Binder<T> {
+    /// Returns what the parameters are bound over with parameter `i` replaced by `args[i]`. There must be one
+    /// argument per parameter.
+    pub fn instantiate(self, arena: &mut Arena, args: &[Sort]) -> T {
+        let params = arena.domains(self.params).len();
+        assert_eq!(
+            params,
+            args.len(),
+            "a binder of {params} parameters takes as many arguments"
+        );
+        if args.is_empty() {
+            return self.value;
+        }
+        self.value.substitute_at(arena, 0, args)
+    }
+}
+
+/// What has sorts whose parameters [`Binder::instantiate`] can replace.
+pub trait Substitute {
+    /// Returns `self` with the parameters replaced as [`Arena::substitute`] has it, inside binders of `depth`
+    /// parameters in all.
+    fn substitute_at(self, arena: &mut Arena, depth: u32, args: &[Sort]) -> Self;
+}
+
+impl Substitute for Sort {
+    fn substitute_at(self, arena: &mut Arena, depth: u32, args: &[Sort]) -> Sort {
+        arena.substitute_at(self, depth, args)
+    }
+}
+
+impl Substitute for Box<[Sort]> {
+    fn substitute_at(self, arena: &mut Arena, depth: u32, args: &[Sort]) -> Box<[Sort]> {
+        let sorts = self
+            .iter()
+            .map(|&sort| arena.substitute_at(sort, depth, args));
+        sorts.collect()
+    }
 }
 
 /// What a [`Sort`] is. The sorts inside are handles, so this is `Copy`.
@@ -328,19 +414,81 @@ impl Arena {
             0 => body,
             _ => {
                 let params = self.mk_domains(&vec![Domain::Any; params as usize]);
-                self.mk(SortKind::Forall(Binder {
-                    params,
-                    value: body,
-                }))
+                self.mk(SortKind::Forall(Binder::bind_with_vars(body, params)))
             }
         }
     }
 
-    /// The number of parameters of `sort` and its body: 0 and `sort` itself if it isn't polymorphic.
-    pub fn split_forall(&self, sort: Sort) -> (u32, Sort) {
+    /// Returns the binder of the polymorphic sort `sort`, or `sort` under a binder of no parameters if it isn't
+    /// polymorphic.
+    pub fn scheme(&self, sort: Sort) -> Binder<Sort> {
         match self.sort_kind(sort) {
-            SortKind::Forall(b) => (self.param_count(b.params), b.value),
-            _ => (0, sort),
+            SortKind::Forall(b) => b,
+            _ => Binder::dummy(sort),
+        }
+    }
+
+    /// Whether `sort` is polymorphic.
+    pub fn is_polymorphic(&self, sort: Sort) -> bool {
+        matches!(self.sort_kind(sort), SortKind::Forall(_))
+    }
+
+    /// Returns `sort` with the parameters of the binder around it replaced by `args`: the parameter `i` by
+    /// `args[i]`, numbered past their own parameters inside the polymorphic sorts of `sort`. Parameters past the end
+    /// of `args` stay. The `args` mention no parameters, so they are the same at any depth. To instantiate a binder,
+    /// use [`Binder::instantiate`], which checks that there is one argument per parameter.
+    pub fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
+        self.substitute_at(sort, 0, args)
+    }
+
+    /// [`Arena::substitute`] of `sort`, inside polymorphic sorts of `depth` parameters in all, between it and the
+    /// binder being instantiated.
+    fn substitute_at(&mut self, sort: Sort, depth: u32, args: &[Sort]) -> Sort {
+        match self.sort_kind(sort) {
+            SortKind::Param(i) if i >= depth => {
+                args.get((i - depth) as usize).copied().unwrap_or(sort)
+            }
+            SortKind::Forall(b) => {
+                let depth = depth + self.param_count(b.bound_vars());
+                let value = self.substitute_at(b.skip_binder(), depth, args);
+                self.mk(SortKind::Forall(b.rebind(value)))
+            }
+            _ => {
+                let children = self.children(sort);
+                let children: Vec<Sort> = (children.into_iter())
+                    .map(|child| self.substitute_at(child, depth, args))
+                    .collect();
+                self.with_children(sort, &children)
+            }
+        }
+    }
+
+    /// Returns the sorts inside `sort`: the arguments of an application, the argument and result of a function, or
+    /// the body of a polymorphic sort, with its parameters free.
+    pub(crate) fn children(&self, sort: Sort) -> Vec<Sort> {
+        match self.sort_kind(sort) {
+            SortKind::App { args, .. } => self.args(args).to_vec(),
+            SortKind::Func { arg, ret } => vec![arg, ret],
+            SortKind::Forall(b) => vec![b.skip_binder()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Returns `sort` with the sorts inside, as [`Arena::children`] lists them, replaced by `children`.
+    pub(crate) fn with_children(&mut self, sort: Sort, children: &[Sort]) -> Sort {
+        match self.sort_kind(sort) {
+            SortKind::App { ctor, .. } => self.mk_app(ctor, children),
+            SortKind::Func { .. } => {
+                let [arg, ret] = children else {
+                    unreachable!("a function sort has two children")
+                };
+                self.mk(SortKind::Func {
+                    arg: *arg,
+                    ret: *ret,
+                })
+            }
+            SortKind::Forall(b) => self.mk(SortKind::Forall(b.rebind(children[0]))),
+            _ => sort,
         }
     }
 
@@ -426,7 +574,10 @@ impl Arena {
     fn free_params(&self, sort: Sort, depth: u32) -> u32 {
         match self.sort_kind(sort) {
             SortKind::Param(n) => (n + 1).saturating_sub(depth),
-            SortKind::Forall(b) => self.free_params(b.value, depth + self.param_count(b.params)),
+            SortKind::Forall(b) => {
+                let depth = depth + self.param_count(b.bound_vars());
+                self.free_params(b.skip_binder(), depth)
+            }
             SortKind::App { args, .. } => (self.args(args).iter())
                 .map(|&arg| self.free_params(arg, depth))
                 .max()
@@ -470,7 +621,7 @@ impl Arena {
         b: Binder<Sort>,
         names: &Names,
     ) -> fmt::Result {
-        let params = self.param_count(b.params);
+        let params = self.param_count(b.bound_vars());
         let inner = names.enter(params);
         f.write_str("(par (")?;
         for (i, &level) in inner.levels[..params as usize].iter().enumerate() {
@@ -478,7 +629,7 @@ impl Arena {
             write!(f, "{sep}{}", param_name(level))?;
         }
         f.write_str(") ")?;
-        self.fmt_sort(f, b.value, &inner)?;
+        self.fmt_sort(f, b.skip_binder(), &inner)?;
         f.write_str(")")
     }
 

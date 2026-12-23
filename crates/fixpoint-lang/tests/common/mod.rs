@@ -200,29 +200,70 @@ pub fn ctor() -> impl Strategy<Value = Ident> {
     })
 }
 
+/// Names of sort parameters, none a name of [`ctor`]: a sort parameter takes no arguments.
+const PARAMS: &[&str] = &["A", "T", "a##aZF"];
+
+fn ident(name: &str) -> Ident {
+    Ident {
+        name: Symbol::intern(name),
+        span: Span::default(),
+    }
+}
+
+/// Sorts, with no sort parameters outside a `par`: those the parser makes. A name of a sort parameter outside a
+/// `par` that names it is a sort constructor's.
 pub fn sort() -> impl Strategy<Value = Sort> {
     let leaf = prop_oneof![
         Just(()).prop_map(|()| mk_sort(SortKind::Int)),
         Just(()).prop_map(|()| mk_sort(SortKind::Bool)),
         Just(()).prop_map(|()| mk_sort(SortKind::Real)),
         Just(()).prop_map(|()| mk_sort(SortKind::String)),
-        (0..3u32).prop_map(|n| mk_sort(SortKind::Param(n))),
         (1..=128u32).prop_map(|n| mk_sort(SortKind::BitVec(n))),
         ctor().prop_map(|c| mk_sort(SortKind::App(c, Vec::new()))),
+        prop::sample::select(PARAMS).prop_map(|p| mk_sort(SortKind::App(ident(p), Vec::new()))),
     ];
     leaf.prop_recursive(5, 64, 3, |inner| {
         prop_oneof![
             (ctor(), prop::collection::vec(inner.clone(), 1..=3))
                 .prop_map(|(c, args)| mk_sort(SortKind::App(c, args))),
-            (0..3u32, prop::collection::vec(inner.clone(), 0..=3), inner).prop_map(
-                |(params, args, ret)| mk_sort(SortKind::Func {
-                    params,
+            (prop::collection::vec(inner.clone(), 0..=3), inner.clone()).prop_map(|(args, ret)| {
+                mk_sort(SortKind::Func {
                     args,
-                    ret: Box::new(ret)
+                    ret: Box::new(ret),
                 })
-            ),
+            }),
+            (prop::sample::subsequence(PARAMS, 1..=2), inner).prop_map(|(params, body)| {
+                let params: Vec<Ident> = params.into_iter().map(ident).collect();
+                let mut body = Box::new(body);
+                bind(&mut body, &params, 0);
+                mk_sort(SortKind::Forall { params, body })
+            }),
         ]
     })
+}
+
+/// Binds the names `params` of a `par` in `sort`, inside polymorphic sorts of `depth` parameters in all, as the
+/// parser does.
+fn bind(sort: &mut Sort, params: &[Ident], depth: u32) {
+    match &mut sort.kind {
+        SortKind::App(name, args) if args.is_empty() => {
+            if let Some(i) = params.iter().position(|p| p.name == name.name) {
+                sort.kind = SortKind::Param(depth + u32::try_from(i).unwrap());
+            }
+        }
+        SortKind::App(_, args) => args.iter_mut().for_each(|a| bind(a, params, depth)),
+        SortKind::Func { args, ret } => {
+            args.iter_mut().for_each(|a| bind(a, params, depth));
+            bind(ret, params, depth);
+        }
+        SortKind::Forall {
+            params: inner,
+            body,
+        } => {
+            bind(body, params, depth + u32::try_from(inner.len()).unwrap());
+        }
+        _ => {}
+    }
 }
 
 pub fn mk_expr(kind: ExprKind) -> Expr {

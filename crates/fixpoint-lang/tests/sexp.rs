@@ -33,29 +33,23 @@ fn read_err(src: &str) -> String {
 
 #[test]
 fn reads_lists_atoms_and_comments() {
-    let src = "; comment\n(a (b \"c;d\" 1 2.5) ()) ; more\n$k0 :pattern <=> @(12)";
+    let src = "; comment\n(a (b \"c;d\" 1 2.5) ()) ; more\n$k0 :pattern <=>";
     assert_eq!(
         read_ok(src),
-        [
-            "(a (b \"c;d\" 1 2.5) ())",
-            "$k0",
-            ":pattern",
-            "<=>",
-            "@(12)"
-        ]
+        ["(a (b \"c;d\" 1 2.5) ())", "$k0", ":pattern", "<=>",]
     );
 }
 
 #[test]
 fn atom_kinds() {
     let src = r#"x a1# Main.List mkadt0$1 a##a29r x-1 set-option != *. + -x @x $k_##1 :self
-        :higher-order-qualifiers 007 1.50 "a\"b\\" @(0)"#;
+        :higher-order-qualifiers 007 1.50 "a\"b\\""#;
     let file = read(src).unwrap();
     let kinds: Vec<_> = file.roots().iter().map(|e| e.kind).collect();
     use AtomKind::*;
     let expected = [
         Symbol, Symbol, Symbol, Symbol, Symbol, Symbol, Symbol, Symbol, Symbol, Symbol, Symbol,
-        Symbol, KVar, Keyword, Keyword, Numeral, Decimal, Str, SortVar,
+        Symbol, KVar, Keyword, Keyword, Numeral, Decimal, Str,
     ];
     assert_eq!(kinds, expected.map(SExprKind::Atom));
 }
@@ -95,8 +89,6 @@ fn errors() {
         ("(f +2.5)", "1:4: numbers have no sign: write `2.5`"),
         ("(f 1a)", "1:4: invalid number `1a`"),
         ("(f 1.)", "1:4: invalid number `1.`"),
-        ("(f @(x))", "1:4: expected a sort variable `@(n)`"),
-        ("(f @( 0))", "1:4: expected a sort variable `@(n)`"),
         ("($ k)", "1:2: expected a symbol after `$` or `:`"),
         ("(f :1)", "1:4: expected a symbol after `$` or `:`"),
         ("(f $1)", "1:4: expected a symbol after `$` or `:`"),

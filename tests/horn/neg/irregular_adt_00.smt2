@@ -3,7 +3,7 @@
  
  
  
-(declare-const len (func 1 ((FingerTree @(0))) Int))
+(declare-const len (par (A) (func ((FingerTree A)) Int)))
  
 (declare-datatype Node (par (T)
  ((Node3 (Node3_lqdc_select_Node3_1 T) (Node3_lqdc_select_Node3_2 T) (Node3_lqdc_select_Node3_3 T))

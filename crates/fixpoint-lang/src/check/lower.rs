@@ -26,29 +26,24 @@ pub(crate) struct Hole {
 }
 
 impl Context {
-    /// The sort written `sort` in a declaration, in which `@(0)..@(params - 1)` may occur, such as the sort of a
-    /// field of a datatype with `params` parameters: lowered as in an item with no expressions, so a hole is an
-    /// error.
+    /// The sort written `sort` in a declaration, inside a `par` of `params` parameters, such as the sort of a field
+    /// of a datatype with `params` parameters: lowered as in an item with no expressions, so a hole is an error.
     pub fn lower_sort(&mut self, sort: &syntax::Sort, params: u32) -> Result<Sort> {
         self.lower_alone(params, |cx| cx.lower_sort(sort))
     }
 
-    /// The sort of a constant or of a kvar's parameter written `sort`, inside a binder of `outer` parameters, the
-    /// sort parameters of the kvar, none for a constant: polymorphic if it is `(func n ..)` with `n` parameters,
-    /// which only its arguments and result may mention, numbered before the `outer` ones.
+    /// The sort of a constant or of a kvar's parameter written `sort`, inside a `par` of `outer` parameters, the
+    /// sort parameters of the kvar, none for a constant: polymorphic if it is `(par (T..) body)`.
     pub fn lower_scheme(&mut self, sort: &syntax::Sort, outer: u32) -> Result<Sort> {
-        let syntax::SortKind::Func { params, args, ret } = &sort.kind else {
+        let syntax::SortKind::Forall { params, body } = &sort.kind else {
             return self.lower_sort(sort, outer);
         };
-        let body = self.lower_alone(params.saturating_add(outer), |cx| {
-            let args = cx.lower_sorts(args)?;
-            let ret = cx.lower_sort(ret)?;
-            Ok(cx.func(&args, ret))
-        })?;
-        Ok(self.forall(*params, body))
+        let params = u32::try_from(params.len()).expect("fewer than 2^32 sort parameters");
+        let body = self.lower_sort(body, params.saturating_add(outer))?;
+        Ok(self.forall(params, body))
     }
 
-    /// Runs `lower` in an item with no expressions whose sort parameters are `@(0)..@(params - 1)`: an error if it
+    /// Runs `lower` in an item with no expressions and `params` sort parameters: an error if it
     /// writes a hole, which nothing can infer.
     fn lower_alone<T>(
         &mut self,
@@ -65,15 +60,11 @@ impl Context {
 
 impl ItemCx<'_> {
     /// The sort written `sort` in the item, which may mention the item's sort parameters and holes. A name must be
-    /// a declared sort constructor, applied to as many arguments as it takes, and a function sort can't be
-    /// polymorphic (see [`Context::lower_scheme`]).
+    /// a declared sort constructor, applied to as many arguments as it takes, and a polymorphic sort is an error
+    /// (see [`Context::lower_scheme`]).
     pub(crate) fn lower_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         match &sort.kind {
-            syntax::SortKind::Func {
-                params: 0,
-                args,
-                ret,
-            } => {
+            syntax::SortKind::Func { args, ret } => {
                 let args = self.lower_sorts(args)?;
                 let ret = self.lower_sort(ret)?;
                 Ok(self.func(&args, ret))
@@ -98,11 +89,10 @@ impl ItemCx<'_> {
         }
     }
 
-    /// The sort of a constraint's `forall`'s variable written `sort`: polymorphic if it is `(func n ..)` with `n`
-    /// parameters.
+    /// The sort of a constraint's `forall`'s variable written `sort`: polymorphic if it is `(par (T..) body)`.
     pub(crate) fn lower_binder_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         match sort.kind {
-            syntax::SortKind::Func { params: 1.., .. } => self.cx.lower_scheme(sort, 0),
+            syntax::SortKind::Forall { .. } => self.cx.lower_scheme(sort, 0),
             _ => self.lower_sort(sort),
         }
     }
@@ -112,7 +102,7 @@ impl ItemCx<'_> {
         sorts.iter().map(|sort| self.lower_sort(sort)).collect()
     }
 
-    /// Lowers `sort`, which has no sorts inside, or is a polymorphic function sort, an error.
+    /// Lowers `sort`, which has no sorts inside, or is a polymorphic sort, an error.
     fn lower_leaf(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         let params =
             u32::try_from(self.sort_params.len()).expect("fewer than 2^32 sort parameters");
@@ -122,15 +112,19 @@ impl ItemCx<'_> {
             syntax::SortKind::Real => Ok(Sort::REAL),
             syntax::SortKind::String => Ok(Sort::STRING),
             syntax::SortKind::BitVec(n) => Ok(self.mk(SortKind::BitVec(n))),
-            syntax::SortKind::Param(n) if n < params => Ok(self.mk(SortKind::Param(n))),
             syntax::SortKind::Param(n) => {
-                let msg =
-                    format!("`@({n})` is out of range: the number of sort parameters is {params}");
+                assert!(
+                    n < params,
+                    "the parser binds each sort parameter to a `par` around it"
+                );
+                Ok(self.mk(SortKind::Param(n)))
+            }
+            syntax::SortKind::Forall { .. } => {
+                let msg = "a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter";
                 Err(Error::new(sort.span, msg))
             }
             syntax::SortKind::Func { .. } | syntax::SortKind::App(..) => {
-                let msg = "a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter";
-                Err(Error::new(sort.span, msg))
+                unreachable!("`ItemCx::lower_sort` lowers the sorts with sorts inside")
             }
         }
     }

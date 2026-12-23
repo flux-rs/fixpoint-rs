@@ -16,11 +16,23 @@ fn parse(src: &str) -> syntax::Sort {
     parse_one(src, |p, e| p.sort(e)).unwrap()
 }
 
-/// Lowers `src` with `params` parameters and prints it, or the error with its position.
-fn lower(cx: &mut Context, src: &str, params: u32) -> Result<String, String> {
-    let sort = cx
-        .lower_sort(&parse(src), params)
-        .map_err(|e| e.display(src).to_string())?;
+/// The body of `src`, a sort `(par (T..) body)`, lowered with its parameters free, as the sort of a field of a
+/// datatype or of a qualifier's parameter is.
+fn lower_body(cx: &mut Context, src: &str) -> Result<Sort, String> {
+    let sort = parse(src);
+    let syntax::SortKind::Forall { params, body } = &sort.kind else {
+        return cx
+            .lower_sort(&sort, 0)
+            .map_err(|e| e.display(src).to_string());
+    };
+    let params = u32::try_from(params.len()).unwrap();
+    cx.lower_sort(body, params)
+        .map_err(|e| e.display(src).to_string())
+}
+
+/// Lowers `src` as [`lower_body`] does and prints it, or the error with its position.
+fn lower(cx: &mut Context, src: &str) -> Result<String, String> {
+    let sort = lower_body(cx, src)?;
     Ok(cx.display_sort(sort).to_string())
 }
 
@@ -71,22 +83,19 @@ fn lowers_sorts() {
         ("int", "Int"),
         ("(Bool)", "Bool"),
         ("real", "Real"),
-        ("@(1)", "@(1)"),
-        ("(Array Int (Vec @(0)))", "(Array Int (Vec @(0)))"),
+        ("(par (A B) B)", "B"),
+        ("(par (A) (Array Int (Vec A)))", "(Array Int (Vec A))"),
         (
-            "(func 0 (int (Vec bool)) Real)",
-            "(func 0 (Int (Vec Bool)) Real)",
+            "(func (int (Vec bool)) Real)",
+            "(func (Int (Vec Bool)) Real)",
         ),
-        (
-            "(func 0 (int) (func 0 (int) int))",
-            "(func 0 (Int Int) Int)",
-        ),
-        ("(func 0 () Int)", "Int"),
+        ("(func (int) (func (int) int))", "(func (Int Int) Int)"),
+        ("(func () Int)", "Int"),
         ("(list a##a29r)", "(list a##a29r)"),
         ("(Main.List Int)", "(Main.List Int)"),
     ];
     for (src, printed) in cases {
-        assert_eq!(lower(&mut cx, src, 2).unwrap(), printed, "{src}");
+        assert_eq!(lower(&mut cx, src), Ok(printed.to_string()), "{src}");
     }
 }
 
@@ -94,85 +103,58 @@ fn lowers_sorts() {
 fn lowering_errors() {
     let mut cx = context();
     let cases = [
-        (
-            "@(0)",
-            0,
-            "1:1: `@(0)` is out of range: the number of sort parameters is 0",
-        ),
-        (
-            "(Vec @(2))",
-            2,
-            "1:6: `@(2)` is out of range: the number of sort parameters is 2",
-        ),
-        ("(Vec)", 0, "1:2: `Vec` takes 1 sort argument, found 0"),
-        (
-            "(Vec int int)",
-            0,
-            "1:2: `Vec` takes 1 sort argument, found 2",
-        ),
-        ("(Array)", 0, "1:2: `Array` takes 2 sort arguments, found 0"),
+        ("(Vec)", "1:2: `Vec` takes 1 sort argument, found 0"),
+        ("(Vec int int)", "1:2: `Vec` takes 1 sort argument, found 2"),
+        ("(Array)", "1:2: `Array` takes 2 sort arguments, found 0"),
         (
             "(Main.List Int Bool)",
-            0,
             "1:2: `Main.List` takes 1 sort argument, found 2",
         ),
-        ("a##a29r1", 0, "1:1: unknown sort `a##a29r1`"),
-        ("(Vec Apple)", 0, "1:6: unknown sort `Apple`"),
+        ("a##a29r1", "1:1: unknown sort `a##a29r1`"),
+        ("(Vec Apple)", "1:6: unknown sort `Apple`"),
         (
             "(Vec (Array Int))",
-            0,
             "1:7: `Array` takes 2 sort arguments, found 1",
         ),
         (
-            "(func 0 ((func 1 () @(0))) int)",
-            0,
-            "1:10: a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter",
+            "(func ((par (A) A)) int)",
+            "1:8: a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter",
         ),
         (
-            "(func 1 (@(0)) int)",
-            0,
-            "1:1: a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter",
+            "(Vec (par (A) A))",
+            "1:6: a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter",
         ),
     ];
-    for (src, params, err) in cases {
-        assert_eq!(lower(&mut cx, src, params).unwrap_err(), err, "{src}");
+    for (src, err) in cases {
+        assert_eq!(lower(&mut cx, src).unwrap_err(), err, "{src}");
     }
 }
 
 #[test]
 fn lowers_schemes() {
     let mut cx = context();
-    let s = scheme(&mut cx, "(func 2 (@(0) (Vec @(1))) @(1))");
+    let s = scheme(&mut cx, "(par (A B) (func (A (Vec B)) B))");
     let (params, body) = cx.split_forall(s);
     assert_eq!(params, 2);
-    assert_eq!(
-        cx.display_sort(body).to_string(),
-        "(func 0 (@(0) (Vec @(1))) @(1))"
-    );
+    assert_eq!(cx.display_sort(body).to_string(), "(func (A (Vec B)) B)");
     assert_eq!(
         cx.display_sort(s).to_string(),
-        "(func 2 (@(0) (Vec @(1))) @(1))"
+        "(par (A B) (func (A (Vec B)) B))"
     );
-    let s = scheme(&mut cx, "(func 1 () (Vec @(0)))");
+    let s = scheme(&mut cx, "(par (A) (Vec A))");
     let (params, body) = cx.split_forall(s);
     assert_eq!(params, 1);
-    assert_eq!(cx.display_sort(body).to_string(), "(Vec @(0))");
-    assert_eq!(cx.display_sort(s).to_string(), "(func 1 () (Vec @(0)))");
+    assert_eq!(cx.display_sort(body).to_string(), "(Vec A)");
+    assert_eq!(cx.display_sort(s).to_string(), "(par (A) (Vec A))");
     let s = scheme(&mut cx, "(Vec int)");
     assert_eq!(cx.split_forall(s).0, 0);
-    let src = "(func 1 (@(1)) int)";
-    let err = cx.lower_scheme(&parse(src), 0).unwrap_err();
-    assert_eq!(
-        err.display(src).to_string(),
-        "1:10: `@(1)` is out of range: the number of sort parameters is 1"
-    );
 }
 
 #[test]
 fn constants() {
     let mut cx = context();
     let name = Symbol::intern("gt");
-    let sort = scheme(&mut cx, "(func 1 (@(0) @(0)) bool)");
+    let sort = scheme(&mut cx, "(par (A) (func (A A) bool))");
     let gt = Global {
         name,
         sort,
@@ -213,9 +195,12 @@ fn define_vec(cx: &mut Context) -> SortCtor {
     let vec = cx.sort_ctor_id(Symbol::intern("Vec")).unwrap();
     let field = |cx: &mut Context, name: &str, src: &str| Field {
         name: Symbol::intern(name),
-        sort: cx.lower_sort(&parse(src), 1).unwrap(),
+        sort: lower_body(cx, src).unwrap(),
     };
-    let vcons = vec![field(cx, "head", "@(0)"), field(cx, "tail", "(Vec @(0))")];
+    let vcons = vec![
+        field(cx, "head", "(par (T) T)"),
+        field(cx, "tail", "(par (T) (Vec T))"),
+    ];
     let ctors = vec![
         DataCtor {
             name: Symbol::intern("VNil"),
@@ -238,27 +223,27 @@ fn datatypes() {
     let cases = [
         (
             "VNil",
-            "(Vec @(0))",
+            "(Vec A)",
             GlobalKind::DataCtor { datatype, ctor: 0 },
         ),
         (
             "VCons",
-            "(func 0 (@(0) (Vec @(0))) (Vec @(0)))",
+            "(func (A (Vec A)) (Vec A))",
             GlobalKind::DataCtor { datatype, ctor: 1 },
         ),
         (
             "is$VNil",
-            "(func 0 ((Vec @(0))) Bool)",
+            "(func ((Vec A)) Bool)",
             GlobalKind::Tester { datatype, ctor: 0 },
         ),
         (
             "is$VCons",
-            "(func 0 ((Vec @(0))) Bool)",
+            "(func ((Vec A)) Bool)",
             GlobalKind::Tester { datatype, ctor: 1 },
         ),
         (
             "head",
-            "(func 0 ((Vec @(0))) @(0))",
+            "(func ((Vec A)) A)",
             GlobalKind::Selector {
                 datatype,
                 ctor: 1,
@@ -267,7 +252,7 @@ fn datatypes() {
         ),
         (
             "tail",
-            "(func 0 ((Vec @(0))) (Vec @(0)))",
+            "(func ((Vec A)) (Vec A))",
             GlobalKind::Selector {
                 datatype,
                 ctor: 1,
@@ -297,7 +282,7 @@ fn qual_datatype_poly() {
     let b = declare(&mut cx, "B", SortCtorKind::Datatype { arity: 1 });
     let bval = Field {
         name: Symbol::intern("bval"),
-        sort: cx.lower_sort(&parse("@(0)"), 1).unwrap(),
+        sort: lower_body(&mut cx, "(par (T) T)").unwrap(),
     };
     let ctors = vec![DataCtor {
         name: Symbol::intern("mkB"),
@@ -337,7 +322,7 @@ fn mutual_datatypes() {
     }
     let mut cx = cx.item_cx();
     let node = instance(&mut cx, "node");
-    assert_eq!(cx.display_sort(node).to_string(), "(func 0 (Forest) Tree)");
+    assert_eq!(cx.display_sort(node).to_string(), "(func (Forest) Tree)");
 }
 
 #[test]

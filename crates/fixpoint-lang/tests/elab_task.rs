@@ -200,12 +200,12 @@ fn check_candidates(task: &Task) {
 /// The variable of a `forall` may be polymorphic: each use is at an instance of its sort, inferred as a global's is.
 #[test]
 fn polymorphic_binder() {
-    let src = "(constraint (forall ((f (func 1 (@(0)) @(0)))) ((= (f 1) (if (f true) 1 0)))))";
+    let src = "(constraint (forall ((f (par (A) (func (A) A)))) ((= (f 1) (if (f true) 1 0)))))";
     let task = elaborate(src).unwrap();
     let c = &task.constraint;
     let printed = c.display(c.root(), &task.arena).to_string();
     let expected = concat!(
-        "(and (forall ((f (func 1 (@(0)) @(0)))) ",
+        "(and (forall ((f (par (A) (func (A) A)))) ",
         "(tag (= (apply f[Int] 1) (if (apply f[Bool] true) 1 0)) _)))",
     );
     assert_eq!(printed, expected);
@@ -216,9 +216,9 @@ fn polymorphic_binder() {
 fn polymorphic_local() {
     let msg =
         "a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter";
-    let src = "(axiom (forall ((g (func 1 (@(0)) @(0)))) (= (g 1) 1)))";
+    let src = "(axiom (forall ((g (par (A) (func (A) A)))) (= (g 1) 1)))";
     assert_eq!(error(src), format!("1:20: {msg}"));
-    let src = "(constraint (forall ((x Int)) ((exists ((g (func 1 (@(0)) @(0)))) (= (g x) x)))))";
+    let src = "(constraint (forall ((x Int)) ((exists ((g (par (A) (func (A) A)))) (= (g x) x)))))";
     assert_eq!(error(src), format!("1:44: {msg}"));
 }
 
@@ -226,18 +226,18 @@ fn polymorphic_local() {
 /// passed whole, and no qualifier parameter matches it.
 #[test]
 fn polymorphic_kvar_param() {
-    let decls = "(var $k ((func 1 (@(0)) @(0)) Int))
-                 (declare-const id (func 1 (@(0)) @(0)))
+    let decls = "(var $k ((par (A) (func (A) A)) Int))
+                 (declare-const id (par (A) (func (A) A)))
                  (qualif Q ((v ?a)) (= v v))";
     let src = format!(
         "{decls}
-         (constraint (forall ((f (func 1 (@(0)) @(0)))) (and ((= (f 1) 1)) ($k f 1) ($k id (f 2)))))"
+         (constraint (forall ((f (par (A) (func (A) A)))) (and ((= (f 1) 1)) ($k f 1) ($k id (f 2)))))"
     );
     let task = elaborate(&src).unwrap();
     let c = &task.constraint;
     let printed = c.display(c.root(), &task.arena).to_string();
     let expected = concat!(
-        "(and (forall ((f (func 1 (@(0)) @(0)))) (and (tag (= (apply f[Int] 1) 1) _) ",
+        "(and (forall ((f (par (A) (func (A) A)))) (and (tag (= (apply f[Int] 1) 1) _) ",
         "(tag ($k f 1) _) (tag ($k id (apply f[Int] 2)) _))))",
     );
     assert_eq!(printed, expected);
@@ -247,22 +247,22 @@ fn polymorphic_kvar_param() {
     assert!(q.match_param(&task.arena, 0, &k, 1, &mut q.empty_subst()));
     // The same sort up to the names of its parameters.
     let src = "(declare-sort P 2)
-               (var $k ((func 2 (@(1)) (P @(0) @(1)))))
-               (constraint (forall ((g (func 2 (@(0)) (P @(1) @(0))))) ($k g)))";
+               (var $k ((par (A B) (func (B) (P A B)))))
+               (constraint (forall ((g (par (A B) (func (A) (P B A))))) ($k g)))";
     elaborate(src).unwrap();
     let src = "(declare-sort P 2)
-               (var $k ((func 2 (@(1)) (P @(0) @(1)))))
-               (constraint (forall ((g (func 2 (@(0)) (P @(0) @(0))))) ($k g)))";
+               (var $k ((par (A B) (func (B) (P A B)))))
+               (constraint (forall ((g (par (A B) (func (A) (P A A))))) ($k g)))";
     assert!(
         elaborate(src).is_err_and(|e| e.contains("expected a variable of the polymorphic sort"))
     );
-    let msg = "expected a variable of the polymorphic sort `(func 1 (@(0)) @(0))`";
+    let msg = "expected a variable of the polymorphic sort `(par (A) (func (A) A))`";
     for arg in ["g", "(g 1)", "x"] {
         let src = format!(
-            "(var $k ((func 1 (@(0)) @(0))))
-             (constraint (forall ((x Int)) (forall ((g (func 1 (@(0)) Int))) ($k {arg}))))"
+            "(var $k ((par (A) (func (A) A))))
+             (constraint (forall ((x Int)) (forall ((g (par (A) (func (A) Int)))) ($k {arg}))))"
         );
-        assert_eq!(error(&src), format!("2:82: {msg}"), "{arg}");
+        assert_eq!(error(&src), format!("2:87: {msg}"), "{arg}");
     }
 }
 
@@ -271,9 +271,9 @@ fn polymorphic_kvar_param() {
 #[test]
 fn kvar_sort_params() {
     let src = "(declare-sort L 1)
-               (var $k (par (T) (T (func 1 (@(0)) T))))
-               (constraint (forall ((f (func 1 (@(0)) Int))) ($k 1 f)))
-               (constraint (forall ((g (func 1 (@(0)) (L Bool)))) (forall ((x (L Bool))) ($k x g))))";
+               (var $k (par (T) (T (par (A) (func (A) T)))))
+               (constraint (forall ((f (par (A) (func (A) Int)))) ($k 1 f)))
+               (constraint (forall ((g (par (A) (func (A) (L Bool))))) (forall ((x (L Bool))) ($k x g))))";
     let task = elaborate(src).unwrap();
     let c = &task.constraint;
     let insts: Vec<String> = (c.heads())
@@ -294,7 +294,7 @@ fn kvar_sort_params() {
         .iter())
     .map(|&s| task.arena.display_sort(s).to_string())
     .collect();
-    assert_eq!(sorts, ["@(0)", "(func 1 (@(0)) @(1))"]);
+    assert_eq!(sorts, ["A", "(par (B) (func (B) A))"]);
     // Each application at its own instance, and its arguments at the same instance.
     let src = "(var $k (par (T) (T T)))
                (constraint (and ($k 1 2) ($k true false)))";
@@ -308,16 +308,16 @@ fn kvar_sort_params() {
 }
 
 /// An argument passed whole is at the kvar's polymorphic parameter's sort for an instance of the kvar's sort
-/// parameters that mentions none of the polymorphic sort's own: `T`, `@(1)` there, can't stand for `@(0)`.
+/// parameters that mentions none of the polymorphic sort's own: `T` can't stand for `A`.
 #[test]
 fn kvar_sort_params_escape() {
-    let msg = "expected a variable of the polymorphic sort `(func 1 (@(0)) @(1))`";
-    let src = "(var $k (par (T) ((func 1 (@(0)) T))))
-               (constraint (forall ((g (func 1 (@(0)) @(0)))) ($k g)))";
-    assert_eq!(error(src), format!("2:67: {msg}"));
-    let src = "(var $k (par (T) ((func 1 (@(0)) T) T)))
-               (constraint (forall ((g (func 1 (@(0)) Int))) ($k g true)))";
-    assert_eq!(error(src), "2:68: cannot unify `Bool` with `Int`");
+    let msg = "expected a variable of the polymorphic sort `(par (B) (func (B) A))`";
+    let src = "(var $k (par (T) ((par (A) (func (A) T)))))
+               (constraint (forall ((g (par (A) (func (A) A)))) ($k g)))";
+    assert_eq!(error(src), format!("2:69: {msg}"));
+    let src = "(var $k (par (T) ((par (A) (func (A) T)) T)))
+               (constraint (forall ((g (par (A) (func (A) Int)))) ($k g true)))";
+    assert_eq!(error(src), "2:73: cannot unify `Bool` with `Int`");
 }
 
 /// A kvar whose applications instantiate its sort parameters at different sorts is cut, even sorts encoded alike,
@@ -393,7 +393,7 @@ fn corpus_errors() {
         ("T523", "17:21: unbound variable `a1`"),
         (
             "test04",
-            "8:31: cannot unify `(func 0 (Int) Bool)` with `Bool`",
+            "8:31: cannot unify `(func (Int) Bool)` with `Bool`",
         ),
         (
             "irregular_adt_00",
@@ -498,12 +498,12 @@ fn qualifiers() {
     let src = "(qualif Q (par (A) ((v A))) (= (bvadd v v) (+ v 1)))";
     assert_eq!(
         error(src),
-        "1:47: cannot unify `@(0)` with `?1`: a bitvector is never a number"
+        "1:47: cannot unify `A` with `?1`: a bitvector is never a number"
     );
     let src = "(qualif Q (par (A) ((v A))) (= (mod v 2) 0))";
-    assert_eq!(error(src), "1:37: cannot unify `@(0)` with `Int`");
+    assert_eq!(error(src), "1:37: cannot unify `A` with `Int`");
     let src = "(qualif Q (par (A B) ((v A) (z B))) (= v z))";
-    assert_eq!(error(src), "1:37: cannot unify `@(0)` with `@(1)`");
+    assert_eq!(error(src), "1:37: cannot unify `A` with `B`");
     let src = "(qualif Q (par (A) ((v A))) (= (as v A) v))";
     assert!(
         elaborate(src).is_err(),
@@ -530,42 +530,39 @@ fn qualifier_holes() {
     };
     let any = Domain::Any;
     let src = "(qualif Fst ((v ?a) (y ?b)) (= v (fst y)))";
-    let sorts = vec!["@(0)".to_string(), "(Pair @(0) @(1))".to_string()];
+    let sorts = vec!["A".to_string(), "(Pair A B)".to_string()];
     assert_eq!(qualifier(src), (sorts, vec![any, any]));
     let src = "(qualif Q (par (A) ((v A) (y ?b))) (= v (snd y)))";
-    let sorts = vec!["@(0)".to_string(), "(Pair @(1) @(0))".to_string()];
+    let sorts = vec!["A".to_string(), "(Pair B A)".to_string()];
     assert_eq!(qualifier(src), (sorts, vec![any, any]));
     let src = "(qualif Q ((v ?a) (w ?b)) (= v w))";
-    let sorts = vec!["@(0)".to_string(), "@(0)".to_string()];
+    let sorts = vec!["A".to_string(), "A".to_string()];
     assert_eq!(qualifier(src), (sorts, vec![any]));
     let src = "(qualif Q ((v ?a) (w ?a) (z ?c)) (<= v 0))";
-    let sorts = vec!["@(0)".to_string(), "@(0)".to_string(), "@(1)".to_string()];
+    let sorts = vec!["A".to_string(), "A".to_string(), "B".to_string()];
     assert_eq!(qualifier(src), (sorts, vec![Domain::Numeric, any]));
     let src = "(qualif Q ((v ?a)) (= v 0))";
     assert_eq!(
         qualifier(src),
-        (vec!["@(0)".to_string()], vec![Domain::Numeric])
+        (vec!["A".to_string()], vec![Domain::Numeric])
     );
     let src = "(qualif Q ((v ?a) (w ?a)) (< v w))";
-    let sorts = vec!["@(0)".to_string(), "@(0)".to_string()];
+    let sorts = vec!["A".to_string(), "A".to_string()];
     assert_eq!(qualifier(src), (sorts, vec![Domain::Ord]));
     let src = "(qualif Q ((v ?a)) (= v (bvadd v v)))";
     assert_eq!(
         qualifier(src),
-        (vec!["@(0)".to_string()], vec![Domain::BitVec])
+        (vec!["A".to_string()], vec![Domain::BitVec])
     );
     let src = "(qualif Q ((v ?a)) (= v (mod v 2)))";
     assert_eq!(qualifier(src), (vec!["Int".to_string()], vec![]));
     let src = "(qualif Q ((v (Pair ?a Int))) (= (fst v) (fst v)))";
     assert_eq!(
         qualifier(src),
-        (vec!["(Pair @(0) Int)".to_string()], vec![any])
+        (vec!["(Pair A Int)".to_string()], vec![any])
     );
     let src = "(qualif Q ((v ?a)) (= (fst v) (snd v)))";
-    assert_eq!(
-        qualifier(src),
-        (vec!["(Pair @(0) @(0))".to_string()], vec![any])
-    );
+    assert_eq!(qualifier(src), (vec!["(Pair A A)".to_string()], vec![any]));
     let src = format!("{pair}(qualif Q ((v (list ?a))) (= (fst v) 0))\n(declare-sort list 1)");
     assert_eq!(
         error(&src),
@@ -574,7 +571,7 @@ fn qualifier_holes() {
     let src = "(qualif Q ((v ?a)) (exists ((x ?a)) (= x (+ v 1))))";
     assert_eq!(
         qualifier(src),
-        (vec!["@(0)".to_string()], vec![Domain::Numeric])
+        (vec!["A".to_string()], vec![Domain::Numeric])
     );
     let src = "(qualif Q ((v ?a)) (exists ((x ?b)) (= v v)))";
     assert_eq!(error(src), "1:32: cannot infer the sort `?b`");
@@ -711,7 +708,7 @@ fn ordered_qualifier_params() {
 #[test]
 fn distinct() {
     let decls = "(declare-const a Int)\n(declare-const b Int)\n(declare-const p Bool)\n\
-                 (declare-const f (func 0 (Int) Int))\n(declare-const nil (func 1 () (list @(0))))\n\
+                 (declare-const f (func (Int) Int))\n(declare-const nil (par (A) (list A)))\n\
                  (declare-datatype D ((d))) (declare-sort list 1)\n";
     let task = elaborate(&format!("{decls}(distinct a b)\n(distinct p)")).err();
     assert_eq!(task, Some("8:1: expected `(distinct x y..)`".to_string()));
@@ -764,7 +761,7 @@ fn defines() {
 /// An axiom is a Boolean under its binders, with patterns.
 #[test]
 fn axioms() {
-    let src = "(declare-const f (func 0 (int) int))
+    let src = "(declare-const f (func (int) int))
         (axiom (forall ((x Int)) (! (> (f x) x) :pattern ((f x)))))";
     let task = elaborate(src).unwrap();
     let axiom = &task.axioms[0];
@@ -834,7 +831,7 @@ fn regular_datatypes() {
     let tree = "(declare-datatype T (par (A) ((node (kids (F A))))))";
     let forest = "(declare-datatype F (par (A) ((fnil) (fcons (t (T A)) (f (F A))))))";
     let pair = "(declare-datatype P (par (A B) ((pair (fst A) (snd B)))))";
-    let uses = "(declare-datatype U ((u (l (L Int)) (p (P Int Bool)) (g (func 0 ((L U)) U)))))";
+    let uses = "(declare-datatype U ((u (l (L Int)) (p (P Int Bool)) (g (func ((L U)) U)))))";
     elaborate(&[list, tree, forest, pair, uses].join("\n")).unwrap();
 }
 
@@ -859,7 +856,7 @@ const IRREGULAR: &[[&str; 4]] = &[
         "B",
     ],
     [
-        "(declare-datatype A ((a (f (func 0 (A) (L (L A)))))))\n(declare-datatype L (par (A) ((c (l (L (L A)))))))",
+        "(declare-datatype A ((a (f (func (A) (L (L A)))))))\n(declare-datatype L (par (A) ((c (l (L (L A)))))))",
         "2:37",
         "L",
         "L",

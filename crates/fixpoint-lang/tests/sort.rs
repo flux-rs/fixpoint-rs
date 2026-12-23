@@ -26,20 +26,23 @@ fn parses_and_prints() {
         ("(Int)", "Int"),
         ("bool", "Bool"),
         ("real", "Real"),
-        ("@(3)", "@(3)"),
         ("Str", "Str"),
         ("(Adt0)", "Adt0"),
         ("(list a##a29r)", "(list a##a29r)"),
         ("(_ BitVec 32)", "(_ BitVec 32)"),
-        ("(Map_t @(0) (Set_Set int))", "(Map_t @(0) (Set_Set Int))"),
+        ("(Map_t a (Set_Set int))", "(Map_t a (Set_Set Int))"),
         (
-            "(func 1 (@(0) (list @(0))) (list @(0)))",
-            "(func 1 (@(0) (list @(0))) (list @(0)))",
+            "(par (a) (func (a (list a)) (list a)))",
+            "(par (a) (func (a (list a)) (list a)))",
         ),
-        ("(func 1 () (list @(0)))", "(func 1 () (list @(0)))"),
+        ("(par (a) (list a))", "(par (a) (list a))"),
         (
-            "(func 0 ((_ BitVec 32) int ) (Adt0))",
-            "(func 0 ((_ BitVec 32) Int) Adt0)",
+            "(par (A B) (func (A) (par (A) (func (A) B))))",
+            "(par (A B) (func (A) (par (A) (func (A) B))))",
+        ),
+        (
+            "(func ((_ BitVec 32) int ) (Adt0))",
+            "(func ((_ BitVec 32) Int) Adt0)",
         ),
     ];
     for (src, printed) in cases {
@@ -50,7 +53,7 @@ fn parses_and_prints() {
 
 #[test]
 fn spans() {
-    let src = "(func 0 (int (Set_Set a)) bool)";
+    let src = "(func (int (Set_Set a)) bool)";
     let sort = parse(src).unwrap();
     let text = |span: Span| &src[span.lo as usize..span.hi as usize];
     assert_eq!(text(sort.span), src);
@@ -78,23 +81,31 @@ fn errors() {
             "((Set_Set int) int)",
             "1:2: expected an identifier, found a list",
         ),
-        ("(@(0) int)", "1:2: expected an identifier, found `@(0)`"),
         ("(Int int)", "1:6: `Int` takes no arguments"),
         (
             "forall",
             "1:1: expected an identifier, found the keyword `forall`",
         ),
-        ("(func 1 (int))", "1:1: expected `(func n (sorts..) sort)`"),
-        ("(func x () int)", "1:7: expected a number, found `x`"),
+        ("(func (int))", "1:1: expected `(func (sorts..) sort)`"),
+        ("(func 1 () int)", "1:1: expected `(func (sorts..) sort)`"),
         (
-            "(func 1 int int)",
-            "1:9: expected a list of sorts, found `int`",
+            "(func int int)",
+            "1:7: expected a list of sorts, found `int`",
+        ),
+        ("(par (A))", "1:1: expected `(par (T..) sort)`"),
+        (
+            "(par () Int)",
+            "1:6: `par` takes at least one sort parameter",
         ),
         (
-            "(func 99999999999 () int)",
-            "1:7: `99999999999` is too large",
+            "(par (A A) A)",
+            "1:9: the sort parameter `A` is declared twice",
         ),
-        ("@(99999999999)", "1:1: `@(99999999999)` is too large"),
+        ("(par (Int) Int)", "1:7: `Int` is a built-in sort"),
+        (
+            "(par (A) (A Int))",
+            "1:10: the sort parameter `A` takes no arguments",
+        ),
     ];
     for (src, expected) in cases {
         assert_eq!(

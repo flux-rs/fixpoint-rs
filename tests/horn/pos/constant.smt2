@@ -7,7 +7,7 @@
  
 (var $k0 (Int))
  
-(declare-const f (func 0 (Int) Int))
+(declare-const f (func (Int) Int))
  
  
  

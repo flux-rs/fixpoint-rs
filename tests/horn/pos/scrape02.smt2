@@ -4,7 +4,7 @@
 (declare-datatype Adt0 ((mkadt0$0) (mkadt0$1)))
 (declare-datatype Adt1 ((mkadt1$0 (fld1$0 int) (fld1$1 int))))
 
-(declare-const f$get_mode$0 (func 0 ((_ BitVec 32) int ) (Adt0)))  ;; flux def: FluxId { parent: DefId(0:230 ~ flux_demo[a644]::typestate_addr), name: "get_mode" }
+(declare-const f$get_mode$0 (func ((_ BitVec 32) int ) (Adt0)))  ;; flux def: FluxId { parent: DefId(0:230 ~ flux_demo[a644]::typestate_addr), name: "get_mode" }
 
 (var $k0 (int (_ BitVec 32) int)) ;; orig: $k5
 (var $k1 (int int int (_ BitVec 32) int)) ;; orig: $k0

@@ -1,6 +1,6 @@
 ;@ unsafe
 
-(declare-const f_add (func 0 (Int Int) Int))
+(declare-const f_add (func (Int Int) Int))
 
 ;; REQUIRES this axiom to pass
 ;; (axiom (forall ((x Int) (y Int))

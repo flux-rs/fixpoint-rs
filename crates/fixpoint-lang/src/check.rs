@@ -15,7 +15,7 @@
 //! Function sorts are curried, as in liquid-fixpoint (LF, `Types/Sorts.hs`): a function sort has one argument and a
 //! result. A sort constructor, unlike in LF, is applied to all its arguments at once, a [`SortList`](ir::SortList),
 //! and [`ir::Arena::app`] checks their number. A polymorphic sort is a [`SortKind::Forall`], whose parameters
-//! `@(i)` are [`SortKind::Param`] in its body; using it means instantiating it with fresh inference variables
+//! are [`SortKind::Param`]s in its body; using it means instantiating it with fresh inference variables
 //! ([`SortKind::Infer`]), which unification binds. The variables stay in the arena's sorts, but no sort of the IR
 //! mentions them.
 //!
@@ -99,7 +99,7 @@ pub struct ItemCx<'a> {
     scope: scope::Scope,
     /// The holes the item writes, by name, in the order it first writes them.
     holes: IndexMap<Symbol, Hole>,
-    /// The sort parameters `@(n)` the item may mention, those of a qualifier, none for other items: the domain
+    /// The sort parameters the item may mention, those of a qualifier, none for other items: the domain
     /// of each, the sorts it may be instantiated at, as the body needs. Those named by `par` come first, and
     /// generalizing the qualifier's holes adds the others ([`ItemCx::generalize`]).
     sort_params: Vec<Domain>,
@@ -217,7 +217,7 @@ impl Context {
 }
 
 impl<'a> ItemCx<'a> {
-    /// A context for an item of `cx` whose nodes are `nodes` and whose sort parameters are `@(0)..@(sort_params - 1)`.
+    /// A context for an item of `cx` whose nodes are `nodes`, with `sort_params` sort parameters.
     fn new(cx: &'a mut Context, nodes: Range<NodeId>, sort_params: u32) -> ItemCx<'a> {
         ItemCx {
             cx,

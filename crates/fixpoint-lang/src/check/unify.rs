@@ -10,7 +10,7 @@
 //! then only `Int` or `Real` binds it. `Int` never unifies with `Real`, so numbers never mix. Likewise an unbound
 //! class may be of bitvectors, and then only a `(_ BitVec n)` binds it: the bitvector functions of the theories are
 //! polymorphic in the width this way. These are the [`Domain`]s of unbound classes. Binding a class to a qualifier's
-//! sort parameter `@(n)` bounds the parameter by the class's domain instead: the qualifier records it, and is
+//! sort parameter bounds the parameter by the class's domain instead: the qualifier records it, and is
 //! instantiated only at sorts in it. A qualifier's holes are inference variables, and those left unbound once its
 //! body is checked become sort parameters of their classes' domains ([`ItemCx::generalize`]).
 
@@ -89,8 +89,8 @@ impl Context {
         self.substitute(body, args)
     }
 
-    /// `sort`, under a binder whose parameters are replaced by `args`: `@(i)` by `args[i]`, and inside the
-    /// polymorphic sorts of `sort`, numbered past their own parameters. Parameters past the end of `args` stay. The
+    /// `sort`, under a binder whose parameters are replaced by `args`: the parameter `i` by `args[i]`, numbered past
+    /// their own parameters inside the polymorphic sorts of `sort`. Parameters past the end of `args` stay. The
     /// `args` mention no parameters, so they are the same at any depth: instantiating a binder is the same for a
     /// constant, a `forall`'s variable or a kvar.
     pub fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
@@ -217,7 +217,7 @@ impl ItemCx<'_> {
     /// Unifies the polymorphic sorts `a` and `b` up to the names of their parameters: they have as many parameters,
     /// and their bodies unify with each parameter of one paired with one parameter of the other, one-to-one. An
     /// inference variable stands for a sort outside both, so it unifies only with sorts that mention no parameter:
-    /// `(func 1 (@(0)) ?0)` doesn't unify with `(func 1 (@(0)) @(0))`. Sorts that aren't polymorphic unify as
+    /// `(par (A) (func (A) ?0))` doesn't unify with `(par (A) (func (A) A))`. Sorts that aren't polymorphic unify as
     /// [`ItemCx::unify`] has it.
     pub(crate) fn unify_schemes(&mut self, a: Sort, b: Sort) -> Result<(), Failure> {
         let (params, body_a) = self.split_forall(a);
@@ -230,7 +230,7 @@ impl ItemCx<'_> {
     }
 
     /// Unifies the two sorts of `pair`, bodies of polymorphic sorts whose parameters are paired by `pairing`: the
-    /// parameter `@(i)` of the first with `@(pairing[i])` of the second. Adds the pairs it needs.
+    /// parameter `i` of the first with `pairing[i]` of the second. Adds the pairs it needs.
     fn unify_bodies(
         &mut self,
         pair: [Sort; 2],
@@ -264,7 +264,7 @@ impl ItemCx<'_> {
         }
     }
 
-    /// Whether `sort` mentions a parameter `@(n)`, through bound variables.
+    /// Whether `sort` mentions a sort parameter, through bound variables.
     fn mentions_params(&mut self, sort: Sort) -> bool {
         let sort = self.probe(sort);
         match self.sort_kind(sort) {
@@ -305,7 +305,7 @@ impl ItemCx<'_> {
         self.vars.unify_var_value(var, VarValue::Known(pair[1]))
     }
 
-    /// Requires the sorts that the item's own sort parameter `@(n)` is instantiated at to be in `domain` as well,
+    /// Requires the sorts that the item's own sort parameter `n` is instantiated at to be in `domain` as well,
     /// since a variable of `domain` is bound to it.
     fn bound_param(&mut self, n: u32, domain: Domain) -> Result<(), Failure> {
         let bound = &mut self.sort_params[n as usize];

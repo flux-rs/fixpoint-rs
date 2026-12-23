@@ -10,7 +10,7 @@ use super::constraint::Constraint;
 use super::expr::{Binder, Expr, List, NodeId};
 use super::parser::{Ident, Parser};
 use super::sexp::{SExpr, read};
-use super::sort::{Sort, SortKind, builtin};
+use super::sort::{Sort, bind_params, builtin, is_hole};
 use super::span::{Error, Result, Span};
 use crate::symbol::{Symbol, sym};
 
@@ -62,8 +62,9 @@ pub enum ItemKind {
 
 /// A qualifier: a template for the solutions of kvars.
 ///
-/// The sorts of its parameters may mention its sort parameters, named by `par`, which the parser replaces: the `i`th
-/// by `@(i)`. Holes, `?a`, stay names: elaboration infers them, and generalizes those left open in the parameters.
+/// The sorts of its parameters may mention its sort parameters, named by `par`, which the parser replaces by
+/// [`SortKind::Param`](super::SortKind::Param)s. Holes, `?a`, stay names: elaboration infers them, and generalizes
+/// those left open in the parameters.
 #[derive(Debug)]
 pub struct Qualifier {
     /// Its name.
@@ -88,7 +89,7 @@ pub struct QualParam {
 /// The declaration of a kvar.
 ///
 /// The sorts of its parameters may mention its sort parameters, named by `par`, which the parser replaces by
-/// [`SortKind::Param`]: the `i`th by `@(i)`, and inside a polymorphic sort of `n` parameters by `@(n + i)`.
+/// [`SortKind::Param`](super::SortKind::Param)s.
 #[derive(Debug)]
 pub struct KVarDecl {
     /// The kvar.
@@ -128,7 +129,7 @@ pub struct DefineFun {
 pub struct DataDecl {
     /// The sort constructor.
     pub name: Ident,
-    /// The sort parameters, named by `par`: the `i`th is `@(i)` in the sorts of the fields.
+    /// The sort parameters, named by `par`: the `i`th is the parameter `i` in the sorts of the fields.
     pub params: Vec<Ident>,
     /// The constructors.
     pub ctors: Vec<DataCtor>,
@@ -369,7 +370,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The items of the list `e`, each parsed by `parse`; `what` describes the list, for errors.
-    fn list_of<T>(
+    pub(super) fn list_of<T>(
         &self,
         e: &'a SExpr,
         what: &str,
@@ -397,10 +398,9 @@ impl<'a> Parser<'a> {
         let mut params = self.list_of(params, "a list of parameters `(x sort)`", |p| {
             self.qual_param(p)
         })?;
+        let mut used = vec![false; sort_params.len()];
         for param in &mut params {
-            let msg = "a qualifier's parameters can't have sort variables: name sort parameters with `par`, \
-                       or write a hole such as `?a` for a sort to infer";
-            bind_params(&mut param.binder.sort, &sort_params, msg)?;
+            bind_params(&mut param.binder.sort, &sort_params, 0, &mut used)?;
         }
         Ok(Qualifier {
             name,
@@ -437,7 +437,7 @@ impl<'a> Parser<'a> {
         let mut sorts = self.list_of(sorts, "a list of sorts", |s| self.sort(s))?;
         let mut used = vec![false; sort_params.len()];
         for sort in &mut sorts {
-            bind_kparams(sort, &sort_params, 0, &mut used)?;
+            bind_params(sort, &sort_params, 0, &mut used)?;
         }
         if let Some(i) = used.iter().position(|&u| !u) {
             let param = sort_params[i];
@@ -494,9 +494,9 @@ impl<'a> Parser<'a> {
                 "a datatype has at least one constructor",
             ));
         }
+        let mut used = vec![false; params.len()];
         for field in ctors.iter_mut().flat_map(|c| &mut c.fields) {
-            let msg = "the fields of a datatype name its sort parameters, declared with `par`";
-            bind_params(&mut field.sort, &params, msg)?;
+            bind_params(&mut field.sort, &params, 0, &mut used)?;
         }
         Ok(DataDecl {
             name,
@@ -521,32 +521,6 @@ impl<'a> Parser<'a> {
             arity: self.u32(n)?,
             ordered,
         })
-    }
-
-    /// The sort parameters `(T..)` of `par`: at least one, distinct, and neither built-in sorts nor holes.
-    fn sort_params(&self, e: &'a SExpr) -> Result<Vec<Ident>> {
-        let params = self.list_of(e, "a list of sort parameters", |p| self.ident(p))?;
-        if params.is_empty() {
-            return Err(Error::new(
-                e.span,
-                "`par` takes at least one sort parameter",
-            ));
-        }
-        for (i, param) in params.iter().enumerate() {
-            if builtin(param.name).is_some() {
-                let msg = format!("`{param}` is a built-in sort");
-                return Err(Error::new(param.span, msg));
-            }
-            if is_hole(param.name) {
-                let msg = format!("a sort parameter can't be named `{param}`: `?` starts a hole");
-                return Err(Error::new(param.span, msg));
-            }
-            if params[..i].iter().any(|p| p.name == param.name) {
-                let msg = format!("the sort parameter `{param}` is declared twice");
-                return Err(Error::new(param.span, msg));
-            }
-        }
-        Ok(params)
     }
 
     /// `(ctor (field sort)..)`
@@ -614,84 +588,6 @@ impl<'a> Parser<'a> {
         }
         let values: Vec<_> = options.iter().map(|o| format!("`{}`", o.value())).collect();
         Err(self.expected(&values.join(" or "), value))
-    }
-}
-
-/// Whether `name` is a hole: a sort to infer, written `?a`.
-pub(crate) fn is_hole(name: Symbol) -> bool {
-    name.as_str().starts_with('?')
-}
-
-/// Replaces each of `params` in `sort` by its sort parameter: the `i`th by `@(i)`. The sorts of a datatype's fields
-/// and of a qualifier's parameters name their sort parameters; an `@(n)` there is an error, `var_error`.
-fn bind_params(sort: &mut Sort, params: &[Ident], var_error: &str) -> Result<()> {
-    match &mut sort.kind {
-        SortKind::Int
-        | SortKind::Bool
-        | SortKind::Real
-        | SortKind::String
-        | SortKind::BitVec(_) => Ok(()),
-        SortKind::Param(_) => Err(Error::new(sort.span, var_error)),
-        SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
-            Some(_) if !args.is_empty() => Err(Error::new(
-                sort.span,
-                format!("the sort parameter `{name}` takes no arguments"),
-            )),
-            Some(i) => {
-                sort.kind = SortKind::Param(u32::try_from(i).expect("fewer than 2^32 parameters"));
-                Ok(())
-            }
-            None => args
-                .iter_mut()
-                .try_for_each(|arg| bind_params(arg, params, var_error)),
-        },
-        SortKind::Func { args, ret, .. } => args
-            .iter_mut()
-            .chain([&mut **ret])
-            .try_for_each(|arg| bind_params(arg, params, var_error)),
-    }
-}
-
-/// Replaces the names of a kvar's sort parameters `params` in `sort`, inside `depth` parameters of the polymorphic
-/// sort around it, by [`SortKind::Param`]: the `i`th by `@(depth + i)`. Marks in `used` those it finds. An `@(n)`
-/// there is a parameter of the polymorphic sort around it, so `n` must be less than `depth`.
-fn bind_kparams(sort: &mut Sort, params: &[Ident], depth: u32, used: &mut [bool]) -> Result<()> {
-    match &mut sort.kind {
-        SortKind::Int
-        | SortKind::Bool
-        | SortKind::Real
-        | SortKind::String
-        | SortKind::BitVec(_) => Ok(()),
-        SortKind::Param(n) if *n < depth => Ok(()),
-        SortKind::Param(n) => {
-            let msg = format!("`@({n})` is out of range: the number of sort parameters is {depth}");
-            Err(Error::new(sort.span, msg))
-        }
-        SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
-            Some(_) if !args.is_empty() => Err(Error::new(
-                sort.span,
-                format!("the sort parameter `{name}` takes no arguments"),
-            )),
-            Some(i) => {
-                used[i] = true;
-                let i = u32::try_from(i).expect("fewer than 2^32 parameters");
-                sort.kind = SortKind::Param(depth.saturating_add(i));
-                Ok(())
-            }
-            None => args
-                .iter_mut()
-                .try_for_each(|arg| bind_kparams(arg, params, depth, used)),
-        },
-        SortKind::Func {
-            params: n,
-            args,
-            ret,
-        } => {
-            let depth = depth.saturating_add(*n);
-            args.iter_mut()
-                .chain([&mut **ret])
-                .try_for_each(|arg| bind_kparams(arg, params, depth, used))
-        }
     }
 }
 

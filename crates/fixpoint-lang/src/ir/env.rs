@@ -73,7 +73,7 @@ pub struct DataCtor {
 pub struct Field {
     /// The name of its selector.
     pub name: Symbol,
-    /// Its sort, in which `@(i)` is the `i`th parameter of the datatype.
+    /// Its sort, in which the parameter `i` is the `i`th parameter of the datatype.
     pub sort: Sort,
 }
 

@@ -23,7 +23,7 @@
 - LF's `(cast e sort)` is `e` in the generated corpus: LF's encoding erases it, and each of LH's annotates a value
   of that sort (see `LF.md`).
 - LF's unsorted equality `(~~ a b)` is `(= a b)` in the generated corpus if `a` and `b` have one sort, and `(= a
-  (unpack b))` if `a` is a list of `Char` and `b` a string, with `(declare-const unpack (func 0 (String) (list
+  (unpack b))` if `a` is a list of `Char` and `b` a string, with `(declare-const unpack (func (String) (list
   Char)))`: LF encodes both as strings. Other uses, and `!~`, aren't converted.
 - A qualifier names its sort parameters with `par`, as a datatype does: `(qualif Q (par (T0) ((v T0) (xs (List
   T0)))) e)` for LF's `(qualif Q ((v @(0)) (xs (List @(0)))) e)`. The generated LH corpus writes them as holes

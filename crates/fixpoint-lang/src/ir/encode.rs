@@ -62,7 +62,7 @@ impl fmt::Display for EncodeError {
             EncodeError::Smt(err) => write!(f, "{err}"),
             EncodeError::Unsupported { what, .. } => write!(f, "{what} is not supported yet"),
             EncodeError::UnboundVar(v) => write!(f, "variable {v:?} is not bound"),
-            EncodeError::UnboundSortParam(n) => write!(f, "sort parameter @({n}) is not bound"),
+            EncodeError::UnboundSortParam(n) => write!(f, "the sort parameter {n} is not bound"),
             EncodeError::RecursiveDefine(name) => {
                 write!(f, "definition `{name}` is applied in its own body")
             }
@@ -104,7 +104,7 @@ type Datatype<C> = (
 struct Scope<'e, C: SmtContext> {
     /// The terms of the local binders, innermost last: `Bound(n)` is the `n`th from the end.
     locals: Vec<C::Term>,
-    /// The sorts at which the sort parameters `@(n)` are instantiated, encoded.
+    /// The sorts at which the sort parameters are instantiated, encoded.
     params: Vec<C::Sort>,
     /// The terms of the `forall` variables. `None` in a closed body, such as a qualifier's.
     env: Option<&'e Env<Arena, C>>,
@@ -227,7 +227,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         })
     }
 
-    /// The variables of a quantifier over `binders`, each by hint and sort, with the sort parameters `@(n)` of the
+    /// The variables of a quantifier over `binders`, each by hint and sort, with the sort parameters of the
     /// enclosing qualifier instantiated at `inst`.
     fn quant_vars<'b>(
         &mut self,
@@ -258,7 +258,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         sorts.iter().map(|&s| self.encode_sort(s, cx)).collect()
     }
 
-    /// Encodes `s`, with the parameters `@(n)` of the binder around it instantiated at `inst`: the sort parameters of
+    /// Encodes `s`, with the parameters of the binder around it instantiated at `inst`: the sort parameters of
     /// a qualifier, or, in the sort of a kvar's parameter, of the kvar. A polymorphic sort is never encoded.
     fn sort_at(&mut self, s: Sort, inst: &[C::Sort], cx: &mut C) -> Result<C::Sort, EncodeError> {
         let arena = self.arena;
@@ -314,7 +314,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     }
 
     /// Describes `s` for the backend: as the sort of a field of a datatype of `group`, the datatypes being defined
-    /// together, whose sort parameters `@(n)` are the datatype's own; or, with no `group`, as the sort of a
+    /// together, whose sort parameters are the datatype's own; or, with no `group`, as the sort of a
     /// declaration, whose sort parameters are the declaration's.
     fn field_sort(&mut self, s: Sort, group: &[SortCtor]) -> Result<FieldSort<C>, EncodeError> {
         let arena = self.arena;

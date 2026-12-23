@@ -15,11 +15,11 @@ const GLOBALS: &[(&str, &str)] = &[
     ("b", "bool"),
     ("i", "int"),
     ("x", "real"),
-    ("f", "(func 0 (int) int)"),
-    ("g", "(func 0 (int int) int)"),
-    ("r", "(func 0 (real) real)"),
-    ("id", "(func 1 (@(0)) @(0))"),
-    ("zero", "(func 1 () @(0))"),
+    ("f", "(func (int) int)"),
+    ("g", "(func (int int) int)"),
+    ("r", "(func (real) real)"),
+    ("id", "(par (A) (func (A) A))"),
+    ("zero", "(par (A) A)"),
 ];
 
 /// A context with the [`GLOBALS`].
@@ -198,19 +198,19 @@ fn applications() {
         ("(f (f i))", "(f (f i))"),
         ("(g i)", "(apply g i)"),
         ("(r 1)", "(r 1)"),
-        ("(id f 1)", "(apply (id[(func 0 (Int) Int)] f) 1)"),
+        ("(id f 1)", "(apply (id[(func (Int) Int)] f) 1)"),
         (
-            "(forall ((h (func 0 (int) int))) (= (h 1) 2))",
-            "(forall ((h (func 0 (Int) Int))) (= (apply ^0 1) 2))",
+            "(forall ((h (func (int) int))) (= (h 1) 2))",
+            "(forall ((h (func (Int) Int))) (= (apply ^0 1) 2))",
         ),
     ];
     let errors = [
         ("(f b)", "1:4: cannot unify `Bool` with `Int`"),
         ("(r i)", "1:4: cannot unify `Int` with `Real`"),
-        ("(i 1)", "1:2: cannot unify `Int` with `(func 0 (?0) ?1)`"),
+        ("(i 1)", "1:2: cannot unify `Int` with `(func (?0) ?1)`"),
     ];
     check(&cases, &errors);
-    assert_eq!(sort("(g 1)", None), "(func 0 (Int) Int)");
+    assert_eq!(sort("(g 1)", None), "(func (Int) Int)");
 }
 
 /// `let` binds its value's sort; `lam` makes a function.
@@ -225,7 +225,7 @@ fn binders() {
         ("((lam (y Int) y) 1)", "(apply (lam (y Int) ^0) 1)"),
     ];
     check(&cases, &[]);
-    assert_eq!(sort("(lam (y Int) (> y 0))", None), "(func 0 (Int) Bool)");
+    assert_eq!(sort("(lam (y Int) (> y 0))", None), "(func (Int) Bool)");
 }
 
 /// Literals: strings are of sort `String`, and solver literals of the sort they are written with.

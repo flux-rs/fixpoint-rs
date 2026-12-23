@@ -53,20 +53,20 @@ fn sorts_are_hash_consed() {
     let f = cx.func(&[a, Sort::BOOL], Sort::REAL);
     assert_eq!(
         cx.display_sort(f).to_string(),
-        "(func 0 ((Vec Int) Bool) Real)"
+        "(func ((Vec Int) Bool) Real)"
     );
     assert_eq!(cx.func(&[], Sort::REAL), Sort::REAL);
     let SortKind::Func { arg, ret } = cx.sort_kind(f) else {
         panic!()
     };
     assert_eq!(arg, a);
-    assert_eq!(cx.display_sort(ret).to_string(), "(func 0 (Bool) Real)");
+    assert_eq!(cx.display_sort(ret).to_string(), "(func (Bool) Real)");
     let p = cx.mk(SortKind::Param(1));
     let nested = cx.app(vec, &[p]).unwrap();
     let g = cx.func(&[f], nested);
     assert_eq!(
         cx.display_sort(g).to_string(),
-        "(func 0 ((func 0 ((Vec Int) Bool) Real)) (Vec @(1)))"
+        "(func ((func ((Vec Int) Bool) Real)) (Vec B))"
     );
 }
 
@@ -134,7 +134,7 @@ fn occurs_check() {
     unify(&mut cx, x, y).unwrap();
     assert_eq!(
         unify(&mut cx, f, x).unwrap_err(),
-        "cannot unify `(func 0 (?1) Int)` with `?1`: `?1` occurs in `(func 0 (?1) Int)`"
+        "cannot unify `(func (?1) Int)` with `?1`: `?1` occurs in `(func (?1) Int)`"
     );
 }
 
@@ -148,7 +148,7 @@ fn structure() {
     let f = cx.func(&[x, Sort::BOOL], x);
     let g = cx.func(&[Sort::INT, y], Sort::INT);
     unify(&mut cx, f, g).unwrap();
-    assert_eq!(show(&mut cx, f), "(func 0 (Int Bool) Int)");
+    assert_eq!(show(&mut cx, f), "(func (Int Bool) Int)");
     let vb = cx.app(vec, &[Sort::BOOL]).unwrap();
     let vi = cx.app(vec, &[Sort::INT]).unwrap();
     assert_eq!(
@@ -158,7 +158,7 @@ fn structure() {
     let h = cx.func(&[Sort::INT], Sort::INT);
     assert_eq!(
         unify(&mut cx, h, vi).unwrap_err(),
-        "cannot unify `(func 0 (Int) Int)` with `(Vec Int)`"
+        "cannot unify `(func (Int) Int)` with `(Vec Int)`"
     );
     let va = cx.app(vec, &[apple]).unwrap();
     assert_eq!(
@@ -183,7 +183,7 @@ fn int_and_real_dont_mix() {
     let g = cx.func(&[Sort::REAL], Sort::REAL);
     assert_eq!(
         unify(&mut cx, f, g).unwrap_err(),
-        "cannot unify `(func 0 (Int) Real)` with `(func 0 (Real) Real)`: `Int` and `Real` differ"
+        "cannot unify `(func (Int) Real)` with `(func (Real) Real)`: `Int` and `Real` differ"
     );
 }
 
@@ -213,16 +213,16 @@ fn parameters_are_rigid() {
     unify(&mut cx, p0, p0).unwrap();
     assert_eq!(
         unify(&mut cx, p0, p1).unwrap_err(),
-        "cannot unify `@(0)` with `@(1)`"
+        "cannot unify `A` with `B`"
     );
     let x = cx.fresh_var();
     unify(&mut cx, x, p1).unwrap();
-    assert_eq!(show(&mut cx, x), "@(1)");
+    assert_eq!(show(&mut cx, x), "B");
 }
 
-/// `pos/qual-poly-constant`: the qualifier parameter `(b @(0))` takes the polymorphic constant
-/// `gt : (func 1 (@(0) @(0)) bool)`. Instantiating both schemes first keeps their `@(0)`s apart, so `f`'s sort
-/// `(func 0 (@(0)) int)` resolves to a finite sort.
+/// `pos/qual-poly-constant`: the qualifier parameter `(b T0)` takes the polymorphic constant
+/// `gt : (par (A) (func (A A) bool))`. Instantiating both first keeps `T0` and `A` apart, so `f`'s sort
+/// `(func (T0) int)` resolves to a finite sort.
 #[test]
 fn qual_poly_constant() {
     let mut cx = Context::new();
@@ -237,11 +237,11 @@ fn qual_poly_constant() {
     let gt_args = cx.fresh_vars(1);
     let gt = cx.forall(1, gt);
     let gt = cx.instantiate(gt, &gt_args);
-    assert_eq!(cx.display_sort(gt).to_string(), "(func 0 (?1 ?1) Bool)");
+    assert_eq!(cx.display_sort(gt).to_string(), "(func (?1 ?1) Bool)");
     unify(&mut cx, b, gt).unwrap();
-    assert_eq!(show(&mut cx, f), "(func 0 ((func 0 (?1 ?1) Bool)) Int)");
+    assert_eq!(show(&mut cx, f), "(func ((func (?1 ?1) Bool)) Int)");
     unify(&mut cx, gt_args[0], Sort::INT).unwrap();
-    assert_eq!(show(&mut cx, f), "(func 0 ((func 0 (Int Int) Bool)) Int)");
+    assert_eq!(show(&mut cx, f), "(func ((func (Int Int) Bool)) Int)");
 }
 
 /// Each instance of a scheme gets its own variables.
@@ -257,8 +257,8 @@ fn instances_are_independent() {
     let a = cx.instantiate(scheme, &args);
     let args = cx.fresh_vars(1);
     let b = cx.instantiate(scheme, &args);
-    assert_eq!(cx.display_sort(a).to_string(), "(func 0 (?0) (Vec ?0))");
-    assert_eq!(cx.display_sort(b).to_string(), "(func 0 (?1) (Vec ?1))");
+    assert_eq!(cx.display_sort(a).to_string(), "(func (?0) (Vec ?0))");
+    assert_eq!(cx.display_sort(b).to_string(), "(func (?1) (Vec ?1))");
     for (sort, arg) in [(a, Sort::INT), (b, Sort::BOOL)] {
         let va = cx.app(vec, &[arg]).unwrap();
         let expected = cx.func(&[arg], va);
@@ -279,12 +279,9 @@ fn instantiation_is_simultaneous() {
     let scheme = cx.forall(2, body);
     let vp1 = cx.app(vec, &[p1]).unwrap();
     let sort = cx.instantiate(scheme, &[vp1, Sort::INT]);
-    assert_eq!(
-        cx.display_sort(sort).to_string(),
-        "(func 0 ((Vec @(1))) Int)"
-    );
+    assert_eq!(cx.display_sort(sort).to_string(), "(func ((Vec B)) Int)");
     let sort = cx.instantiate(scheme, &[Sort::BOOL]);
-    assert_eq!(cx.display_sort(sort).to_string(), "(func 0 (Bool) @(1))");
+    assert_eq!(cx.display_sort(sort).to_string(), "(func (Bool) B)");
 }
 
 /// Joining a chain of variables from its end makes one class, with one name, which one binding binds.
@@ -319,7 +316,7 @@ fn numeric_variables() {
     assert_eq!(unify(&mut cx, Sort::BOOL, n).unwrap_err(), error("Bool"));
     assert_eq!(unify(&mut cx, x, apple).unwrap_err(), error("Apple"));
     let p = cx.mk(SortKind::Param(0));
-    assert_eq!(unify(&mut cx, n, p).unwrap_err(), error("@(0)"));
+    assert_eq!(unify(&mut cx, n, p).unwrap_err(), error("A"));
     let [vx, vb] = [x, Sort::BOOL].map(|sort| cx.app(vec, &[sort]).unwrap());
     assert_eq!(
         unify(&mut cx, vx, vb).unwrap_err(),

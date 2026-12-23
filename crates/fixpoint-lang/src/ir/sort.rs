@@ -35,8 +35,8 @@ newtype_index! {
     pub struct DomainList;
 }
 
-/// Sort parameters bound over `value`, numbered from the innermost binder (de Bruijn): in `value`, `@(0)..@(n - 1)`
-/// are the binder's own `n` parameters, and `@(n + i)` is the parameter `@(i)` of the binder around it. A
+/// Sort parameters bound over `value`, numbered from the innermost binder (de Bruijn): in `value`, the parameters
+/// `0..n` are the binder's own `n`, and `n + i` is the parameter `i` of the binder around it. A
 /// polymorphic sort is one ([`SortKind::Forall`]), and so is the signature of a kvar, whose parameters' sorts
 /// mention its sort parameters, inside their own polymorphic sorts too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,7 +60,7 @@ pub enum SortKind {
     String,
     /// `(_ BitVec n)`: bitvectors of `n` bits, at least one.
     BitVec(u32),
-    /// The parameter `@(n)` of an enclosing [`Binder`], qualifier or datatype, numbered from the innermost binder. It
+    /// The parameter `n` of the binders around it, a [`Binder`], qualifier or datatype, numbered from the innermost. It
     /// is rigid: it unifies only with itself and inference variables.
     Param(u32),
     /// An inference variable, which unification may bind.
@@ -79,7 +79,7 @@ pub enum SortKind {
         /// The result.
         ret: Sort,
     },
-    /// A polymorphic sort `(func n ..)`, whose binder has at least one parameter, over its body. It is the sort of a
+    /// A polymorphic sort `(par (T..) ..)`, whose binder has at least one parameter, over its body. It is the sort of a
     /// name only, never inside another sort: of a constant, a `forall`'s variable or a kvar's parameter. Each use of
     /// the name is at an instance of it, except as an argument of a kvar at the same sort, which passes it whole.
     Forall(Binder<Sort>),
@@ -209,7 +209,7 @@ impl Domain {
     }
 }
 
-/// The sorts that the sort parameters `@(n)` of a qualifier are bound to, by matching its parameters' sorts against
+/// The sorts that the sort parameters of a qualifier are bound to, by matching its parameters' sorts against
 /// the sorts of a kvar's arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SortSubst(Vec<Option<Sort>>);
@@ -220,12 +220,12 @@ impl SortSubst {
         SortSubst(vec![None; params])
     }
 
-    /// Returns the sort that `@(n)` is bound to, if any.
+    /// Returns the sort that the parameter `n` is bound to, if any.
     pub fn get(&self, n: u32) -> Option<Sort> {
         self.0.get(n as usize).copied().flatten()
     }
 
-    /// Binds `@(n)` to `sort`. Returns false if it is bound to another sort already, or isn't a parameter.
+    /// Binds the parameter `n` to `sort`. Returns false if it is bound to another sort already, or isn't a parameter.
     fn bind(&mut self, n: u32, sort: Sort) -> bool {
         match self.0.get_mut(n as usize) {
             Some(Some(bound)) => *bound == sort,
@@ -268,10 +268,10 @@ impl Arena {
         }
     }
 
-    /// Checks whether `pat`, which may mention the sort parameters `@(n)` of a qualifier, matches `sort`, the sort
-    /// of a kvar's parameter, given the bindings in `su`, binding each `@(n)` to a sort in `domains[n]` only. The
-    /// kvar's sort parameter `@(i)` in `sort` is one of the sorts in `kvar_domains[i]`, so `@(n)` may be bound to it
-    /// if all of them are in `domains[n]`. If it matches, adds the bindings it needs to `su`.
+    /// Checks whether `pat`, which may mention the sort parameters of a qualifier, matches `sort`, the sort of a
+    /// kvar's parameter, given the bindings in `su`, binding each parameter `n` to a sort in `domains[n]` only. The
+    /// kvar's sort parameter `i` in `sort` is one of the sorts in `kvar_domains[i]`, so `n` may be bound to it if all
+    /// of them are in `domains[n]`. If it matches, adds the bindings it needs to `su`.
     pub(crate) fn match_sort(
         &self,
         pat: Sort,
@@ -408,50 +408,88 @@ impl Arena {
 
     /// `sort` written as in the source, with inference variables written `?n`, bound or not:
     /// [resolve](crate::check::ItemCx::resolve) it first to see what they stand for. Parts shared within the sort
-    /// are written each time they occur.
+    /// are written each time they occur. Sort parameters get names from `A` on, by level: those of the binders
+    /// around `sort`, such as a qualifier's or a kvar's, first, then those of the polymorphic sorts in it, outermost
+    /// first.
     pub fn display_sort(&self, sort: Sort) -> impl fmt::Display + '_ {
-        fmt::from_fn(move |f| self.fmt_sort(f, sort))
+        fmt::from_fn(move |f| {
+            let names = Names {
+                free: self.free_params(sort, 0),
+                levels: Vec::new(),
+            };
+            self.fmt_sort(f, sort, &names)
+        })
     }
 
-    /// Writes `sort`.
-    fn fmt_sort(&self, f: &mut fmt::Formatter<'_>, sort: Sort) -> fmt::Result {
+    /// The number of parameters of the binders around `sort` that it mentions, up to the last it mentions, inside
+    /// polymorphic sorts of `depth` parameters in all.
+    fn free_params(&self, sort: Sort, depth: u32) -> u32 {
+        match self.sort_kind(sort) {
+            SortKind::Param(n) => (n + 1).saturating_sub(depth),
+            SortKind::Forall(b) => self.free_params(b.value, depth + self.param_count(b.params)),
+            SortKind::App { args, .. } => (self.args(args).iter())
+                .map(|&arg| self.free_params(arg, depth))
+                .max()
+                .unwrap_or(0),
+            SortKind::Func { arg, ret } => {
+                (self.free_params(arg, depth)).max(self.free_params(ret, depth))
+            }
+            SortKind::Int
+            | SortKind::Bool
+            | SortKind::Real
+            | SortKind::String
+            | SortKind::BitVec(_)
+            | SortKind::Infer(_) => 0,
+        }
+    }
+
+    /// Writes `sort`, whose sort parameters are named by `names`.
+    fn fmt_sort(&self, f: &mut fmt::Formatter<'_>, sort: Sort, names: &Names) -> fmt::Result {
         match self.sort_kind(sort) {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
             SortKind::Real => f.write_str("Real"),
             SortKind::String => f.write_str("String"),
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
-            SortKind::Param(n) => write!(f, "@({n})"),
+            SortKind::Param(n) => write!(f, "{}", param_name(names.level(n))),
             SortKind::Infer(InferVar(n)) => write!(f, "?{n}"),
-            SortKind::App { ctor, args } => self.fmt_app(f, ctor, args),
+            SortKind::App { ctor, args } => self.fmt_app(f, ctor, args, names),
             SortKind::Func { arg, ret } => {
-                f.write_str("(func 0 (")?;
-                self.fmt_sort(f, arg)?;
-                self.fmt_func(f, ret)
+                f.write_str("(func (")?;
+                self.fmt_sort(f, arg, names)?;
+                self.fmt_func(f, ret, names)
             }
-            SortKind::Forall(b) => self.fmt_forall(f, b),
+            SortKind::Forall(b) => self.fmt_forall(f, b, names),
         }
     }
 
-    /// Writes the polymorphic sort `b`: `(func n (args..) ret)`.
-    fn fmt_forall(&self, f: &mut fmt::Formatter<'_>, b: Binder<Sort>) -> fmt::Result {
+    /// Writes the polymorphic sort `b`, `(par (T..) body)`, inside the sort parameters `names`.
+    fn fmt_forall(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        b: Binder<Sort>,
+        names: &Names,
+    ) -> fmt::Result {
         let params = self.param_count(b.params);
-        match self.sort_kind(b.value) {
-            SortKind::Func { arg, ret } => {
-                write!(f, "(func {params} (")?;
-                self.fmt_sort(f, arg)?;
-                self.fmt_func(f, ret)
-            }
-            _ => {
-                write!(f, "(func {params} () ")?;
-                self.fmt_sort(f, b.value)?;
-                f.write_str(")")
-            }
+        let inner = names.enter(params);
+        f.write_str("(par (")?;
+        for (i, &level) in inner.levels[..params as usize].iter().enumerate() {
+            let sep = if i > 0 { " " } else { "" };
+            write!(f, "{sep}{}", param_name(level))?;
         }
+        f.write_str(") ")?;
+        self.fmt_sort(f, b.value, &inner)?;
+        f.write_str(")")
     }
 
     /// Writes `ctor` applied to `args`: its name alone if there are none.
-    fn fmt_app(&self, f: &mut fmt::Formatter<'_>, ctor: SortCtor, args: SortList) -> fmt::Result {
+    fn fmt_app(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        ctor: SortCtor,
+        args: SortList,
+        names: &Names,
+    ) -> fmt::Result {
         let name = self.sort_ctor(ctor).name;
         if self.args(args).is_empty() {
             return write!(f, "{name}");
@@ -459,20 +497,62 @@ impl Arena {
         write!(f, "({name}")?;
         for &arg in self.args(args) {
             f.write_str(" ")?;
-            self.fmt_sort(f, arg)?;
+            self.fmt_sort(f, arg, names)?;
         }
         f.write_str(")")
     }
 
     /// Writes the rest of a function sort whose result is `ret`: the arguments after the first, and the result.
-    fn fmt_func(&self, f: &mut fmt::Formatter<'_>, ret: Sort) -> fmt::Result {
+    fn fmt_func(&self, f: &mut fmt::Formatter<'_>, ret: Sort, names: &Names) -> fmt::Result {
         let SortKind::Func { arg, ret } = self.sort_kind(ret) else {
             f.write_str(") ")?;
-            self.fmt_sort(f, ret)?;
+            self.fmt_sort(f, ret, names)?;
             return f.write_str(")");
         };
         f.write_str(" ")?;
-        self.fmt_sort(f, arg)?;
-        self.fmt_func(f, ret)
+        self.fmt_sort(f, arg, names)?;
+        self.fmt_func(f, ret, names)
     }
+}
+
+/// The levels of the sort parameters where a sort is written: those of the binders around the written sort are
+/// `0..free`, and those of the polymorphic sorts in it follow, outermost first.
+struct Names {
+    /// The number of parameters of the binders around the written sort that it mentions.
+    free: u32,
+    /// The level of each parameter of the polymorphic sorts around this place in the written sort, the innermost's
+    /// first, in order: the level of the parameter `n`, for `n` less than their number.
+    levels: Vec<u32>,
+}
+
+impl Names {
+    /// The level of the parameter `n`.
+    fn level(&self, n: u32) -> u32 {
+        match self.levels.get(n as usize) {
+            Some(&level) => level,
+            None => n - u32::try_from(self.levels.len()).expect("fewer than 2^32 parameters"),
+        }
+    }
+
+    /// The names inside a polymorphic sort of `params` parameters, here.
+    fn enter(&self, params: u32) -> Names {
+        let first =
+            self.free + u32::try_from(self.levels.len()).expect("fewer than 2^32 parameters");
+        let levels = (first..first + params).chain(self.levels.iter().copied());
+        Names {
+            free: self.free,
+            levels: levels.collect(),
+        }
+    }
+}
+
+/// The name of the sort parameter of level `level`: `A` to `Z`, then `A1` to `Z1`, and so on.
+fn param_name(level: u32) -> impl fmt::Display {
+    fmt::from_fn(move |f| {
+        let letter = char::from(b'A' + u8::try_from(level % 26).expect("less than 26"));
+        match level / 26 {
+            0 => write!(f, "{letter}"),
+            round => write!(f, "{letter}{round}"),
+        }
+    })
 }

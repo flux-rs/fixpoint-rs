@@ -54,12 +54,12 @@ fn items() {
             "(var $k (Int Int Int) :self 3)",
         ),
         (
-            "(var $k (par (T U) (T (func 1 (@(0)) (Pair U @(0))))))",
-            "(var $k (par (T U) (T (func 1 (@(0)) (Pair U @(0))))) :self 1)",
+            "(var $k (par (T U) (T (par (A) (func (A) (Pair U A))))))",
+            "(var $k (par (T U) (T (par (A) (func (A) (Pair U A))))) :self 1)",
         ),
         (
-            "(declare-const len (func 1 ((list @(0))) Int))",
-            "(declare-const len (func 1 ((list @(0))) Int))",
+            "(declare-const len (par (A) (func ((list A)) Int)))",
+            "(declare-const len (par (A) (func ((list A)) Int)))",
         ),
         ("(distinct red green blue)", "(distinct red green blue)"),
         (
@@ -75,8 +75,8 @@ fn items() {
             "(declare-datatype L (par (T) ((nil) (cons (hd T) (tl (L T))))))",
         ),
         (
-            "(declare-datatype F (par (T) ((mk (f (func 0 (T) (L T)))))))",
-            "(declare-datatype F (par (T) ((mk (f (func 0 (T) (L T)))))))",
+            "(declare-datatype F (par (T) ((mk (f (func (T) (L T)))))))",
+            "(declare-datatype F (par (T) ((mk (f (func (T) (L T)))))))",
         ),
         (
             "(declare-datatype Unit ((unit)))",
@@ -209,11 +209,6 @@ fn errors() {
             "1:12: expected a binder `(x sort)`, found `x`",
         ),
         (
-            "(qualif Q ((v @(0))) true)",
-            "1:15: a qualifier's parameters can't have sort variables: name sort parameters with `par`, \
-             or write a hole such as `?a` for a sort to infer",
-        ),
-        (
             "(qualif Q (par (A)) true)",
             "1:11: expected `(par (T..) ((x sort)..))`",
         ),
@@ -285,10 +280,6 @@ fn errors() {
         (
             "(declare-datatype P (par (Int) ((mk))))",
             "1:27: `Int` is a built-in sort",
-        ),
-        (
-            "(declare-datatype P (par (T) ((mk (f @(0))))))",
-            "1:38: the fields of a datatype name its sort parameters, declared with `par`",
         ),
         (
             "(declare-datatype P (par (T) ((mk (f (T Int))))))",

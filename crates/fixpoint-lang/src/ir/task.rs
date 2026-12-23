@@ -90,7 +90,7 @@ impl Default for Options {
 pub struct Qualifier {
     /// Its name.
     pub name: Symbol,
-    /// The sort parameters `@(n)` that the sorts of the parameters may mention, which stay abstract: the domain of
+    /// The sort parameters that the sorts of the parameters may mention, which stay abstract: the domain of
     /// each, the sorts it may be instantiated at.
     pub sort_params: Box<[Domain]>,
     /// The parameters.

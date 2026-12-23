@@ -12,10 +12,10 @@
 (qualif Lt ((a int) (b int)) ((< a b)))
 (qualif Le ((a int) (b int)) ((<= a b)))
 (qualif Le1 ((a int) (b int)) ((<= a ((- b 1)))))
-(declare-const gt (func 1 (@(0) @(0) ) bool))
-(declare-const ge (func 1 (@(0) @(0) ) bool))
-(declare-const lt (func 1 (@(0) @(0) ) bool))
-(declare-const le (func 1 (@(0) @(0) ) bool))
+(declare-const gt (par (A) (func (A A ) bool)))
+(declare-const ge (par (A) (func (A A ) bool)))
+(declare-const lt (par (A) (func (A A ) bool)))
+(declare-const le (par (A) (func (A A ) bool)))
 (var $k0 (int int int bool)) ;; orig: $k4
 (var $k1 (int int bool)) ;; orig: $k0
 (var $k2 (int int int bool)) ;; orig: $k1

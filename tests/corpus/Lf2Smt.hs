@@ -187,7 +187,7 @@ distinctGroups :: [Item] -> [SExpr]
 distinctGroups items = [ List (Atom "distinct" : (sym' <$> groups M.! k)) | k <- nubOrd (fst <$> dis)
                                                                        , length (groups M.! k) > 1 ]
   where
-    dis = [ (show_ s, x) | IDis x t <- items, not (isFunctionSort t), Right s <- [sort Nothing t] ]
+    dis = [ (show_ s, x) | IDis x t <- items, not (isFunctionSort t), Right s <- [sort [] t] ]
     groups = M.fromListWith (flip (++)) [ (k, [x]) | (k, x) <- dis ]
 
 item :: Bool -> Item -> Conv [String]
@@ -196,8 +196,8 @@ item infer it = case it of
   IVar as k -> one <$> var as k
   ICstr c -> (\c' -> ["(constraint\n" ++ showCstr 1 c' ")"]) <$> cstr c
   IOpt o -> option' o
-  ICon x t -> one . decl x <$> sort Nothing t
-  IDis x t -> one . decl x <$> sort Nothing t
+  ICon x t -> one . decl x <$> sort [] t
+  IDis x t -> one . decl x <$> sort [] t
   IFun e -> one <$> defineFun e
   IData d -> one <$> datatype d
   ICut k -> pure ["(cut $" ++ F.symbolString (F.kv k) ++ ")"]
@@ -261,7 +261,7 @@ qualifier infer q = do
       names = [ (if infer then "?" else "T") ++ show i | i <- [0 .. n - 1] ]
   when (not infer && any (`elem` names) (concatMap sortNames ts)) $
     unsupported ("a sort named like a sort parameter of qualifier `" ++ F.symbolString (F.qName q) ++ "`")
-  params <- mapM (qualParam (if n > 0 then Just names else Nothing)) (F.qParams q)
+  params <- mapM (qualParam (zip [0 ..] names)) (F.qParams q)
   body <- expr (F.qBody q)
   let params' = if n > 0 && not infer then List [Atom "par", List (Atom <$> names), List params] else List params
   pure (List [Atom "qualif", sym' (F.qName q), params', body])
@@ -278,7 +278,7 @@ qualifier infer q = do
 -- `$k[@a:=int]`, instantiate them in the kvar's qualifier instances.
 var :: [F.Symbol] -> H.Var H.Tag -> Conv SExpr
 var as (H.HVar k ts n _) = do
-  ts' <- mapM (sort Nothing) ts
+  ts' <- mapM (sort []) ts
   let self = if n == min 1 (length ts) then [] else [Atom ":self", Atom (show n)]
       params = [ Atom (F.symbolString a) | a <- as, any (mentionsObj a) ts ]
       sorts = if null params then List ts' else List [Atom "par", List params, List ts']
@@ -289,7 +289,7 @@ var as (H.HVar k ts n _) = do
 defineFun :: F.Equation -> Conv SExpr
 defineFun e = do
   xts <- binders (F.eqArgs e)
-  t <- sort Nothing (F.eqSort e)
+  t <- sort [] (F.eqSort e)
   body <- expr (F.eqBody e)
   pure (List [Atom "define-fun", sym' (F.eqName e), xts, t, body])
 
@@ -303,7 +303,7 @@ datatype (F.DDecl tc n ctors) = do
   pure (List [Atom "declare-datatype", sym' (F.symbol tc), body])
   where
     ctor names (F.DCtor c fs) = List . (sym' (F.val c) :) <$> mapM (field names) fs
-    field names (F.DField f t) = (\t' -> List [sym' (F.val f), t']) <$> sort (Just names) t
+    field names (F.DField f t) = (\t' -> List [sym' (F.val f), t']) <$> sort (zip [0 ..] names) t
 
 axiom :: F.Triggered F.Expr -> Conv SExpr
 axiom (F.TR (F.Patterns ps) (F.PAll xts e)) | not (null ps) = do
@@ -322,7 +322,7 @@ axiom (F.TR _ e) = (\e' -> List [Atom "axiom", e']) <$> expr e
 cstr :: H.Cstr H.Tag -> Conv SExpr
 cstr (H.CAnd cs) = List . (Atom "and" :) <$> mapM cstr cs
 cstr (H.All (H.Bind x t p _) c) = do
-  t' <- sort Nothing t
+  t' <- sort [] t
   body <- cstr c
   let fa = [Atom "forall", List [List [sym' x, t']]]
   if isTrue p
@@ -633,37 +633,46 @@ intToBv s = case stripPrefix "int_to_bv" s of
   Just n | allDigits n -> Just n
   _                    -> Nothing
 
--- | A sort in our syntax; in a qualifier or datatype, with the names of its sort variables.
-sort :: Maybe [String] -> F.Sort -> Conv SExpr
-sort names t = case t of
+-- | A sort in our syntax, with `env` the names of the sort variables that binders around it bind: a qualifier's or a
+-- datatype's, or a polymorphic sort's. A polymorphic sort names its own with `par`, among the names `paramNames` that
+-- neither `env` nor the sort uses.
+sort :: [(Int, String)] -> F.Sort -> Conv SExpr
+sort env t = case t of
   F.FInt -> pure (Atom "Int")
   F.FReal -> pure (Atom "Real")
   F.FNum -> pure (Atom "num")
   F.FFrac -> pure (Atom "Frac")
   F.FObj x -> named (F.symbolString x)
   F.FNatNum n -> pure (Atom (show n))
-  F.FVar i -> case names of
-    Just ns | i < length ns -> pure (Atom (ns !! i))
-    Just _ -> unsupported ("a constructor's own sort variable, `@(" ++ show i ++ ")`")
-    Nothing -> pure (Atom ("@(" ++ show i ++ ")"))
+  F.FVar i -> case lookup i env of
+    Just x -> pure (Atom x)
+    Nothing -> unsupported ("the sort variable " ++ show i ++ ", which nothing binds")
   _ | Just (vs, args, ret) <- F.functionSort t -> do
-        args' <- mapM (sort names) args
-        ret' <- sort names ret
-        pure (List [Atom "func", Atom (show (length vs)), List args', ret'])
+        let used = (snd <$> env) ++ sortNames t
+            own = zip vs (filter (`notElem` used) paramNames)
+            env' = own ++ env
+        args' <- mapM (sort env') args
+        ret' <- sort env' ret
+        let body = if null args then ret' else List [Atom "func", List args', ret']
+        pure (if null vs then body else List [Atom "par", List (Atom . snd <$> own), body])
   _ -> case F.unFApp t of
     [F.FTC c] -> tycon c
     [F.FTC c, k, v] | tyconName c == "Map_t" ->
-      (\k' v' -> List [Atom "Array", k', v']) <$> sort names k <*> sort names v
-    [F.FTC c, a] | tyconName c == "Set_Set" -> (\a' -> List [Atom "Set", a']) <$> sort names a
+      (\k' v' -> List [Atom "Array", k', v']) <$> sort env k <*> sort env v
+    [F.FTC c, a] | tyconName c == "Set_Set" -> (\a' -> List [Atom "Set", a']) <$> sort env a
     [F.FTC c, F.FTC w] | tyconName c == "BitVec", Just n <- stripPrefix "Size" (tyconName w), allDigits n ->
       pure (List [Atom "_", Atom "BitVec", Atom n])
-    f : args@(_ : _) -> (\f' as -> List (f' : as)) <$> sort names f <*> mapM (sort names) args
+    f : args@(_ : _) -> (\f' as -> List (f' : as)) <$> sort env f <*> mapM (sort env) args
     _ -> unsupported ("sort " ++ F.showpp t)
   where
     named s = if lfOnly s then unsupported ("sort `" ++ s ++ "`") else pure (Atom s)
     tycon c
       | tyconName c == "Str" = pure (Atom "String")
       | otherwise = named (tyconText c)
+
+-- | Names for the sort parameters of polymorphic sorts: `A` to `Z`, then `A1` and so on.
+paramNames :: [String]
+paramNames = [ c : n | n <- "" : (show <$> [1 :: Int ..]), c <- ['A' .. 'Z'] ]
 
 tyconName :: F.FTycon -> String
 tyconName = F.symbolString . F.symbol
@@ -673,7 +682,7 @@ tyconText :: F.FTycon -> String
 tyconText c = if F.isListTC c then "list" else tyconName c
 
 binders :: [(F.Symbol, F.Sort)] -> Conv SExpr
-binders xts = List <$> mapM (\(x, t) -> (\t' -> List [sym' x, t']) <$> sort Nothing t) xts
+binders xts = List <$> mapM (\(x, t) -> (\t' -> List [sym' x, t']) <$> sort [] t) xts
 
 -- | Theory functions with SMT-LIB's or cvc5's names.
 renamed :: [(String, String)]
@@ -698,7 +707,7 @@ expr e = case e of
   F.ELet x a b -> list [pure (Atom "let"), (\a' -> List [List [sym' x, a']]) <$> expr a, expr b]
   F.EIte c a b -> list [pure (Atom "if"), expr c, expr a, expr b]
   F.ECst a _ -> expr a
-  F.ELam (x, t) b -> list [pure (Atom "lam"), (\t' -> List [sym' x, t']) <$> sort Nothing t, expr b]
+  F.ELam (x, t) b -> list [pure (Atom "lam"), (\t' -> List [sym' x, t']) <$> sort [] t, expr b]
   F.PAnd [] -> pure (Atom "true")
   F.POr [] -> pure (Atom "false")
   F.PAnd es -> list (pure (Atom "and") : (expr <$> es))

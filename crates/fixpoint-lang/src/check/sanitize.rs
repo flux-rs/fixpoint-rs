@@ -23,7 +23,7 @@ type Apps<'a> = FxHashMap<Symbol, Vec<&'a Sort>>;
 
 /// Checks that the datatypes `decls`, whose sorts are lowered, are regular, as LF's `checkRegular` does: in each
 /// group of mutually recursive datatypes, the sorts of the fields apply the datatypes of the group to the
-/// parameters `@(0)..@(n - 1)` only, in order, so that all have `n` parameters. SMT solvers can't define others.
+/// parameters `0..n` only, in order, so that all have `n` parameters. SMT solvers can't define others.
 pub(crate) fn check_regular(decls: &[&DataDecl]) -> Result<()> {
     let apps: Apps = decls.iter().map(|d| (d.name.name, sort_apps(d))).collect();
     let reach: FxHashMap<_, _> = apps.keys().map(|&d| (d, reachable(&apps, d))).collect();
@@ -66,16 +66,18 @@ fn push_apps<'a>(sort: &'a Sort, apps: &mut Vec<&'a Sort>) {
             apps.push(sort);
             args
         }
-        SortKind::Func { args, ret, .. } => {
+        SortKind::Func { args, ret } => {
             push_apps(ret, apps);
             args
         }
+        // A field's sort isn't polymorphic: lowering, before this check, makes that an error.
         SortKind::Int
         | SortKind::Bool
         | SortKind::Real
         | SortKind::String
         | SortKind::BitVec(_)
-        | SortKind::Param(_) => return,
+        | SortKind::Param(_)
+        | SortKind::Forall { .. } => return,
     };
     for arg in args.iter().rev() {
         push_apps(arg, apps);
@@ -102,7 +104,7 @@ fn visit(apps: &Apps<'_>, d: Symbol, seen: &mut FxHashSet<Symbol>) {
     }
 }
 
-/// Whether `args` are `@(0)..@(params - 1)`.
+/// Whether `args` are the parameters `0..params`, in order.
 fn is_regular(args: &[Sort], params: u32) -> bool {
     let is_var = |(arg, i): (&Sort, u32)| matches!(arg.kind, SortKind::Param(n) if n == i);
     args.len() == params as usize && args.iter().zip(0..).all(is_var)

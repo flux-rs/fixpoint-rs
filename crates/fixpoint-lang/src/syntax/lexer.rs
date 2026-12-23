@@ -28,8 +28,6 @@ pub enum AtomKind {
     Decimal,
     /// A string literal, quotes and escapes included.
     Str,
-    /// A sort variable, such as `@(0)`.
-    SortVar,
 }
 
 /// A token and where it is.
@@ -59,7 +57,7 @@ struct Scan {
 const SYMBOL_START: u8 = 1;
 /// Character class: in symbols.
 const SYMBOL: u8 = 1 << 1;
-/// Character class: in atoms other than strings and sort variables.
+/// Character class: in atoms other than strings.
 const ATOM: u8 = 1 << 2;
 /// Character class: a decimal digit.
 const DIGIT: u8 = 1 << 3;
@@ -119,7 +117,6 @@ impl<'src> Lexer<'src> {
                 TokenKind::Close
             }
             b'"' => TokenKind::Atom(self.string()?),
-            b'@' if self.src[start + 1..].starts_with('(') => TokenKind::Atom(self.sort_var()?),
             c if has(c, ATOM) => TokenKind::Atom(self.word()?),
             _ => return Err(self.unexpected_char(start, "")),
         };
@@ -189,24 +186,7 @@ impl<'src> Lexer<'src> {
         ))
     }
 
-    /// A sort variable `@(n)`, whose `@(` is at `self.pos`.
-    fn sort_var(&mut self) -> Result<AtomKind> {
-        let start = self.pos;
-        let digits = self.src[start + 2..]
-            .bytes()
-            .take_while(u8::is_ascii_digit)
-            .count();
-        if digits == 0 || self.src.as_bytes().get(start + 2 + digits) != Some(&b')') {
-            return Err(Error::new(
-                Span::new(start, start + 1),
-                "expected a sort variable `@(n)`",
-            ));
-        }
-        self.pos = start + 3 + digits;
-        Ok(AtomKind::SortVar)
-    }
-
-    /// An atom other than a string or sort variable: a maximal run of atom characters, classified by its first
+    /// An atom other than a string: a maximal run of atom characters, classified by its first
     /// ones. One pass consumes it and checks the rest.
     fn word(&mut self) -> Result<AtomKind> {
         let start = self.pos;

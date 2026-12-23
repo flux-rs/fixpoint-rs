@@ -902,7 +902,7 @@ mod tests {
                 s.check_assuming(&[same, not_goal]).unwrap(),
                 SatResult::Unsat
             );
-            // Of sort `@(0)`, equal at a function sort but not at `Int`: only the instances are equated.
+            // Of the sort parameter 0, equal at a function sort but not at `Int`: only the instances are equated.
             let cx = s.cx();
             let x = cx.declare_const("x", 1, FieldSort::Param(0)).unwrap();
             let y = cx.declare_const("y", 1, FieldSort::Param(0)).unwrap();

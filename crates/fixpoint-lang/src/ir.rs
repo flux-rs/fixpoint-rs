@@ -31,7 +31,7 @@
 //!   application of a function-sorted value to one argument ([`NodeKind::Apply`]).
 //!
 //! Numbers don't mix: the operands of arithmetic and comparisons are all `Int` or all `Real`, so the sort of an
-//! operand says whether an operation is on integers or reals. A sort parameter `@(n)`, in the body of a qualifier,
+//! operand says whether an operation is on integers or reals. A sort parameter, in the body of a qualifier,
 //! stays abstract: it unifies only with itself. Those the qualifier's holes become are inferred first, so their
 //! instances are as the body needs. It may be used as a number or a bitvector, and then the qualifier
 //! is instantiated only at sorts of that [`Domain`]; whether an operation on it is on integers or reals depends on
@@ -108,7 +108,7 @@ impl core::Lang for Arena {
     }
 }
 
-/// A qualifier, as [`fixpoint_core`] sees it. Matching its parameters binds its sort parameters `@(n)`.
+/// A qualifier, as [`fixpoint_core`] sees it. Matching its parameters binds its sort parameters.
 impl core::Qualifier<Arena> for Qualifier {
     type Subst = SortSubst;
 
@@ -189,7 +189,7 @@ pub struct LocalVar {
 pub struct FreeVar {
     /// Its name, as written; only a hint, since uses are [`VarId`]s.
     pub name: Symbol,
-    /// Its sort: polymorphic ([`SortKind::Forall`]) if written `(func n ..)` with `n` parameters. Each use is at an
+    /// Its sort: polymorphic ([`SortKind::Forall`]) if written `(par (T..) ..)`. Each use is at an
     /// instance of it, except as an argument of a kvar at the same sort, which passes it whole.
     pub sort: Sort,
 }

@@ -1,6 +1,6 @@
 ;@ safe
 
-(declare-const f_add (func 0 (Int Int) Int))
+(declare-const f_add (func (Int Int) Int))
 
 (axiom (forall ((x Int) (y Int))
   (! (=> (and (> x 0) (> y 0)) (= (f_add x y) (+ x y)))

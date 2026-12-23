@@ -2,11 +2,11 @@
 (set-option :higher-order-qualifiers true)
 (set-option :scrape head)
 
-(var $k0 (Int (func 0 (Int) bool)))
+(var $k0 (Int (func (Int) bool)))
 
 (constraint
   (and
-    (forall ((p0 (func 0 (Int) bool)))
+    (forall ((p0 (func (Int) bool)))
       (and
         (forall ((x Int)) (=> ((p0 x))
           ($k0 x p0)))

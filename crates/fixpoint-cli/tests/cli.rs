@@ -135,15 +135,15 @@ fn api_conflicts() {
 fn polymorphic_kvar_param() {
     let task = |head: &str| {
         format!(
-            "(var $k ((func 1 (@(0)) @(0)) (func 1 () (Array Int @(0)))))
+            "(var $k ((par (A) (func (A) A)) (par (A) (Array Int A))))
              (constraint
                (and
-                 (forall ((f (func 1 (@(0)) @(0))))
-                   (forall ((d (func 1 () (Array Int @(0)))))
+                 (forall ((f (par (A) (func (A) A))))
+                   (forall ((d (par (A) (Array Int A))))
                      (=> (and ((= (f 1) 1)) ((= (f true) true)) ((select d 0)))
                        ($k f d))))
-                 (forall ((g (func 1 (@(0)) @(0))))
-                   (forall ((e (func 1 () (Array Int @(0)))))
+                 (forall ((g (par (A) (func (A) A))))
+                   (forall ((e (par (A) (Array Int A))))
                      (=> ($k g e) {head})))))"
         )
     };

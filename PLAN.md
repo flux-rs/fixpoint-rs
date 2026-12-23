@@ -140,7 +140,7 @@ function term carries that id, so a function taken out of an array or a datatype
 quantifier's variables as bound variables, not constants. The `TermArena` interns a function sort as its own sort,
 printed as `Fn`, and wraps a function term with its sort.
 
-In fixpoint-lang the variable of a constraint's `forall` and a kvar's parameter may be polymorphic, written `(func n
+In fixpoint-lang the variable of a constraint's `forall` and a kvar's parameter may be polymorphic, written `(par (T..)
 ..)`. Each use of the variable is at an instance, inferred as a global's is, except as an argument of a kvar at a
 polymorphic sort: that argument is a `forall`'s variable or a constant of the same sort, up to the names of its
 parameters, passed whole. No qualifier parameter matches a polymorphic kvar parameter. Every local binder (a
@@ -151,11 +151,11 @@ only place a polymorphic sort nests.
 A kvar may have sort parameters, `(var $k (par (T..) (sort..)))`, as LF's kvar applications instantiate type
 variables (`$k[@t:=s]`). The kvar's signature is a `Binder` of them, with a domain each, over the sorts of its
 parameters, which the arena keeps by the kvar's name. Sort parameters are de Bruijn indices from the innermost
-binder, so in a polymorphic parameter `(func 1 (@(0)) T)` the sort's own parameter is `@(0)` and `T` is `@(1)`;
+binder, so in a polymorphic parameter `(par (A) (func (A) T))` the sort's own `A` is the parameter 0 and `T` is 1;
 a `SortKind::Forall` is a `Binder` too. Each application instantiates them with fresh
 inference variables, which its arguments bind, and the `KVarApp` records the instance (`Lang::Inst`). An argument
 passed whole unifies with the parameter's polymorphic sort by pairing the parameters of both, and an inference
-variable can't be bound to a sort that mentions them, so `T` never stands for `@(0)`. Once the constraint is
+variable can't be bound to a sort that mentions them, so `T` never stands for `A`. Once the constraint is
 elaborated, each sort parameter gets the smallest domain (`Numeric`, `Ord`, `BitVec` or `Any`) of the sorts the
 applications instantiate it at: a qualifier's sort parameter matches it if its own domain contains that one, so
 qualifier matching runs once per kvar, against the declared sorts, and a candidate is encoded at each application's
@@ -597,7 +597,7 @@ builds each one's scheme in the arena. Bitvectors:
 - The theory table says which functions have their parameters bounded to bitvectors; instantiating one makes a
   bitvector variable. (A user's polymorphic sort can't bound a parameter, so `SortKind::Forall` doesn't say.) So the same-width
   operations are ordinary globals: `bvadd : ∀ a: bitvector. (a a) → a`, `bvult : ∀ a: bitvector.
-  (a a) → Bool`, `ubv_to_int : ∀ a: bitvector. (a) → Int`. A rigid `@(n)` is not a bitvector, as it is not a
+  (a a) → Bool`, `ubv_to_int : ∀ a: bitvector. (a) → Int`. A rigid sort parameter is not a bitvector, as it is not a
   number.
 - Indexed operators get their sort from their indices: `(_ int_to_bv n)` is `Int → BitVec(n)`, and the rotations
   keep the width. They are always applied, and in the IR a `NodeKind::Indexed` is the head of a call. `extract`,

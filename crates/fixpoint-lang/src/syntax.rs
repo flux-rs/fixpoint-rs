@@ -16,27 +16,30 @@
 //! numeral  ::= [0-9]+
 //! decimal  ::= [0-9]+ '.' [0-9]+
 //! string   ::= '"' ([^"\\] | '\\' | '\"')* '"'
-//! sortvar  ::= '@(' [0-9]+ ')'                          @(0)
 //! schar    ::= [A-Za-z0-9~!@$%^&*_\-+=<>.?/#']
 //! ```
 //!
 //! Symbols are SMT-LIB's simple symbols, plus LF's `#` and `'`; a kvar is a symbol that starts with `$`. Operators
-//! such as `+` and `<=>` are symbols too, which the parsers recognise by name. An atom other than a string or a sort
-//! variable is a maximal run of `schar`s and `:`, so `x-1` is one symbol and `a:b` an error. A symbol that starts
-//! with a sign and a digit, such as `-1` or `+2.5`, is an error, although SMT-LIB allows it: numbers have no sign,
-//! and `-1` is written `(- 1)`. `@(` starts a sort variable; anywhere else `@` is a symbol character. Any other
-//! character is an error.
+//! such as `+` and `<=>` are symbols too, which the parsers recognise by name. An atom other than a string is a
+//! maximal run of `schar`s and `:`, so `x-1` is one symbol and `a:b` an error. A symbol that starts with a sign and
+//! a digit, such as `-1` or `+2.5`, is an error, although SMT-LIB allows it: numbers have no sign, and `-1` is
+//! written `(- 1)`. Any other character is an error.
 //!
 //! # Sorts
 //!
 //! ```text
-//! sort ::= sortvar                                  a sort parameter
-//!        | name | '(' name ')'                      a sort with no arguments
+//! sort ::= name | '(' name ')'                      a sort with no arguments, or a sort parameter
 //!        | '(' name sort+ ')'                       a sort constructor applied to sorts
-//!        | '(' 'func' numeral '(' sort* ')' sort ')' a function, polymorphic in @(0)..@(numeral - 1)
+//!        | '(' 'func' '(' sort* ')' sort ')'        a function
+//!        | '(' 'par' '(' name+ ')' sort ')'         a polymorphic sort, over the sort parameters it names
 //!        | '(' '_' 'BitVec' numeral ')'             bitvectors of numeral bits, at least one
 //! name ::= symbol                                   except the keywords (below)
 //! ```
+//!
+//! A name is a sort parameter where a `par` around it names it, the innermost if several do: of a polymorphic sort,
+//! or of a datatype, qualifier or kvar (below). A polymorphic sort is the sort of a name only, never inside another
+//! sort: of a constant, a `forall`'s variable or a kvar's parameter. `(declare-const id (par (A) (func (A) A)))`
+//! declares the identity, and each use of it is at an instance, inferred, such as `(func (Int) Int)`.
 //!
 //! `Int`, `Bool`, `Real` (also `int`, `bool`, `real`) and `String` are built in, and so are bitvectors. Every other
 //! name, such as `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing: a theory's, or
@@ -120,8 +123,7 @@
 //! `declare-const`, `define-fun` and `declare-datatype` are SMT-LIB's commands, over the sorts and expressions
 //! above, and `(distinct x y..)` is SMT-LIB's `(assert (distinct x y..))` over constants that `declare-const`
 //! declares, of one sort that is neither polymorphic nor a function sort. As in SMT-LIB, the sort parameters of a
-//! datatype are named by `par`, and its fields refer to them by name, never as `@(n)`; the parser replaces the `i`th
-//! parameter by `@(i)`.
+//! datatype are named by `par`, and its fields refer to them by name.
 //!
 //! `(declare-sort Name n)` is SMT-LIB's command: `Name` is an uninterpreted sort constructor of `n` arguments, so
 //! `(Name s1 .. sn)` is a sort, and every sort that is neither built in, a theory's nor a datatype must be declared
@@ -131,12 +133,12 @@
 //! A qualifier names its sort parameters with `par` too. A sort parameter named by `par` stays abstract in the body:
 //! it unifies only with itself.
 //!
-//! So does a kvar: `(var $k (par (T) (T (func 1 (@(0)) T))))` takes a `T` and a function from any sort to `T`, for
-//! a sort `T` that each application instantiates, inferred from its arguments, as LF's kvar applications do with
+//! So does a kvar: `(var $k (par (T) (T (par (A) (func (A) T)))))` takes a `T` and a function from any sort to `T`,
+//! for a sort `T` that each application instantiates, inferred from its arguments, as LF's kvar applications do with
 //! their substitutions of type variables (`[@t:=s]` in `.fq`). Each sort parameter must be in the sort of some
-//! parameter. In the sort of a parameter, `@(n)` is a parameter of the polymorphic sort around it, never the kvar's,
-//! and the kvar's sort parameters can't stand for a sort with parameters of its own: an argument passed whole, at a
-//! polymorphic sort, is at that sort for some instance of the kvar's sort parameters that doesn't mention its own.
+//! parameter. The kvar's sort parameters can't stand for a sort with parameters of its own: an argument passed
+//! whole, at a polymorphic sort, is at that sort for some instance of the kvar's sort parameters that doesn't
+//! mention its own.
 //!
 //! A hole `?a` may be in any sort, and is inferred from the expressions of its item, like the sort of a variable:
 //! `(forall ((x ?a)) (= x 1))` makes `?a` `Int`. A hole still open once the item is checked is an error, so a hole in
@@ -180,9 +182,9 @@ pub use constraint::{Constraint, ConstraintKind, KVarApp, Pred};
 pub use expr::{BinOp, Binder, Expr, ExprKind, Lit, NodeId, Quantifier};
 pub use parser::{Ident, Parser};
 pub use sexp::{SExpr, SExprKind, SExprs, read};
+pub(crate) use sort::is_hole;
 pub use sort::{Sort, SortKind};
 pub use span::{Error, Result, Span};
-pub(crate) use task::is_hole;
 pub use task::{
     Axiom, ConstDecl, DataCtor, DataDecl, DefineFun, Item, ItemKind, KVarDecl, Padding, QualParam,
     Qualifier, Scrape, SortDecl, Task, TaskOption, parse,

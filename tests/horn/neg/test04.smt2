@@ -1,6 +1,6 @@
 ;@ error: ill-sorted guard
 
-(declare-const c0 (func 0 (int int int ) bool))
+(declare-const c0 (func (int int int ) bool))
 
 (constraint
   (forall ((x Int)) (=> ((> x 0))

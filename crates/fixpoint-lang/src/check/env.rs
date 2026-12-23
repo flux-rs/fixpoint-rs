@@ -28,12 +28,12 @@ impl Context {
     }
 
     /// Defines the constructors of `datatype`, declared with [`SortCtorKind::Datatype`], and adds their globals, as
-    /// LF's `dataDeclSymbols` (`Types/Theories.hs`). With `n` parameters and `D` the datatype applied to
-    /// `@(0)..@(n - 1)`, a constructor `C` with fields `f: S..` gives
+    /// LF's `dataDeclSymbols` (`Types/Theories.hs`). With parameters `T..` and `D` the datatype applied to
+    /// them, a constructor `C` with fields `f: S..` gives
     ///
-    /// - `C : (func n (S..) D)`,
-    /// - `is$C : (func n (D) Bool)`, and
-    /// - each `f : (func n (D) S)`.
+    /// - `C : (par (T..) (func (S..) D))`,
+    /// - `is$C : (par (T..) (func (D) Bool))`, and
+    /// - each `f : (par (T..) (func (D) S))`.
     ///
     /// `Err` with the first name that is already bound, or with the name of `datatype` if it isn't declared as a
     /// datatype.

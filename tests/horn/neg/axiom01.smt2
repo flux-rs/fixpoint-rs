@@ -1,6 +1,6 @@
 ;@ unsafe
 
-(declare-const M (func 0 (Int Int) Int))
+(declare-const M (func (Int Int) Int))
 
 (axiom (forall ((x Int) (y Int) (c Int))
   (! (=> (and (> c 0) (= y (- x c))) (= (M y c) (M x c)))

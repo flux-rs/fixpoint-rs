@@ -24,7 +24,7 @@ use indexmap::IndexMap;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::{
-    Arena, Arith, Axiom, Binder, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Indexed, Lit,
+    Arena, Arith, Axiom, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Indexed, Lit, LocalVar,
     NodeKind, Qualifier, Sort, SortCtor, SortCtorKind, SortKind, Task, TheoryFun, VarId,
 };
 use crate::symbol::Symbol;
@@ -231,7 +231,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     /// enclosing qualifier instantiated at `inst`.
     fn quant_vars<'b>(
         &mut self,
-        binders: &'b [Binder],
+        binders: &'b [LocalVar],
         inst: &[C::Sort],
         cx: &mut C,
     ) -> Result<Vec<QuantVar<'b, C>>, EncodeError> {

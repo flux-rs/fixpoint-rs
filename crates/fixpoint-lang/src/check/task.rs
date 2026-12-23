@@ -17,7 +17,7 @@ use indexmap::IndexMap;
 
 use super::{Context, ItemCx, sanitize};
 use crate::ir::{
-    self, Axiom, Binder, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, QualParam,
+    self, Axiom, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, LocalVar, QualParam,
     Qualifier, Sort, SortCtorKind,
 };
 use crate::symbol::Symbol;
@@ -282,7 +282,7 @@ impl ItemCx<'_> {
         let params = q.params.iter().zip(sorts).map(|(p, sort)| {
             let name = p.binder.name.name;
             let sort = self.resolve(sort);
-            let binder = Binder { name, sort };
+            let binder = LocalVar { name, sort };
             QualParam {
                 binder,
                 wildcard: p.wildcard,
@@ -312,8 +312,8 @@ impl ItemCx<'_> {
     }
 
     /// `binders`, of the item, with their sorts resolved: once the item is resolved, their holes are inferred.
-    fn resolved(&mut self, binders: Vec<Binder>) -> Vec<Binder> {
-        let resolve = |mut binder: Binder| {
+    fn resolved(&mut self, binders: Vec<LocalVar>) -> Vec<LocalVar> {
+        let resolve = |mut binder: LocalVar| {
             binder.sort = self.resolve(binder.sort);
             binder
         };

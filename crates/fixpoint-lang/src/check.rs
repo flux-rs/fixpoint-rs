@@ -52,7 +52,8 @@ use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
 use crate::ir::{
-    self, Binder, Domain, GlobalId, InferVar, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind,
+    self, Domain, GlobalId, InferVar, LocalVar, Sort, SortCtor, SortCtorDecl, SortCtorKind,
+    SortKind,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{NodeId, Span};
@@ -109,7 +110,7 @@ pub struct ItemCx<'a> {
     /// For each application, how many of its arguments a call takes; the others are applied one at a time.
     node_calls: NodeMap<usize>,
     /// The binders of each quantifier and `lam`.
-    node_binders: NodeMap<Vec<Binder>>,
+    node_binders: NodeMap<Vec<LocalVar>>,
     /// The integer literals, whose sorts default to `Int`.
     int_lits: Vec<NodeId>,
     /// The variables of the constraint's `forall`s, in the order the check step binds them, for the build step.

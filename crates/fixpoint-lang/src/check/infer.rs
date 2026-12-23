@@ -13,7 +13,7 @@ use std::slice;
 use super::elab::{NodeSort, Var};
 use super::scope::Lookup;
 use super::{ItemCx, sanitize};
-use crate::ir::{Binder, GlobalKind, Indexed, Sort, SortKind};
+use crate::ir::{GlobalKind, Indexed, LocalVar, Sort, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
 
@@ -282,7 +282,7 @@ impl ItemCx<'_> {
     /// `(let ((x value)) body)`.
     fn check_let(&mut self, x: Symbol, value: &Expr, body: &Expr) -> Result<Sort> {
         let sort = self.check(value)?;
-        self.scope.push(Binder { name: x, sort });
+        self.scope.push(LocalVar { name: x, sort });
         let sort = self.check(body)?;
         self.scope.pop(1);
         Ok(sort)
@@ -302,15 +302,15 @@ impl ItemCx<'_> {
     }
 
     /// Binds the variables of `binders`, which must be distinct, innermost, in order, and returns them.
-    pub(crate) fn bind_locals(&mut self, binders: &[syntax::Binder]) -> Result<Vec<Binder>> {
+    pub(crate) fn bind_locals(&mut self, binders: &[syntax::Binder]) -> Result<Vec<LocalVar>> {
         sanitize::check_distinct(binders.iter().map(|b| b.name))?;
         binders.iter().map(|b| self.bind_local(b)).collect()
     }
 
     /// Binds the variable of `binder` innermost, and returns it. Its sort is ground.
-    pub(crate) fn bind_local(&mut self, binder: &syntax::Binder) -> Result<Binder> {
+    pub(crate) fn bind_local(&mut self, binder: &syntax::Binder) -> Result<LocalVar> {
         let sort = self.lower_sort(&binder.sort)?;
-        let binder = Binder {
+        let binder = LocalVar {
             name: binder.name.name,
             sort,
         };

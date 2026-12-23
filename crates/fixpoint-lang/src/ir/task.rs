@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 
 use super::GlobalId;
-use super::{Arena, Binder, Domain, ExprId};
+use super::{Arena, Domain, ExprId, LocalVar};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Scrape, TaskOption};
 
@@ -103,7 +103,7 @@ pub struct Qualifier {
 #[derive(Clone, Copy, Debug)]
 pub struct QualParam {
     /// The variable and its sort.
-    pub binder: Binder,
+    pub binder: LocalVar,
     /// Whether it is a wildcard, which ranges over literals.
     pub wildcard: bool,
 }
@@ -113,7 +113,7 @@ pub struct QualParam {
 #[derive(Debug)]
 pub struct DefineFun {
     /// The parameters.
-    pub params: Vec<Binder>,
+    pub params: Vec<LocalVar>,
     /// The body, at the sort of the result.
     pub body: ExprId,
 }
@@ -122,7 +122,7 @@ pub struct DefineFun {
 #[derive(Debug)]
 pub struct Axiom {
     /// The variables bound in the body and the patterns, the last innermost; none for an axiom without them.
-    pub binders: Vec<Binder>,
+    pub binders: Vec<LocalVar>,
     /// The body.
     pub body: ExprId,
     /// The patterns, each a list of expressions.

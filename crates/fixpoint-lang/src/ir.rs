@@ -152,7 +152,7 @@ impl core::Printer<Arena> for Arena {
 /// A variable bound locally: by a quantifier, `let`, `lam`, or as a parameter of a qualifier, definition or axiom.
 /// Its sort is ground: only a [`FreeVar`]'s may be polymorphic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Binder {
+pub struct LocalVar {
     /// Its name, as written; only a hint, since uses are de Bruijn indices.
     pub name: Symbol,
     /// Its sort.
@@ -267,9 +267,9 @@ pub enum NodeKind {
     /// The application of its first operand, a function-sorted value, to its second.
     Apply,
     /// A quantifier over the binders ([`Arena::binders`]) of its one operand, the body.
-    Quant(Quantifier, Slice<Binder>),
+    Quant(Quantifier, Slice<LocalVar>),
     /// A function of the binder, whose body is the one operand.
-    Lam(Binder),
+    Lam(LocalVar),
     /// The second operand with the variable named here bound to the first.
     Let(Symbol),
 }
@@ -303,7 +303,7 @@ pub struct Arena {
     /// The operands of the nodes.
     operands: Pool<ExprId>,
     /// The binders of quantifiers.
-    binders: Pool<Binder>,
+    binders: Pool<LocalVar>,
     /// The sorts of instances of globals.
     inst_sorts: Pool<Sort>,
     /// The free variables: the variables of the constraint's `forall`s.
@@ -373,7 +373,7 @@ impl Arena {
     }
 
     /// The binders of a [`NodeKind::Quant`].
-    pub fn binders(&self, slice: Slice<Binder>) -> &[Binder] {
+    pub fn binders(&self, slice: Slice<LocalVar>) -> &[LocalVar] {
         &self.binders[slice]
     }
 
@@ -415,7 +415,7 @@ impl Arena {
     }
 
     /// Adds `binders` to the table of binders.
-    pub(crate) fn push_binders(&mut self, binders: &[Binder]) -> Slice<Binder> {
+    pub(crate) fn push_binders(&mut self, binders: &[LocalVar]) -> Slice<LocalVar> {
         self.binders.push_slice(binders)
     }
 

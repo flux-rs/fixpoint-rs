@@ -4,7 +4,7 @@
 
 use rustc_hash::FxHashMap;
 
-use crate::ir::{Binder, FreeVar, Sort, VarId};
+use crate::ir::{FreeVar, LocalVar, Sort, VarId};
 use crate::symbol::Symbol;
 
 /// The variables bound around what is being elaborated.
@@ -39,7 +39,7 @@ pub(crate) enum Lookup {
 
 impl Scope {
     /// Binds the local `binder` innermost.
-    pub(crate) fn push(&mut self, binder: Binder) {
+    pub(crate) fn push(&mut self, binder: LocalVar) {
         self.push_entry(binder.name, binder.sort, None);
         self.locals += 1;
     }
@@ -62,7 +62,7 @@ impl Scope {
     }
 
     /// Unbinds the `n` innermost binders, and returns the local ones, innermost last.
-    pub(crate) fn pop(&mut self, n: usize) -> Vec<Binder> {
+    pub(crate) fn pop(&mut self, n: usize) -> Vec<LocalVar> {
         let entries = self.entries.split_off(self.entries.len() - n);
         for entry in &entries {
             if let Some(positions) = self.by_name.get_mut(&entry.name) {
@@ -73,7 +73,7 @@ impl Scope {
             }
         }
         let locals = entries.into_iter().filter(|e| e.var.is_none());
-        let binder = |e: Entry| Binder {
+        let binder = |e: Entry| LocalVar {
             name: e.name,
             sort: e.sort,
         };

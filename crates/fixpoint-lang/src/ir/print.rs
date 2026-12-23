@@ -8,7 +8,7 @@ use std::fmt;
 
 use fixpoint_data_structures::Slice;
 
-use super::{Arena, Arith, Binder, Cmp, ExprId, Lit, NodeKind, Sort};
+use super::{Arena, Arith, Cmp, ExprId, Lit, LocalVar, NodeKind, Sort};
 use crate::syntax::lexer::{escape, fmt_bitvec};
 
 impl Arena {
@@ -41,7 +41,7 @@ impl<'a> Printer<'a> {
     }
 
     /// The variable of `b` and its sort, `(x sort)`.
-    fn binder(self, b: Binder) -> impl fmt::Display + 'a {
+    fn binder(self, b: LocalVar) -> impl fmt::Display + 'a {
         let sort = self.arena.display_sort(b.sort);
         fmt::from_fn(move |f| write!(f, "({} {sort})", b.name))
     }

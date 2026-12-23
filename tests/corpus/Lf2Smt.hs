@@ -197,6 +197,7 @@ item kinds infer it = case it of
   IVar as k -> one <$> var kinds as k
   ICstr c -> (\c' -> ["(constraint\n" ++ showCstr 1 c' ")"]) <$> cstr kinds c
   IOpt o -> option' o
+  ICon x _ | isJust (lookup (F.symbolString x) renamed) -> pure []
   ICon x t -> one . decl x <$> sort kinds [] t
   IDis x t -> one . decl x <$> sort kinds [] t
   IFun e -> one <$> defineFun e
@@ -323,10 +324,11 @@ axiom (F.TR _ e) = (\e' -> List [Atom "axiom", e']) <$> expr e
 -- | A constraint, as an s-expression whose `and`, `forall` and `=>` `showCstr` lays out.
 cstr :: Kinds -> H.Cstr H.Tag -> Conv SExpr
 cstr kinds (H.CAnd cs) = List . (Atom "and" :) <$> mapM (cstr kinds) cs
-cstr kinds (H.All (H.Bind x t p _) c) = do
+cstr kinds (H.All (H.Bind x t p0 _) c) = do
   t' <- sort kinds [] t
   body <- cstr kinds c
   let fa = [Atom "forall", List [List [sym' x, t']]]
+      p = if isPoly t then kvarsOf p0 else p0
   if isTrue p
     then pure (List (fa ++ [body]))
     else (\p' -> List (fa ++ [List [Atom "=>", p', body]])) <$> pred' p
@@ -335,7 +337,23 @@ cstr _ (H.Head p H.NoTag) = pred' p
 
 isTrue :: H.Pred -> Bool
 isTrue (H.Reft F.PTrue) = True
+isTrue (H.PAnd ps)      = all isTrue ps
 isTrue _                = False
+
+-- | Whether `t` is a polymorphic sort. The refinement of a binder of such a sort, as `fail = \@a -> foo @a` gives
+-- `fail` `{v | v = foo}`, holds at every instance: LH writes it without the instances, which nothing then fixes, and
+-- our guards can't say "at every instance". So `cstr` keeps of it only its kvars, whose parameters may be
+-- polymorphic, and drops the rest, which only assumes less.
+isPoly :: F.Sort -> Bool
+isPoly F.FAbs {} = True
+isPoly _         = False
+
+-- | The kvar applications of `p`, the rest made true.
+kvarsOf :: H.Pred -> H.Pred
+kvarsOf p = case p of
+  H.Var {}  -> p
+  H.PAnd ps -> H.PAnd (kvarsOf <$> ps)
+  H.Reft _  -> H.Reft F.PTrue
 
 -- | A predicate of a binder or head: an expression in parentheses, a kvar's application, or a conjunction of them.
 pred' :: H.Pred -> Conv SExpr
@@ -897,11 +915,23 @@ shows_ (List (x : xs)) = showChar '(' . shows_ x . foldr (\y r -> showChar ' ' .
 sym' :: F.Symbol -> SExpr
 sym' = Atom . atomText
 
--- | A name as our syntax writes it: `_`, which is ours, as `_$`.
+-- | A name as our syntax writes it: one of our keywords with `$` after it, as LH names a qualifier's parameter `or`
+-- or `as`, and `_` as `_$`.
 atomText :: F.Symbol -> String
-atomText x = case F.symbolString x of
-  "_" -> "_$"
-  s   -> s
+atomText x
+  | S.member s keywords = s ++ "$"
+  | otherwise           = s
+  where
+    s = F.symbolString x
+
+-- | The keywords of our syntax, which no name may be: `KEYWORDS` in `crates/fixpoint-lang/src/symbol.rs`.
+keywords :: S.Set String
+keywords = S.fromList
+  [ "true", "false", "if", "let", "_", "as", "not", "and", "or", "forall", "exists", "lam", "mod", "func"
+  , "+", "-", "*", "/", "=", "!=", "<", "<=", ">", ">=", "=>", "<=>", "!"
+  , "Int", "Bool", "Real", "String", "BitVec", "Array", "Set", "int", "bool", "real"
+  , "qualif", "constraint", "var", "declare-const", "distinct", "define-fun", "declare-datatype", "declare-sort"
+  , "declare-ord-sort", "par", "cut", "axiom", "set-option", "tag" ]
 
 quote :: String -> String
 quote s = "\"" ++ concatMap esc s ++ "\""
@@ -987,13 +1017,15 @@ tyconText c = if F.isListTC c then "list" else tyconName c
 binders :: [(F.Symbol, F.Sort)] -> Conv SExpr
 binders xts = List <$> mapM (\(x, t) -> (\t' -> List [sym' x, t']) <$> sort M.empty [] t) xts
 
--- | Theory functions with SMT-LIB's or cvc5's names.
+-- | Theory functions with SMT-LIB's or cvc5's names, or ours: LF's `lfDiv` and `lfMod` are SMT-LIB's `div` and
+-- `mod`, which are our `/` and `mod` on `Int`. LH declares those two, and `item` drops their declarations.
 renamed :: [(String, String)]
 renamed =
-  [ ("Set_sng", "set.singleton"), ("Set_cup", "set.union"), ("Set_cap", "set.inter"), ("Set_dif", "set.minus")
+  [ ("lfDiv", "/"), ("lfMod", "mod")
+  , ("Set_sng", "set.singleton"), ("Set_cup", "set.union"), ("Set_cap", "set.inter"), ("Set_dif", "set.minus")
   , ("Set_mem", "set.member"), ("Set_sub", "set.subset"), ("Map_select", "select"), ("Map_store", "store")
   , ("strLen", "str.len"), ("strConcat", "str.++"), ("strPrefixOf", "str.prefixof"), ("strSuffixOf", "str.suffixof")
-  , ("strContains", "str.contains"), ("strSubstr", "str.substr"), ("strIndexOf", "str.indexof") ]
+  , ("strContains", "str.contains"), ("subString", "str.substr"), ("concatString", "str.++") ]
 
 -- | An expression in our syntax. An application is written uncurried, `(f a b)`; LF's `cast` is erased, as LF's
 -- encoding erases it and each of LH's annotates a value of that sort.

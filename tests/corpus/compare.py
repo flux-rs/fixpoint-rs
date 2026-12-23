@@ -13,7 +13,9 @@ than LF, and draws the times in $PLOT, an HTML page.
 
 The corpora are flux, tock and lh, which ./gen.py makes. `--replot` and `--serve` combine, and go before `--`. Options
 after `--` go to fixpoint-rs, in both runs. Runs one query at a time, so the times are comparable; JOBS=n runs n at
-once, faster but noisier. FIXPOINT and FIXPOINT_RS name the two binaries, and TIMEOUT is in seconds (default 60).
+once, faster but noisier. While it runs, it reports its progress on stderr: for each corpus, the queries done and
+how many have different verdicts so far, and the time taken and left. FIXPOINT and FIXPOINT_RS name the two
+binaries, and TIMEOUT is in seconds (default 60).
 """
 
 import gzip
@@ -27,6 +29,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -112,6 +115,60 @@ def compare(rel, opts):
     for verdict, secs in (lf(rel), rs(rel, opts), rs(rel, [*opts, "--api"])):
         row += [verdict, f"{secs:.3f}"]
     return row
+
+
+class Progress:
+    """Reports on stderr, for each corpus, how many of its queries are done and in how many the verdicts differ, and
+    how long all took and about how long the rest will: on a terminal one line for all the corpora, rewritten as each
+    query is done, and otherwise a line for a corpus at each tenth of its queries, as in a log."""
+
+    def __init__(self, queries):
+        self.total = {}
+        for q in queries:
+            self.total[corpus(q)] = self.total.get(corpus(q), 0) + 1
+        self.done = dict.fromkeys(self.total, 0)
+        self.differ = dict.fromkeys(self.total, 0)
+        self.start = time.monotonic()
+        self.tty = sys.stderr.isatty()
+        self.lock = threading.Lock()
+
+    def finished(self, row):
+        """Records the query of `row`, a row of the table, as done, and reports."""
+        c = corpus(row[0])
+        with self.lock:
+            self.done[c] += 1
+            self.differ[c] += len(set(row[1::2])) > 1
+            if self.tty:
+                line = ", ".join(self.counts(k) for k in self.total)
+                print(f"\r\033[K{line}; {self.times()}", end="", file=sys.stderr, flush=True)
+            elif self.done[c] * 10 // self.total[c] > (self.done[c] - 1) * 10 // self.total[c]:
+                print(f"{self.counts(c)} ({100 * self.done[c] // self.total[c]}%); {self.times()}", file=sys.stderr,
+                      flush=True)
+
+    def counts(self, c):
+        """The queries of the corpus `c` done, and with different verdicts."""
+        return f"{c} {self.done[c]}/{self.total[c]}, {self.differ[c]} different"
+
+    def times(self):
+        """The time all the queries done took, and about how long the rest will."""
+        done = sum(self.done.values())
+        elapsed = time.monotonic() - self.start
+        left = elapsed / done * (sum(self.total.values()) - done)
+        return f"{clock(elapsed)} taken, about {clock(left)} left"
+
+    def close(self):
+        if self.tty and any(self.done.values()):
+            print(file=sys.stderr)
+
+
+def corpus(query):
+    """The corpus of `query`, a path relative to this directory."""
+    return query.split("/", 1)[0]
+
+
+def clock(secs):
+    """`secs` as minutes and seconds, `m:ss`."""
+    return f"{int(secs) // 60}:{int(secs) % 60:02d}"
 
 
 def read_table():
@@ -231,8 +288,16 @@ def main():
             sys.exit(f"compare.py: fixpoint-rs can't run with --api: {out.strip()}")
         queries = sorted(str(p.relative_to(HERE)) for c in corpora for p in (HERE / c).rglob("*")
                          if re.search(r"(?<!\.lf)\.smt2(\.gz)?$", p.name))
+        progress = Progress(queries)
+
+        def compared(q):
+            row = compare(q, opts)
+            progress.finished(row)
+            return row
+
         with ThreadPoolExecutor(JOBS) as pool:
-            table = list(pool.map(lambda q: compare(q, opts), queries))
+            table = list(pool.map(compared, queries))
+        progress.close()
         TABLE.parent.mkdir(parents=True, exist_ok=True)
         TABLE.write_text("\n".join("\t".join(r) for r in [COLUMNS, *table]) + "\n")
     rows = read_table()

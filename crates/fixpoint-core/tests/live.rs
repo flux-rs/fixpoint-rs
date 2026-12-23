@@ -1,12 +1,12 @@
-//! Tests of the live heads, kvars and nodes of a constraint, and of the dependencies and partition restricted to
-//! them.
+//! Tests of pruning the dependencies of a constraint to its live heads, kvars and nodes, and of the partition of
+//! what is left.
 
 #![allow(clippy::unwrap_used)]
 
 mod common;
 
 use fixpoint_core::{
-    Builder, Constraint, CstrId, Dep, HeadId, KVarApp, KVarDecl, KVarId, Live, Partition, Pred,
+    Builder, Constraint, CstrId, Dep, HeadId, KVarApp, KVarDecl, KVarId, Partition, Pred,
 };
 use fixpoint_data_structures::Idx;
 use proptest::prelude::*;
@@ -60,18 +60,25 @@ fn constraint(n: usize, heads: &[HeadSpec]) -> (Constraint<S>, Vec<CstrId>) {
     (b.finish(root).unwrap(), implications)
 }
 
+/// The dependencies of `c`, pruned.
+fn pruned(c: &Constraint<S>) -> Dep {
+    let mut dep = Dep::new(c);
+    dep.prune(&S, c);
+    dep
+}
+
 /// The live heads, by position in `heads`, and the live kvars, by number.
 fn live(n: usize, heads: &[HeadSpec]) -> (Vec<usize>, Vec<usize>) {
     let (c, _) = constraint(n, heads);
-    let live = Live::new(&S, &c, &Dep::new(&c));
+    let dep = pruned(&c);
     let hs = c
         .heads()
-        .filter(|&h| live.head(h))
+        .filter(|&h| dep.is_live_head(h))
         .map(HeadId::index)
         .collect();
     let ks = c
         .kvars()
-        .filter(|&k| live.kvar(k))
+        .filter(|&k| dep.is_live_kvar(k))
         .map(KVarId::index)
         .collect();
     (hs, ks)
@@ -149,27 +156,26 @@ fn trivially_true_head() {
 fn nodes() {
     let heads = [(vec![], Head::KVar(0)), (vec![], Head::Conc("p"))];
     let (c, implications) = constraint(1, &heads);
-    let live = Live::new(&S, &c, &Dep::new(&c));
-    assert!(live.node(c.root()));
-    assert!(!live.node(implications[0]));
-    assert!(live.node(implications[1]));
+    let dep = pruned(&c);
+    assert!(dep.is_live_node(c.root()));
+    assert!(!dep.is_live_node(implications[0]));
+    assert!(dep.is_live_node(implications[1]));
 }
 
 /// Without pruning, everything is live.
 #[test]
-fn all() {
+fn unpruned() {
     let heads = [(vec![], Head::KVar(0)), (vec![0], Head::Conc("true"))];
     let (c, implications) = constraint(1, &heads);
-    let live = Live::all(&c);
-    assert!(c.heads().all(|h| live.head(h)) && c.kvars().all(|k| live.kvar(k)));
-    assert!(implications.iter().all(|&n| live.node(n)));
+    let dep = Dep::new(&c);
+    assert!(c.heads().all(|h| dep.is_live_head(h)) && c.kvars().all(|k| dep.is_live_kvar(k)));
+    assert!(implications.iter().all(|&n| dep.is_live_node(n)));
 }
 
-/// Restricted to the live heads, the dependencies forget the dead ones, and the partition leaves out the dead
-/// kvars. `k0` is live, but it is also assumed above a head of `k1`, which is dead: that guard goes, and `k0` no
-/// longer flows into `k1`.
+/// Pruned, the dependencies forget the dead heads, and the partition leaves out the dead kvars. `k0` is live, but it
+/// is also assumed above a head of `k1`, which is dead: that guard goes, and `k0` no longer flows into `k1`.
 #[test]
-fn retain() {
+fn prune() {
     let heads = [
         (vec![], Head::KVar(0)),
         (vec![0], Head::Conc("p")),
@@ -179,14 +185,13 @@ fn retain() {
     let mut dep = Dep::new(&c);
     let [k0, k1] = [KVarId::new(0), KVarId::new(1)];
     assert_eq!((dep.guards(k0).len(), dep.succs(k0)), (2, &[k1][..]));
-    let live = Live::new(&S, &c, &dep);
-    dep.retain(&c, &live);
+    dep.prune(&S, &c);
     assert_eq!(dep.heads(k0), &[HeadId::new(0)]);
     assert!(dep.heads(k1).is_empty());
     let guards: Vec<_> = dep.guards(k0).iter().map(|g| g.node).collect();
     assert_eq!(guards, [implications[1]]);
     assert_eq!(dep.succs(k0), &[] as &[KVarId]);
-    let p = Partition::new(&c, &dep, &live, true);
+    let p = Partition::new(&c, &dep, true);
     assert_eq!((p.cut().count(), p.acyclic()), (0, &[k0][..]));
 }
 
@@ -260,18 +265,18 @@ proptest! {
     fn live_is_neither_bot_nor_top((n, heads) in cases()) {
         let (c, _) = constraint(n, &heads);
         let dep = Dep::new(&c);
-        let live = Live::new(&S, &c, &dep);
+        let live = pruned(&c);
         let not_bot = not_bot(&c, &dep);
         for k in c.kvars() {
-            prop_assert_eq!(live.kvar(k), not_top(&c, &dep, &not_bot, k, &mut Vec::new()));
+            prop_assert_eq!(live.is_live_kvar(k), not_top(&c, &dep, &not_bot, k, &mut Vec::new()));
         }
         for h in c.heads() {
             let expected = assumes_no_bot(&dep, h, &not_bot)
                 && match &c.head(h).pred {
                     Pred::Expr(e) => *e != "true",
-                    Pred::KVar(app) => live.kvar(app.kvar),
+                    Pred::KVar(app) => live.is_live_kvar(app.kvar),
                 };
-            prop_assert_eq!(live.head(h), expected);
+            prop_assert_eq!(live.is_live_head(h), expected);
         }
     }
 }

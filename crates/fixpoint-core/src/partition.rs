@@ -1,7 +1,7 @@
 //! The partition of kvars into *cut* and *acyclic* ones (the paper's `Partition`; LF's `Graph/Deps.hs`).
 //!
 //! Cut kvars are solved by predicate abstraction, acyclic ones by elimination. Removing the cut kvars must leave the
-//! graph of [`Dep::succs`] acyclic. Only live kvars ([`Live`]) are partitioned. Kvars the user declares `cut` are
+//! graph of [`Dep::succs`] acyclic. Only live kvars ([`Dep::is_live_kvar`]) are partitioned. Kvars the user declares `cut` are
 //! always cut. In each remaining cycle, the cut is chosen as LF chooses it (`edgeRankCut`): the kvar with the
 //! smallest *rank* is cut, and the rest of the cycle is searched again. The rank of a kvar is the id of the first
 //! head, in tree order, that has the kvar among its hypotheses. Different cut sets are all sound, but can change the
@@ -13,7 +13,7 @@ use std::collections::BinaryHeap;
 use fixpoint_data_structures::{Idx, IndexVec};
 
 use crate::scc::Scc;
-use crate::{Constraint, Dep, HeadId, KVarId, Lang, Live};
+use crate::{Constraint, Dep, HeadId, KVarId, Lang};
 
 /// Which kvars are cut, and the order in which to eliminate the others.
 #[derive(Debug)]
@@ -23,19 +23,17 @@ pub struct Partition {
 }
 
 impl Partition {
-    /// The partition of the live kvars of `cstr`, as `live` says, whose dependencies are `dep`. A kvar that isn't
-    /// live is neither cut nor acyclic. If `eliminate_non_cut` is false, every live kvar is cut.
-    pub fn new<L: Lang>(
-        cstr: &Constraint<L>,
-        dep: &Dep,
-        live: &Live,
-        eliminate_non_cut: bool,
-    ) -> Partition {
+    /// The partition of the live kvars of `cstr`, whose dependencies are `dep`. A kvar that isn't live is neither cut
+    /// nor acyclic. If `eliminate_non_cut` is false, every live kvar is cut.
+    pub fn new<L: Lang>(cstr: &Constraint<L>, dep: &Dep, eliminate_non_cut: bool) -> Partition {
         let mut cut: IndexVec<KVarId, bool> = cstr
             .kvars()
-            .map(|k| live.kvar(k) && (cstr.kvar(k).cut || !eliminate_non_cut))
+            .map(|k| dep.is_live_kvar(k) && (cstr.kvar(k).cut || !eliminate_non_cut))
             .collect();
-        let rest: Vec<KVarId> = cstr.kvars().filter(|&k| live.kvar(k) && !cut[k]).collect();
+        let rest: Vec<KVarId> = cstr
+            .kvars()
+            .filter(|&k| dep.is_live_kvar(k) && !cut[k])
+            .collect();
         cut_cycles(&rest, &ranks(cstr, dep), dep, &mut cut);
         let acyclic = topological(rest.into_iter().filter(|&k| !cut[k]), dep, &cut);
         Partition { cut, acyclic }

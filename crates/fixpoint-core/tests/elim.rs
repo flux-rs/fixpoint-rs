@@ -6,7 +6,7 @@ mod common;
 
 use fixpoint_core::{
     AcyclicSolutions, Binder, Builder, Constraint, CstrId, Cube, Dep, KVarApp, KVarDecl, KVarId,
-    Live, Padding, Partition, Pred, Scope,
+    Padding, Partition, Pred, Scope,
 };
 
 use common::S;
@@ -62,7 +62,7 @@ fn solution(
     padding: Padding,
 ) -> Option<(Vec<String>, Vec<&'static str>)> {
     let dep = Dep::new(c);
-    let partition = Partition::new(c, &dep, &Live::all(c), true);
+    let partition = Partition::new(c, &dep, true);
     let scope = Scope::new(&S, c, &dep, padding);
     let solutions = AcyclicSolutions::new(c, &dep, &partition, &scope);
     let cubes = solutions

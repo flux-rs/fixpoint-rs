@@ -1,4 +1,5 @@
-//! The heads, kvars and nodes of a constraint that matter to its concrete heads (PLAN C4).
+//! The heads, kvars and nodes of a constraint that matter to its concrete heads (PLAN C4), which [`Dep::prune`]
+//! keeps.
 //!
 //! Some kvars can be solved without predicate abstraction or elimination, and their heads then hold:
 //!
@@ -19,7 +20,7 @@ use crate::{Constraint, CstrId, Dep, HeadId, KVarId, Lang, Pred};
 
 /// The live heads, kvars and nodes of a constraint.
 #[derive(Debug)]
-pub struct Live {
+pub(crate) struct Live {
     heads: BitSet<HeadId>,
     kvars: BitSet<KVarId>,
     nodes: BitSet<CstrId>,
@@ -27,7 +28,7 @@ pub struct Live {
 
 impl Live {
     /// The live parts of `cstr`, whose dependencies are `dep`: what isn't bot or top.
-    pub fn new<L: Lang>(lang: &L, cstr: &Constraint<L>, dep: &Dep) -> Live {
+    pub(crate) fn new<L: Lang>(lang: &L, cstr: &Constraint<L>, dep: &Dep) -> Live {
         let bot = bot_kvars(cstr, dep);
         let mut live = Live::empty(cstr);
         for h in cstr.heads() {
@@ -43,15 +44,6 @@ impl Live {
             }
         }
         live
-    }
-
-    /// Every head, kvar and node of `cstr`, for when nothing is pruned.
-    pub fn all<L: Lang>(cstr: &Constraint<L>) -> Live {
-        Live {
-            heads: BitSet::new_filled(cstr.heads().len()),
-            kvars: BitSet::new_filled(cstr.kvars().len()),
-            nodes: BitSet::new_filled(cstr.nodes().len()),
-        }
     }
 
     fn empty<L: Lang>(cstr: &Constraint<L>) -> Live {
@@ -90,17 +82,17 @@ impl Live {
     }
 
     /// Whether the head `h` is live.
-    pub fn head(&self, h: HeadId) -> bool {
+    pub(crate) fn head(&self, h: HeadId) -> bool {
         self.heads.contains(h)
     }
 
     /// Whether the kvar `k` is live.
-    pub fn kvar(&self, k: KVarId) -> bool {
+    pub(crate) fn kvar(&self, k: KVarId) -> bool {
         self.kvars.contains(k)
     }
 
     /// Whether the node `node` is live: whether a live head is under it.
-    pub fn node(&self, node: CstrId) -> bool {
+    pub(crate) fn node(&self, node: CstrId) -> bool {
         self.nodes.contains(node)
     }
 }

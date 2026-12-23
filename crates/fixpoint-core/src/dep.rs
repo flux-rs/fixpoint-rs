@@ -5,7 +5,8 @@
 
 use fixpoint_data_structures::IndexVec;
 
-use crate::{Constraint, GuardId, HeadId, KVarId, Lang, Live, NodeKind, Pred};
+use crate::live::Live;
+use crate::{Constraint, CstrId, GuardId, HeadId, KVarId, Lang, NodeKind, Pred};
 
 /// The kvar dependencies of a [`Constraint`]: where each kvar is used, and which kvars flow into which.
 #[derive(Debug)]
@@ -18,6 +19,8 @@ pub struct Dep {
     hyps: IndexVec<HeadId, Vec<KVarId>>,
     /// The kvars each kvar flows into, ascending.
     succs: IndexVec<KVarId, Vec<KVarId>>,
+    /// What is live, once [`Dep::prune`] has pruned the rest: `None` if everything is.
+    live: Option<Live>,
 }
 
 impl Dep {
@@ -80,12 +83,21 @@ impl Dep {
             guards: kvar_guards,
             hyps,
             succs,
+            live: None,
         }
     }
 
-    /// Keeps only the live heads and the guards at live nodes, as `live` says, and the dependencies through them.
-    /// A head that isn't live keeps no hypotheses, and a kvar that isn't live then occurs nowhere.
-    pub fn retain<L: Lang>(&mut self, cstr: &Constraint<L>, live: &Live) {
+    /// Prunes what can't matter to the concrete heads of `cstr`: the heads that assume a bot kvar, which can be solved
+    /// to `false`, and the heads of top kvars, which can be solved to `true` (PLAN C4). Keeps only the live heads,
+    /// the guards at live nodes (those with a live head under them), and the dependencies through them. A head that
+    /// isn't live keeps no hypotheses, and a kvar that isn't live then occurs nowhere.
+    pub fn prune<L: Lang>(&mut self, lang: &L, cstr: &Constraint<L>) {
+        let live = Live::new(lang, cstr, self);
+        self.retain(cstr, &live);
+        self.live = Some(live);
+    }
+
+    fn retain<L: Lang>(&mut self, cstr: &Constraint<L>, live: &Live) {
         for heads in self.heads.iter_mut() {
             heads.retain(|&h| live.head(h));
         }
@@ -98,6 +110,21 @@ impl Dep {
             }
         }
         self.succs = succs(cstr, &self.hyps);
+    }
+
+    /// Whether the head `h` is live: always, unless [`Dep::prune`] pruned it.
+    pub fn is_live_head(&self, h: HeadId) -> bool {
+        self.live.as_ref().is_none_or(|live| live.head(h))
+    }
+
+    /// Whether the kvar `k` is live: always, unless [`Dep::prune`] pruned it.
+    pub fn is_live_kvar(&self, k: KVarId) -> bool {
+        self.live.as_ref().is_none_or(|live| live.kvar(k))
+    }
+
+    /// Whether the node `node` is live, with a live head under it: always, unless [`Dep::prune`] pruned it.
+    pub fn is_live_node(&self, node: CstrId) -> bool {
+        self.live.as_ref().is_none_or(|live| live.node(node))
     }
 
     /// The heads where `k` occurs, in tree order.

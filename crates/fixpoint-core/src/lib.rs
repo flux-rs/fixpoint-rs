@@ -1,5 +1,5 @@
 //! Horn constraint solving: the [`Lang`] trait, the constraint tree ([`Constraint`]), the dependencies between
-//! kvars ([`Dep`]), the heads, kvars and nodes that matter to the concrete heads ([`Live`]), the partition of the
+//! kvars ([`Dep`]), pruned to what matters to the concrete heads ([`Dep::prune`]), the partition of the
 //! kvars into cut and acyclic ones ([`Partition`]), the scope of each kvar ([`Scope`]), the solutions of the
 //! acyclic kvars ([`AcyclicSolutions`]), predicate abstraction for the cut kvars ([`Qualifier`], [`Assignment`],
 //! [`solve`]), encoding into SMT ([`Encoder`], [`Env`]), checking the concrete heads ([`check`]), and the pipeline
@@ -38,7 +38,6 @@ pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
 pub use encode::{Encoder, Env, Scheme};
 pub use fix::{Assignment, CandId, solve};
-pub use live::Live;
 pub use partition::Partition;
 pub use qual::{Candidate, QualId, Qualifier, Subst, candidates};
 pub use scope::{Padding, Scope};
@@ -74,7 +73,7 @@ pub trait Lang {
     fn is_func_sort(&self, s: &Self::Scheme) -> bool;
 
     /// Checks whether the predicate `e` is trivially true, such as `true` itself. A concrete head that is trivially
-    /// true needs no kvar solved, so it keeps none live ([`Live`]). Answering `false` is always sound.
+    /// true needs no kvar solved, so it keeps none live ([`Dep::prune`]). Answering `false` is always sound.
     fn is_true(&self, e: &Self::Expr) -> bool;
 }
 

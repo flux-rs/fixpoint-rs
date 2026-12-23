@@ -57,12 +57,6 @@ impl<T> NodeMap<T> {
         self.entries[self.position(id)].as_ref()
     }
 
-    /// The entry of the node `id`, if any, to change.
-    fn get_mut(&mut self, id: NodeId) -> Option<&mut T> {
-        let i = self.position(id);
-        self.entries[i].as_mut()
-    }
-
     /// The entries, with their nodes, to change.
     fn iter_mut(&mut self) -> impl Iterator<Item = (NodeId, &mut T)> {
         let start = self.start.index();
@@ -98,27 +92,25 @@ pub(crate) struct NodeSort {
     pub(crate) span: Span,
 }
 
-/// What a variable refers to.
+/// The instance of a node's polymorphic sort, a variable's or a kvar application's, and where the node is written:
+/// what the parameters of the sort's binder are instantiated at.
 #[derive(Clone, Debug)]
+pub(crate) struct NodeArgs {
+    /// The sorts at which the parameters are instantiated.
+    pub(crate) args: Vec<Sort>,
+    /// The span of the node.
+    pub(crate) span: Span,
+}
+
+/// What a variable refers to. Its instance, if it is instantiated, is its node's [`NodeArgs`].
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Var {
     /// The variable bound by the `n`th innermost enclosing local binder.
     Local(u32),
-    /// The variable of a constraint's `forall`, at the instance whose parameters are `inst`: none if its sort has
-    /// none, or if it is passed whole as an argument of a kvar at its polymorphic sort.
-    Free {
-        /// The variable.
-        var: VarId,
-        /// The sorts at which its parameters are instantiated.
-        inst: Vec<Sort>,
-    },
-    /// The global `global`, at the instance whose parameters are `inst`: none if it is passed whole, as a `forall`'s
-    /// variable may be.
-    Global {
-        /// The global.
-        global: GlobalId,
-        /// The sorts at which its parameters are instantiated.
-        inst: Vec<Sort>,
-    },
+    /// The variable of a constraint's `forall`.
+    Free(VarId),
+    /// A global.
+    Global(GlobalId),
 }
 
 impl Context {
@@ -157,19 +149,18 @@ impl ItemCx<'_> {
         self.default_lits()?;
         self.check_holes()?;
         self.resolve_binders();
-        self.resolve_kvar_insts()?;
         let mut sorts = mem::take(&mut self.node_sorts);
-        let mut vars = mem::take(&mut self.node_vars);
-        for (id, NodeSort { sort, span }) in sorts.iter_mut() {
+        for (_, NodeSort { sort, span }) in sorts.iter_mut() {
             *sort = self.resolve_closed(*sort, *span)?;
-            if let Some(Var::Global { inst, .. } | Var::Free { inst, .. }) = vars.get_mut(id) {
-                for sort in inst {
-                    *sort = self.resolve_closed(*sort, *span)?;
-                }
-            }
         }
         self.node_sorts = sorts;
-        self.node_vars = vars;
+        let mut node_args = mem::take(&mut self.node_args);
+        for (_, NodeArgs { args, span }) in node_args.iter_mut() {
+            for sort in args {
+                *sort = self.resolve_closed(*sort, *span)?;
+            }
+        }
+        self.node_args = node_args;
         Ok(())
     }
 
@@ -190,16 +181,9 @@ impl ItemCx<'_> {
         }
     }
 
-    /// Resolves the instances of the kvar applications, which must be closed.
-    fn resolve_kvar_insts(&mut self) -> Result<()> {
-        let mut insts = mem::take(&mut self.kvar_insts);
-        for (inst, span) in &mut insts {
-            for sort in inst {
-                *sort = self.resolve_closed(*sort, *span)?;
-            }
-        }
-        self.kvar_insts = insts;
-        Ok(())
+    /// The instance of the node `id`: none if its sort isn't instantiated, or has no parameters.
+    pub(crate) fn node_args(&self, id: NodeId) -> &[Sort] {
+        self.node_args.get(id).map_or(&[], |a| &a.args)
     }
 
     /// `sort` resolved, which must have no inference variables left: else an error at `span`.

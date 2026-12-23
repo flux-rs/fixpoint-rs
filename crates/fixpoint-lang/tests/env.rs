@@ -53,7 +53,9 @@ fn global(cx: &Context, name: &str) -> Global {
 fn instance(cx: &mut ItemCx, name: &str) -> Sort {
     let global = global(cx, name);
     let binder = cx.as_binder(global.sort);
-    cx.instantiate_binder_with_fresh_vars(binder).0
+    let params = cx.param_count(binder.bound_vars());
+    let vars: Vec<Sort> = (0..params).map(|_| cx.fresh_var()).collect();
+    binder.instantiate(cx, &vars)
 }
 
 /// A context with the datatype `Vec`, the opaque sorts `a##a29r`, of no argument, and `list` and `Main.List`, of

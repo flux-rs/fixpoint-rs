@@ -45,15 +45,17 @@ impl ItemCx<'_> {
 
     /// The variable of the node `id`.
     fn var_kind(&mut self, id: NodeId) -> NodeKind {
-        match &self.node_vars[id] {
-            Var::Local(index) => NodeKind::Bound(*index),
-            Var::Free { var, inst } => NodeKind::Var {
-                var: *var,
-                inst: self.cx.arena.push_sorts(inst),
+        let var = self.node_vars[id];
+        let args = self.node_args(id).to_vec();
+        match var {
+            Var::Local(index) => NodeKind::Bound(index),
+            Var::Free(var) => NodeKind::Var {
+                var,
+                inst: self.cx.arena.push_sorts(&args),
             },
-            Var::Global { global, inst } => NodeKind::Global {
-                global: *global,
-                inst: self.cx.arena.push_sorts(inst),
+            Var::Global(global) => NodeKind::Global {
+                global,
+                inst: self.cx.arena.push_sorts(&args),
             },
         }
     }

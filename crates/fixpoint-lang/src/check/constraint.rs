@@ -117,11 +117,10 @@ impl ItemCx<'_> {
             let msg = format!("`${}` takes {arity} arguments, found {found}", app.kvar);
             return Err(Error::new(app.span, msg));
         }
-        let (sorts, inst) = self.instantiate_binder_with_fresh_vars(sig);
+        let sorts = self.instantiate_binder_with_fresh_vars(app.id, app.span, sig);
         for (e, &sort) in app.args.iter().zip(&sorts) {
             self.check_expect(e, sort)?;
         }
-        self.kvar_insts.push_back((inst, app.span));
         Ok(())
     }
 
@@ -129,10 +128,7 @@ impl ItemCx<'_> {
     fn build_kvar_app(&mut self, app: &KVarApp) -> Result<core::Pred<Arena>> {
         let kvar = self.resolve_kvar(app.kvar)?;
         let args = app.args.iter().map(|e| self.build(e)).collect();
-        let (inst, _) = self
-            .kvar_insts
-            .pop_front()
-            .expect("the check step instantiates each kvar application");
+        let inst = self.node_args(app.id).to_vec();
         if !inst.is_empty() {
             self.record_kvar_inst(kvar, &inst);
         }

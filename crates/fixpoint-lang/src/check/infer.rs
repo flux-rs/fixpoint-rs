@@ -104,49 +104,29 @@ impl ItemCx<'_> {
     /// variables, unless a polymorphic sort is expected, `whole`, and it is a `forall`'s variable or a constant: then
     /// it is passed whole, at its own sort.
     fn check_var(&mut self, id: NodeId, x: Symbol, span: Span, whole: bool) -> Result<Sort> {
-        let (mut var, sort) = match self.scope.lookup(x) {
-            Some(Lookup::Local(index, sort)) => {
-                self.node_vars.insert(id, Var::Local(index));
-                return Ok(sort);
-            }
-            Some(Lookup::Free(var, sort)) => (
-                Var::Free {
-                    var,
-                    inst: Vec::new(),
-                },
-                sort,
-            ),
+        let (var, sort) = match self.scope.lookup(x) {
+            Some(Lookup::Local(index, sort)) => (Var::Local(index), sort),
+            Some(Lookup::Free(var, sort)) => (Var::Free(var), sort),
             None => {
                 let Some(global) = self.global_id(x) else {
                     return Err(Error::new(span, format!("unbound variable `{x}`")));
                 };
-                (
-                    Var::Global {
-                        global,
-                        inst: Vec::new(),
-                    },
-                    self.global(global).sort,
-                )
+                (Var::Global(global), self.global(global).sort)
             }
         };
-        if whole && self.has_value(&var) {
-            self.node_vars.insert(id, var);
+        self.node_vars.insert(id, var);
+        if whole && self.has_value(var) {
             return Ok(sort);
         }
         let binder = self.as_binder(sort);
-        let (sort, vars) = self.instantiate_binder_with_fresh_vars(binder);
-        if let Var::Free { inst, .. } | Var::Global { inst, .. } = &mut var {
-            *inst = vars;
-        }
-        self.node_vars.insert(id, var);
-        Ok(sort)
+        Ok(self.instantiate_binder_with_fresh_vars(id, span, binder))
     }
 
     /// Whether `var` is a `forall`'s variable or a constant, which the backend has a value of, to pass whole.
-    fn has_value(&self, var: &Var) -> bool {
+    fn has_value(&self, var: Var) -> bool {
         match var {
-            Var::Free { .. } => true,
-            Var::Global { global, .. } => self.global(*global).kind == GlobalKind::Constant,
+            Var::Free(_) => true,
+            Var::Global(global) => self.global(global).kind == GlobalKind::Constant,
             Var::Local(_) => false,
         }
     }
@@ -253,7 +233,7 @@ impl ItemCx<'_> {
     /// a global and they are at most `args`, else none.
     fn call_params(&self, f: NodeId, mut sort: Sort, args: usize) -> Vec<Sort> {
         let mut params = Vec::new();
-        if let Some(Var::Global { .. }) = self.node_vars.get(f) {
+        if let Some(Var::Global(_)) = self.node_vars.get(f) {
             while let SortKind::Func { arg, ret } = self.sort_kind(sort) {
                 params.push(arg);
                 sort = ret;

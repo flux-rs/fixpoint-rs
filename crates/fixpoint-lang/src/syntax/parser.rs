@@ -12,10 +12,10 @@ use super::span::{Error, Result, Span};
 use crate::symbol::Symbol;
 
 /// Parses sorts, expressions, constraints and tasks out of the s-expressions of one source, numbering the
-/// expressions.
+/// expressions and kvar applications ([`NodeId`]).
 pub struct Parser<'a> {
     file: &'a SExprs<'a>,
-    /// The number of expressions parsed so far.
+    /// The number of nodes parsed so far: expressions and kvar applications.
     nodes: Cell<usize>,
 }
 
@@ -49,14 +49,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The id of the next expression.
+    /// The id of the next node.
     pub(crate) fn next_node(&self) -> NodeId {
         let id = self.nodes.get();
         self.nodes.set(id + 1);
         NodeId::new(id)
     }
 
-    /// The number of expressions parsed so far.
+    /// The number of nodes parsed so far: expressions and kvar applications.
     pub(crate) fn nodes(&self) -> usize {
         self.nodes.get()
     }

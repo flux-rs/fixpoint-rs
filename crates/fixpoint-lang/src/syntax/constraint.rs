@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use super::expr::{Binder, Expr};
+use super::expr::{Binder, Expr, NodeId};
 use super::lexer::{AtomKind, escape};
 use super::parser::{Ident, Parser};
 use super::sexp::SExpr;
@@ -67,6 +67,8 @@ pub struct KVarApp {
     pub kvar: Ident,
     /// The arguments.
     pub args: Vec<Expr>,
+    /// Its id, after those of its arguments.
+    pub id: NodeId,
     /// Where it is written.
     pub span: Span,
 }
@@ -143,8 +145,14 @@ impl<'a> Parser<'a> {
             Some([head, args @ ..]) if matches!(self.atom(head), Some((AtomKind::KVar, _))) => {
                 let args = args.iter().map(|a| self.expr(a)).collect::<Result<_>>()?;
                 let kvar = self.kvar(head)?;
+                let id = self.next_node();
                 let span = e.span;
-                preds.push(Pred::KVar(KVarApp { kvar, args, span }));
+                preds.push(Pred::KVar(KVarApp {
+                    kvar,
+                    args,
+                    id,
+                    span,
+                }));
             }
             Some([p]) => preds.push(Pred::Expr(self.expr(p)?)),
             _ => return Err(self.expected("a predicate `(e)`, `($k e..)` or `(and p..)`", e)),

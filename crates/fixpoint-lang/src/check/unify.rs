@@ -21,9 +21,9 @@
 
 use ena::unify::{UnifyKey, UnifyValue};
 
-use super::ItemCx;
+use super::{ItemCx, NodeArgs};
 use crate::ir::{Binder, Domain, InferVar, Placeholder, Sort, SortKind, Substitute, UniverseIndex};
-use crate::syntax::{Error, Result, Span};
+use crate::syntax::{Error, NodeId, Result, Span};
 
 /// Why a step of unification failed.
 #[derive(Debug)]
@@ -125,15 +125,22 @@ impl ItemCx<'_> {
         self.new_var(Domain::BitVec)
     }
 
-    /// Instantiates `binder` with a fresh unbound inference variable per parameter, of the parameter's domain, and
-    /// returns the instance with the variables: none if `binder` has no parameters.
-    pub fn instantiate_binder_with_fresh_vars<T: Substitute>(
+    /// Instantiates `binder`, the sort of the node `id` written at `span`, with a fresh unbound inference variable
+    /// per parameter, of the parameter's domain, and records the variables as the node's instance, unless `binder`
+    /// has no parameters.
+    pub(crate) fn instantiate_binder_with_fresh_vars<T: Substitute>(
         &mut self,
+        id: NodeId,
+        span: Span,
         binder: Binder<T>,
-    ) -> (T, Vec<Sort>) {
+    ) -> T {
         let domains = self.domains(binder.bound_vars()).to_vec();
-        let vars: Vec<Sort> = domains.into_iter().map(|d| self.new_var(d)).collect();
-        (binder.instantiate(self, &vars), vars)
+        let args: Vec<Sort> = domains.into_iter().map(|d| self.new_var(d)).collect();
+        let value = binder.instantiate(self, &args);
+        if !args.is_empty() {
+            self.node_args.insert(id, NodeArgs { args, span });
+        }
+        value
     }
 
     /// A fresh unbound inference variable of `domain`, in the current universe.

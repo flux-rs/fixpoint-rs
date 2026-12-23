@@ -9,8 +9,9 @@
 //! [`ItemCx`] of its own, which has the state of inference and dereferences to the context.
 //!
 //! Elaborated sorts are separate from the parsed sorts of [`crate::syntax::sort`]: they have no spans and their names
-//! are resolved. A [`Sort`] is a `Copy` handle to a sort hash-consed in an arena, so equal sorts are equal handles.
-//! Its structure ([`SortKind`](ir::SortKind)) and its printing ([`ir::Arena::display_sort`]) go through the arena.
+//! are resolved. A [`Sort`](ir::Sort) is a `Copy` handle to a sort hash-consed in an arena, so equal sorts are equal
+//! handles. Its structure ([`SortKind`](ir::SortKind)) and its printing ([`ir::Arena::display_sort`]) go through the
+//! arena.
 //!
 //! Function sorts are curried, as in liquid-fixpoint (LF, `Types/Sorts.hs`): a function sort has one argument and a
 //! result. A sort constructor, unlike in LF, is applied to all its arguments at once, a [`SortList`](ir::SortList),
@@ -52,12 +53,11 @@ use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
 use crate::ir::{
-    self, Domain, GlobalId, InferVar, LocalVar, Sort, SortCtor, SortCtorDecl, SortCtorKind,
-    UniverseIndex,
+    self, Domain, GlobalId, InferVar, LocalVar, SortCtor, SortCtorDecl, SortCtorKind, UniverseIndex,
 };
 use crate::symbol::Symbol;
-use crate::syntax::{NodeId, Span};
-use elab::{NodeMap, NodeSort, Var};
+use crate::syntax::NodeId;
+use elab::{NodeArgs, NodeMap, NodeSort, Var};
 use lower::Hole;
 
 /// The state of elaborating one task that outlives its items: the arena being built and the maps from names to its
@@ -109,6 +109,9 @@ pub struct ItemCx<'a> {
     node_sorts: NodeMap<NodeSort>,
     /// What each variable refers to.
     node_vars: NodeMap<Var>,
+    /// The instance of each node whose polymorphic sort is instantiated: a variable not passed whole, or a kvar
+    /// application.
+    node_args: NodeMap<NodeArgs>,
     /// For each application, how many of its arguments a call takes; the others are applied one at a time.
     node_calls: NodeMap<usize>,
     /// The binders of each quantifier and `lam`.
@@ -117,9 +120,6 @@ pub struct ItemCx<'a> {
     int_lits: Vec<NodeId>,
     /// The variables of the constraint's `forall`s, in the order the check step binds them, for the build step.
     forall_vars: VecDeque<ir::VarId>,
-    /// The instance of each kvar application, and where the application is, in the order the check step meets
-    /// them, for the build step.
-    kvar_insts: VecDeque<(Vec<Sort>, Span)>,
 }
 
 impl Default for Context {
@@ -199,11 +199,11 @@ impl<'a> ItemCx<'a> {
             sort_params: vec![Domain::Any; sort_params as usize],
             node_sorts: NodeMap::new(nodes.clone()),
             node_vars: NodeMap::new(nodes.clone()),
+            node_args: NodeMap::new(nodes.clone()),
             node_calls: NodeMap::new(nodes.clone()),
             node_binders: NodeMap::new(nodes),
             int_lits: Vec::new(),
             forall_vars: VecDeque::new(),
-            kvar_insts: VecDeque::new(),
         }
     }
 }

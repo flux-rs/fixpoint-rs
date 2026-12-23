@@ -25,7 +25,8 @@ pub trait Encoder<L: Lang, C: SmtContext> {
     fn hint(&self, v: &L::Var) -> &str;
 
     /// Describes the sort `s` of a binder, over the sort parameters it has, for the backend to declare or quantify
-    /// the binder's constant.
+    /// the binder's constant. The encoder computes the sort of each instance of a polymorphic variable it encodes
+    /// ([`Env::get`]).
     fn sort(&mut self, s: &L::Sort, cx: &mut C) -> Result<ConstSort<C>, Self::Error>;
 
     /// Encodes the expression `e`, such as a guard, a concrete head or an argument of a kvar. Its variables get
@@ -51,7 +52,7 @@ pub trait Encoder<L: Lang, C: SmtContext> {
 pub struct ConstSort<C: SmtContext> {
     /// The number of sort parameters.
     pub params: u32,
-    /// The sort, over the parameters `FieldSort::Param(n)` for `n < params`.
+    /// The sort, over the parameters `FieldSort::Param(n, ..)` for `n < params`.
     pub sort: FieldSort<C>,
 }
 
@@ -68,17 +69,17 @@ impl<L: Lang, C: SmtContext> Env<L, C> {
         }
     }
 
-    /// Returns the term of `v` at the sorts `inst`, one per sort parameter of its sort: none if its sort has none.
-    /// Returns `None` if `v` isn't bound.
+    /// Returns the term of `v` at `sort`: its sort if it is ground, the sort of an instance of it if it is
+    /// polymorphic, which the client computes. Returns `None` if `v` isn't bound.
     pub fn get(
         &self,
         v: &L::Var,
-        inst: &[C::Sort],
+        sort: C::Sort,
         cx: &mut C,
     ) -> fixpoint_smt::Result<Option<C::Term>> {
         match self.vars.get(v) {
             None => Ok(None),
-            Some(&c) => cx.instance(c, inst).map(Some),
+            Some(&c) => cx.instance(c, sort).map(Some),
         }
     }
 

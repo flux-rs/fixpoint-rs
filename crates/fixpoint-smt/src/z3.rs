@@ -21,7 +21,6 @@
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
-use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 use z3_sys::*;
@@ -98,10 +97,13 @@ impl<'id> FieldResolver<Z3Cx<'id>> for Z3FieldResolver<'_, '_, 'id> {
         cx.datatype_sort(self.names[i], args)
     }
 
-    fn param(&self, cx: &mut Z3Cx<'id>, i: u32) -> Result<Z3Sort<'id>> {
+    fn param(&self, cx: &mut Z3Cx<'id>, i: u32, args: &[Z3Sort<'id>]) -> Result<Z3Sort<'id>> {
         let def = &self.defs[self.dt];
         if i >= def.arity {
             return Err(Error::NoSuchParam(def.hint.to_string(), i));
+        }
+        if !args.is_empty() {
+            return Err(Error::ParamApplied(def.hint.to_string(), i));
         }
         cx.type_variable(i)
     }
@@ -128,7 +130,7 @@ pub struct Z3Cx<'id> {
     /// The `inst` function of each encoded sort, from polymorphic values to their instances at it, once used.
     insts: FxHashMap<Z3_sort, Z3_func_decl>,
     /// The declared constants, and the variables of the quantifiers being built.
-    consts: Vec<Rc<consts::ConstDecl<'id>>>,
+    consts: Vec<consts::ConstKind<'id>>,
 }
 
 /// The length of a slice for z3, which counts in `u32`; a longer slice is cut, never overrun.
@@ -500,7 +502,15 @@ impl<'id> SmtContext for Z3Cx<'id> {
         }
     }
 
-    fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor> {
+    /// z3's API makes only uninterpreted sorts of arity 0 (`Z3_mk_uninterpreted_sort`): its text parser makes the
+    /// instances of `(declare-sort S n)` with an internal function the API doesn't expose. One of arity above 0
+    /// could be one sort of arity 0 per application, named after it, made when first applied, since z3 identifies
+    /// uninterpreted sorts by name; nothing declares one yet, so it is an error.
+    fn declare_sort(&mut self, hint: &str, arity: u32) -> Result<Self::SortCtor> {
+        if arity > 0 {
+            let msg = format!("an uninterpreted sort of arity {arity}, `{hint}`, is not supported");
+            return Err(Error::Z3(msg));
+        }
         let name = self.fresh_name(hint, "S");
         let symbol = self.symbol_str(&name)?;
         let sort = self.wrap_sort(ffi!(self, Z3_mk_uninterpreted_sort(symbol)))?;
@@ -555,8 +565,8 @@ impl<'id> SmtContext for Z3Cx<'id> {
     }
 
     /// A polymorphic constant at a function sort is its value; at another sort `S`, it is `inst_S` of its value.
-    fn instance(&mut self, c: Self::Const, inst: &[Self::Sort]) -> Result<Self::Term> {
-        self.const_instance(c, inst)
+    fn instance(&mut self, c: Self::Const, sort: Self::Sort) -> Result<Self::Term> {
+        self.const_instance(c, sort)
     }
 
     fn value(&mut self, c: Self::Const) -> Result<Self::Term> {
@@ -770,7 +780,9 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver, constant, hard};
+    use crate::test_util::{
+        answers, assert_problem, check_ctor_params, check_problem, check_solver, constant, hard,
+    };
     use crate::{Dialect, FieldSort, SatResult, Solver};
 
     /// Runs `f` on a new solver, with a timeout of 2s per check.
@@ -807,6 +819,11 @@ mod tests {
         with_solver(|s| check_solver(s));
     }
 
+    #[test]
+    fn ctor_params() {
+        with_solver(|s| check_ctor_params(s));
+    }
+
     /// A selector of a parametric datatype gives the same term each time it is applied to an instance, and the
     /// solver proves `snd a => snd a`. Applying the selector z3 makes with the datatype gave a different term the
     /// second time (see [`Z3Cx::app`]).
@@ -819,7 +836,7 @@ mod tests {
                 arity: 2,
                 ctors: vec![DataCtorDef {
                     hint: "mk",
-                    fields: vec![("fst", FieldSort::Param(0)), ("snd", FieldSort::Param(1))],
+                    fields: vec![("fst", FieldSort::param(0)), ("snd", FieldSort::param(1))],
                 }],
             };
             let (pair, ctors) = cx.define_datatypes(&[def]).unwrap().remove(0);
@@ -844,15 +861,17 @@ mod tests {
     fn polymorphic_constants() {
         with_solver(|s| {
             let cx = s.cx();
-            let id = FieldSort::func(FieldSort::Param(0), FieldSort::Param(0));
+            let id = FieldSort::func(FieldSort::param(0), FieldSort::param(0));
             let f = cx.declare_const("f", 1, id.clone()).unwrap();
             let g = cx.declare_const("g", 1, id.clone()).unwrap();
             let int = cx.int_sort().unwrap();
             let boolean = cx.bool_sort().unwrap();
-            let f_int = cx.instance(f, &[int]).unwrap();
-            let f_bool = cx.instance(f, &[boolean]).unwrap();
-            let g_int = cx.instance(g, &[int]).unwrap();
-            let g_bool = cx.instance(g, &[boolean]).unwrap();
+            let int_int = cx.func_sort(int, int).unwrap();
+            let bool_bool = cx.func_sort(boolean, boolean).unwrap();
+            let f_int = cx.instance(f, int_int).unwrap();
+            let f_bool = cx.instance(f, bool_bool).unwrap();
+            let g_int = cx.instance(g, int_int).unwrap();
+            let g_bool = cx.instance(g, bool_bool).unwrap();
             assert_ne!(f_int, f_bool);
             let one = cx.lit(Lit::int(1)).unwrap();
             assert!(cx.apply(f_bool, &[one]).is_err());
@@ -873,7 +892,7 @@ mod tests {
             let vars = [("h", 1, id)];
             let t = cx
                 .quant::<Error>(Quantifier::Exists, &vars, |cx, hs| {
-                    let h = cx.instance(hs[0], &[int])?;
+                    let h = cx.instance(hs[0], int_int)?;
                     let h1 = cx.apply(h, &[one])?;
                     Ok((cx.eq(h1, two)?, vec![]))
                 })
@@ -881,19 +900,21 @@ mod tests {
             assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Sat);
             // A polymorphic constant of another sort.
             let cx = s.cx();
-            let arr = FieldSort::array(FieldSort::Int, FieldSort::Param(0));
+            let arr = FieldSort::array(FieldSort::Int, FieldSort::param(0));
             let c = cx.declare_const("c", 1, arr.clone()).unwrap();
             let e = cx.declare_const("e", 1, arr.clone()).unwrap();
-            let c_int = cx.instance(c, &[int]).unwrap();
-            assert_eq!(c_int, cx.instance(c, &[int]).unwrap());
-            assert_ne!(c_int, cx.instance(c, &[boolean]).unwrap());
+            let arr_int = cx.array_sort(int, int).unwrap();
+            let arr_bool = cx.array_sort(int, boolean).unwrap();
+            let c_int = cx.instance(c, arr_int).unwrap();
+            assert_eq!(c_int, cx.instance(c, arr_int).unwrap());
+            assert_ne!(c_int, cx.instance(c, arr_bool).unwrap());
             // Equal values are equal at every instance.
             let zero = cx.lit(Lit::int(0)).unwrap();
             let c_value = cx.value(c).unwrap();
             let e_value = cx.value(e).unwrap();
             let same = cx.eq(c_value, e_value).unwrap();
-            let c_bool = cx.instance(c, &[boolean]).unwrap();
-            let e_bool = cx.instance(e, &[boolean]).unwrap();
+            let c_bool = cx.instance(c, arr_bool).unwrap();
+            let e_bool = cx.instance(e, arr_bool).unwrap();
             let c0 = cx.op(Op::Select(c_bool, zero)).unwrap();
             let e0 = cx.op(Op::Select(e_bool, zero)).unwrap();
             let goal = cx.eq(c0, e0).unwrap();
@@ -904,16 +925,15 @@ mod tests {
             );
             // Of the sort parameter 0, equal at a function sort but not at `Int`: only the instances are equated.
             let cx = s.cx();
-            let x = cx.declare_const("x", 1, FieldSort::Param(0)).unwrap();
-            let y = cx.declare_const("y", 1, FieldSort::Param(0)).unwrap();
-            let int_int = cx.func_sort(int, int).unwrap();
-            let x_f = cx.instance(x, &[int_int]).unwrap();
-            let y_f = cx.instance(y, &[int_int]).unwrap();
+            let x = cx.declare_const("x", 1, FieldSort::param(0)).unwrap();
+            let y = cx.declare_const("y", 1, FieldSort::param(0)).unwrap();
+            let x_f = cx.instance(x, int_int).unwrap();
+            let y_f = cx.instance(y, int_int).unwrap();
             let x_f1 = cx.apply(x_f, &[one]).unwrap();
             assert_eq!(cx.sort_of(x_f1).unwrap(), int);
             let same_f = cx.eq(x_f, y_f).unwrap();
-            let x_int = cx.instance(x, &[int]).unwrap();
-            let y_int = cx.instance(y, &[int]).unwrap();
+            let x_int = cx.instance(x, int).unwrap();
+            let y_int = cx.instance(y, int).unwrap();
             let same_int = cx.eq(x_int, y_int).unwrap();
             let differ = cx.not(same_int).unwrap();
             assert_eq!(s.check_assuming(&[same_f, differ]).unwrap(), SatResult::Sat);
@@ -922,8 +942,8 @@ mod tests {
             let vars = [("d", 1, arr)];
             let t = cx
                 .quant::<Error>(Quantifier::Exists, &vars, |cx, ds| {
-                    let d_int = cx.instance(ds[0], &[int])?;
-                    let d_bool = cx.instance(ds[0], &[boolean])?;
+                    let d_int = cx.instance(ds[0], arr_int)?;
+                    let d_bool = cx.instance(ds[0], arr_bool)?;
                     let at_int = cx.op(Op::Select(d_int, zero))?;
                     let at_int = cx.eq(at_int, one)?;
                     let at_bool = cx.op(Op::Select(d_bool, zero))?;
@@ -949,16 +969,14 @@ mod tests {
     fn errors() {
         Z3Cx::with(|mut a| {
             let int = a.int_sort().unwrap();
-            let f = a
-                .declare_const("f", 0, FieldSort::func(FieldSort::Int, FieldSort::Int))
-                .unwrap();
-            let obj_ctor = a.declare_sort("Obj").unwrap();
+            let int_int = a.func_sort(int, int).unwrap();
+            let f = a.declare_const("f", 0, FieldSort::Sort(int_int)).unwrap();
+            let obj_ctor = a.declare_sort("Obj", 0).unwrap();
             let obj = a.app_sort(obj_ctor, &[]).unwrap();
             let o = constant(&mut a, "o", obj).unwrap();
-            let fv = a.instance(f, &[]).unwrap();
+            let fv = a.instance(f, int_int).unwrap();
             assert!(matches!(a.apply(fv, &[o]), Err(Error::Z3(_))));
             assert!(matches!(a.apply(o, &[o]), Err(Error::Z3(_))));
-            assert!(matches!(a.instance(f, &[int]), Err(Error::WrongArity(..))));
             assert_eq!(a.value(f).unwrap(), fv);
             // Ill-sorted `extract` and constant arrays.
             let x = a.lit(Lit::bitvec(1, 8).unwrap()).unwrap();
@@ -979,11 +997,11 @@ mod tests {
                 }],
             };
             let defs = [
-                def("List", 1, FieldSort::Param(0)),
+                def("List", 1, FieldSort::param(0)),
                 def("Other", 0, FieldSort::Int),
             ];
             assert!(matches!(a.define_datatypes(&defs), Err(Error::Z3(_))));
-            let r = a.define_datatypes(&[def("Other", 0, FieldSort::Param(0))]);
+            let r = a.define_datatypes(&[def("Other", 0, FieldSort::param(0))]);
             assert!(matches!(r, Err(Error::NoSuchParam(_, 0))));
             let r = a.define_datatypes(&[def("Other", 0, FieldSort::Rec(1, vec![]))]);
             assert!(matches!(r, Err(Error::NoSuchRec(_, 1))));
@@ -995,7 +1013,7 @@ mod tests {
             a.app_sort(other[0].0, &[]).unwrap();
             assert!(a.instantiate(other[0].1[0].selectors[0], int).is_err());
             // Declared sorts at the wrong number of sorts.
-            let list = a.define_datatypes(&[def("List", 1, FieldSort::Param(0))]);
+            let list = a.define_datatypes(&[def("List", 1, FieldSort::param(0))]);
             let list = list.unwrap()[0].0;
             let r = a.app_sort(obj_ctor, &[int]);
             assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
@@ -1004,6 +1022,8 @@ mod tests {
             let r = a.define_datatypes(&[def("Other", 0, FieldSort::App(list, vec![]))]);
             assert!(matches!(r, Err(Error::WrongArity(_, 1, 0))));
             a.app_sort(list, &[obj]).unwrap();
+            // z3's API makes no uninterpreted sort of arity above 0.
+            assert!(matches!(a.declare_sort("Monad", 1), Err(Error::Z3(_))));
         });
     }
 }

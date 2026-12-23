@@ -2,7 +2,7 @@
 //! [`Context`](crate::check::Context) declares all of them before any item of a task. The theories' sorts are built
 //! in: every [`Arena`] has the sort constructors `Array` and `Set`, and `String` and `(_ BitVec n)` are sort kinds.
 
-use super::{Arena, Domain, Sort, SortCtor, SortKind};
+use super::{Arena, Domain, ParamKind, Sort, SortCtor, SortKind};
 
 /// A function of a theory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -219,15 +219,16 @@ impl TheoryFun {
         let int = Sort::INT;
         let bool = Sort::BOOL;
         let string = Sort::STRING;
-        let none: &[Domain] = &[];
-        let one: &[Domain] = &[Domain::Any];
-        let two: &[Domain] = &[Domain::Any, Domain::Any];
-        let bitvec: &[Domain] = &[Domain::BitVec];
+        let any = ParamKind::Sort(Domain::Any);
+        let none: &[ParamKind] = &[];
+        let one: &[ParamKind] = &[any];
+        let two: &[ParamKind] = &[any, any];
+        let bitvec: &[ParamKind] = &[ParamKind::Sort(Domain::BitVec)];
         let a = arena.mk(SortKind::Param(0));
         let b = arena.mk(SortKind::Param(1));
         let array = arena.mk_app(SortCtor::ARRAY, &[a, b]);
         let set = arena.mk_app(SortCtor::SET, &[a]);
-        let (params, args, ret): (&[Domain], &[Sort], Sort) = match self {
+        let (params, args, ret): (&[ParamKind], &[Sort], Sort) = match self {
             Select => (two, &[array, a], b),
             Store => (two, &[array, a, b], array),
             Const => (two, &[b], array),

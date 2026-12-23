@@ -1,5 +1,10 @@
-//! Lowering parsed sorts to sorts of a [`Context`]: resolving names of sort constructors, checking arities and
+//! Lowering parsed sorts to sorts of a [`Context`]: resolving names of sort constructors, checking kinds and
 //! parameters, and making the inference variables of holes, with errors at the parsed spans.
+//!
+//! Kinds are arities, written, never inferred: a sort is of arity 0, and a sort constructor of `n` arguments, each
+//! a sort, of arity `n`. A sort constructor applied to `k` of its arguments is of the arity of those left, if they
+//! are all sorts: `(Map Int)` is of arity 1. Each place expects an arity: a sort, except an argument of a declared
+//! sort that takes a sort constructor.
 //!
 //! An item lowers its sorts with [`ItemCx::lower_sort`]. A hole `?a` is a sort to infer: each name is one fresh
 //! inference variable of the item, wherever the item writes it, and is inferred like any other. Once the item is
@@ -12,7 +17,7 @@ use std::ops::Range;
 use fixpoint_data_structures::Idx;
 
 use super::{Context, ItemCx};
-use crate::ir::{Domain, Sort, SortKind};
+use crate::ir::{ParamKind, Sort, SortCtor, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, NodeId, Result, Span};
 
@@ -26,29 +31,29 @@ pub(crate) struct Hole {
 }
 
 impl Context {
-    /// The sort written `sort` in a declaration, inside a `par` of `params` parameters, such as the sort of a field
-    /// of a datatype with `params` parameters: lowered as in an item with no expressions, so a hole is an error.
-    pub fn lower_sort(&mut self, sort: &syntax::Sort, params: u32) -> Result<Sort> {
+    /// The sort written `sort` in a declaration, inside a `par` of parameters of the kinds `params`, such as the sort
+    /// of a field of a datatype: lowered as in an item with no expressions, so a hole is an error.
+    pub fn lower_sort(&mut self, sort: &syntax::Sort, params: &[ParamKind]) -> Result<Sort> {
         self.lower_alone(params, |cx| cx.lower_sort(sort))
     }
 
-    /// The sort of a constant or of a kvar's parameter written `sort`, inside a `par` of `outer` parameters, the
-    /// sort parameters of the kvar, none for a constant: polymorphic if it is `(par (T..) body)`.
-    pub fn lower_poly_sort(&mut self, sort: &syntax::Sort, outer: u32) -> Result<Sort> {
+    /// The sort of a constant or of a kvar's parameter written `sort`, inside a `par` of parameters of the kinds
+    /// `outer`, the sort parameters of the kvar, none for a constant: polymorphic if it is `(par (T..) body)`.
+    pub fn lower_poly_sort(&mut self, sort: &syntax::Sort, outer: &[ParamKind]) -> Result<Sort> {
         let syntax::SortKind::Forall { params, body } = &sort.kind else {
             return self.lower_sort(sort, outer);
         };
-        let params = vec![Domain::Any; params.len()];
-        let inner = u32::try_from(params.len()).expect("fewer than 2^32 sort parameters");
-        let body = self.lower_sort(body, inner.saturating_add(outer))?;
+        let params: Vec<ParamKind> = params.iter().map(|p| param_kind(p.arity)).collect();
+        let scope: Vec<ParamKind> = params.iter().chain(outer).copied().collect();
+        let body = self.lower_sort(body, &scope)?;
         Ok(self.forall(&params, body))
     }
 
-    /// Runs `lower` in an item with no expressions and `params` sort parameters: an error if it
+    /// Runs `lower` in an item with no expressions and sort parameters of the kinds `params`: an error if it
     /// writes a hole, which nothing can infer.
     fn lower_alone<T>(
         &mut self,
-        params: u32,
+        params: &[ParamKind],
         lower: impl FnOnce(&mut ItemCx<'_>) -> Result<T>,
     ) -> Result<T> {
         let none: Range<NodeId> = NodeId::new(0)..NodeId::new(0);
@@ -59,41 +64,118 @@ impl Context {
     }
 }
 
+/// The kind of a parameter of `arity`: a sort if it is 0.
+pub(crate) fn param_kind(arity: u32) -> ParamKind {
+    match arity {
+        0 => ParamKind::Sort(crate::ir::Domain::Any),
+        n => ParamKind::Ctor(n),
+    }
+}
+
 impl ItemCx<'_> {
     /// The sort written `sort` in the item, which may mention the item's sort parameters and holes. A name must be
     /// a declared sort constructor, applied to as many arguments as it takes, and a polymorphic sort is an error
     /// (see [`Context::lower_poly_sort`]).
     pub(crate) fn lower_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
+        self.lower_at(sort, 0)
+    }
+
+    /// The sort or sort constructor written `sort`, which must be of `arity`: a sort if it is 0.
+    fn lower_at(&mut self, sort: &syntax::Sort, arity: u32) -> Result<Sort> {
         match &sort.kind {
-            syntax::SortKind::Func { args, ret } => {
-                let args = self.lower_sorts(args)?;
-                let ret = self.lower_sort(ret)?;
-                Ok(self.func(&args, ret))
-            }
             syntax::SortKind::App(name, args) if syntax::is_hole(name.name) => match args[..] {
-                [] => Ok(self.hole(name.name, name.span)),
+                [] => {
+                    expect_arity(sort.span, arity, 0)?;
+                    Ok(self.hole(name.name, name.span))
+                }
                 _ => Err(Error::new(
                     sort.span,
                     format!("the hole `{name}` takes no arguments"),
                 )),
             },
-            syntax::SortKind::App(name, args) => {
-                let Some(ctor) = self.sort_ctor_id(name.name) else {
-                    let msg = format!("unknown sort `{name}`");
-                    return Err(Error::new(name.span, msg));
-                };
-                let args = self.lower_sorts(args)?;
-                self.app(ctor, &args)
-                    .map_err(|msg| Error::new(name.span, msg))
+            syntax::SortKind::App(name, args) => self.lower_app(sort, *name, args, arity),
+            syntax::SortKind::Param(n) => {
+                expect_arity(sort.span, arity, self.param_arity(*n))?;
+                Ok(self.mk(SortKind::Param(*n)))
             }
-            _ => self.lower_leaf(sort),
+            syntax::SortKind::Apply(n, args) => {
+                let applied = u32::try_from(args.len()).expect("fewer than 2^32 arguments");
+                let left = self.param_arity(*n) - applied;
+                expect_arity(sort.span, arity, left)?;
+                let head = self.mk(SortKind::Param(*n));
+                let args = self.lower_sorts(args)?;
+                Ok(self.apply(head, &args))
+            }
+            _ => {
+                expect_arity(sort.span, arity, 0)?;
+                self.lower_sort_kind(sort)
+            }
         }
+    }
+
+    /// The application of the sort constructor `name` to `args`, written `sort`, which must be of `arity`.
+    fn lower_app(
+        &mut self,
+        sort: &syntax::Sort,
+        name: syntax::Ident,
+        args: &[syntax::Sort],
+        arity: u32,
+    ) -> Result<Sort> {
+        let Some(ctor) = self.sort_ctor_id(name.name) else {
+            let msg = format!("unknown sort `{name}`");
+            return Err(Error::new(name.span, msg));
+        };
+        let params = self.ctor_params(ctor);
+        if args.len() > params.len() || params.len() - args.len() != arity as usize {
+            return Err(self.app_arity_error(ctor, sort.span, name.span, args.len(), arity));
+        }
+        let left = &params[args.len()..];
+        if left.iter().any(|p| matches!(p, ParamKind::Ctor(_))) {
+            let msg = format!(
+                "`{name}` takes a sort constructor, so it can't be applied to fewer arguments"
+            );
+            return Err(Error::new(sort.span, msg));
+        }
+        let mut lowered = Vec::new();
+        for (arg, param) in args.iter().zip(&params) {
+            lowered.push(self.lower_at(arg, param.arity())?);
+        }
+        Ok(self.mk_app(ctor, &lowered))
+    }
+
+    /// The error of applying `ctor` to `found` arguments, at `span`, where the name is at `name`, where something of
+    /// `arity` is expected: of its number of arguments if a sort is.
+    fn app_arity_error(
+        &self,
+        ctor: SortCtor,
+        span: Span,
+        name: Span,
+        found: usize,
+        arity: u32,
+    ) -> Error {
+        let takes = self.ctor_arity(ctor);
+        if arity == 0 || found > takes as usize {
+            let plural = if takes == 1 { "" } else { "s" };
+            let ctor = self.sort_ctor(ctor).name;
+            let msg = format!("`{ctor}` takes {takes} sort argument{plural}, found {found}");
+            return Error::new(name, msg);
+        }
+        let left = takes - u32::try_from(found).expect("fewer arguments than it takes");
+        kind_error(span, arity, left)
+    }
+
+    /// The number of arguments the item's sort parameter `n` takes.
+    fn param_arity(&self, n: u32) -> u32 {
+        let param = self.sort_params.get(n as usize);
+        param
+            .expect("the parser binds each sort parameter to a `par` around it")
+            .arity()
     }
 
     /// The sort of a constraint's `forall`'s variable written `sort`: polymorphic if it is `(par (T..) body)`.
     pub(crate) fn lower_binder_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         match sort.kind {
-            syntax::SortKind::Forall { .. } => self.cx.lower_poly_sort(sort, 0),
+            syntax::SortKind::Forall { .. } => self.cx.lower_poly_sort(sort, &[]),
             _ => self.lower_sort(sort),
         }
     }
@@ -103,29 +185,28 @@ impl ItemCx<'_> {
         sorts.iter().map(|sort| self.lower_sort(sort)).collect()
     }
 
-    /// Lowers `sort`, which has no sorts inside, or is a polymorphic sort, an error.
-    fn lower_leaf(&mut self, sort: &syntax::Sort) -> Result<Sort> {
-        let params =
-            u32::try_from(self.sort_params.len()).expect("fewer than 2^32 sort parameters");
-        match sort.kind {
+    /// Lowers `sort`, a sort that isn't an application or a parameter: a function, a built-in sort, or a
+    /// polymorphic sort, an error.
+    fn lower_sort_kind(&mut self, sort: &syntax::Sort) -> Result<Sort> {
+        match &sort.kind {
             syntax::SortKind::Int => Ok(Sort::INT),
             syntax::SortKind::Bool => Ok(Sort::BOOL),
             syntax::SortKind::Real => Ok(Sort::REAL),
             syntax::SortKind::String => Ok(Sort::STRING),
-            syntax::SortKind::BitVec(n) => Ok(self.mk(SortKind::BitVec(n))),
-            syntax::SortKind::Param(n) => {
-                assert!(
-                    n < params,
-                    "the parser binds each sort parameter to a `par` around it"
-                );
-                Ok(self.mk(SortKind::Param(n)))
+            syntax::SortKind::BitVec(n) => Ok(self.mk(SortKind::BitVec(*n))),
+            syntax::SortKind::Func { args, ret } => {
+                let args = self.lower_sorts(args)?;
+                let ret = self.lower_sort(ret)?;
+                Ok(self.func(&args, ret))
             }
             syntax::SortKind::Forall { .. } => {
                 let msg = "a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter";
                 Err(Error::new(sort.span, msg))
             }
-            syntax::SortKind::Func { .. } | syntax::SortKind::App(..) => {
-                unreachable!("`ItemCx::lower_sort` lowers the sorts with sorts inside")
+            syntax::SortKind::App(..)
+            | syntax::SortKind::Param(_)
+            | syntax::SortKind::Apply(..) => {
+                unreachable!("`ItemCx::lower_at` lowers applications and parameters")
             }
         }
     }
@@ -154,5 +235,32 @@ impl ItemCx<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Checks that what is written at `span`, of `found` arity, is of the `expected` one.
+fn expect_arity(span: Span, expected: u32, found: u32) -> Result<()> {
+    match expected == found {
+        true => Ok(()),
+        false => Err(kind_error(span, expected, found)),
+    }
+}
+
+/// The error of finding something of `found` arity at `span`, where something of `expected` arity is.
+fn kind_error(span: Span, expected: u32, found: u32) -> Error {
+    let msg = format!(
+        "expected {}, found {}",
+        kind_noun(expected),
+        kind_noun(found)
+    );
+    Error::new(span, msg)
+}
+
+/// What is of `arity`, for errors: a sort, or a sort constructor of `arity` arguments.
+fn kind_noun(arity: u32) -> String {
+    match arity {
+        0 => "a sort".to_string(),
+        1 => "a sort constructor of 1 argument".to_string(),
+        n => format!("a sort constructor of {n} arguments"),
     }
 }

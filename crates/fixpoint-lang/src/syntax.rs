@@ -28,18 +28,27 @@
 //! # Sorts
 //!
 //! ```text
-//! sort ::= name | '(' name ')'                      a sort with no arguments, or a sort parameter
-//!        | '(' name sort+ ')'                       a sort constructor applied to sorts
-//!        | '(' 'func' '(' sort* ')' sort ')'        a function
-//!        | '(' 'par' '(' name+ ')' sort ')'         a polymorphic sort, over the sort parameters it names
-//!        | '(' '_' 'BitVec' numeral ')'             bitvectors of numeral bits, at least one
-//! name ::= symbol                                   except the keywords (below)
+//! sort   ::= name | '(' name ')'                    a sort with no arguments, or a sort parameter
+//!          | '(' name sort+ ')'                     a sort constructor applied to sorts
+//!          | '(' 'func' '(' sort* ')' sort ')'      a function
+//!          | '(' 'par' '(' sparam+ ')' sort ')'     a polymorphic sort, over the sort parameters it names
+//!          | '(' '_' 'BitVec' numeral ')'           bitvectors of numeral bits, at least one
+//! sparam ::= name                                   a sort parameter that is a sort
+//!          | '(' name numeral ')'                   one that is a sort constructor of numeral arguments, at least one
+//! name   ::= symbol                                 except the keywords (below)
 //! ```
 //!
 //! A name is a sort parameter where a `par` around it names it, the innermost if several do: of a polymorphic sort,
 //! or of a datatype, qualifier or kvar (below). A polymorphic sort is the sort of a name only, never inside another
 //! sort: of a constant, a `forall`'s variable or a kvar's parameter. `(declare-const id (par (A) (func (A) A)))`
 //! declares the identity, and each use of it is at an instance, inferred, such as `(func (Int) Int)`.
+//!
+//! Sorts have kinds, written, never inferred: a sort, or a sort constructor of `n` arguments, which are sorts. A
+//! sort parameter `(M n)` of a polymorphic sort or a kvar is a sort constructor of `n` arguments, and `(M s1 .. sn)`
+//! is a sort: `(declare-const return (par ((M 1) A) (func (A) (M A))))`. A sort constructor applied to fewer
+//! arguments than it takes is one of the arguments left, such as `List` or `(Map Int)`, where a sort constructor is
+//! expected: as the argument of a declared sort that takes one, or at an instance of `M`. Elsewhere, a sort is
+//! expected. The sort parameters of a datatype and of a qualifier are sorts.
 //!
 //! `Int`, `Bool`, `Real` (also `int`, `bool`, `real`) and `String` are built in, and so are bitvectors. Every other
 //! name, such as `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing: a theory's, or
@@ -85,8 +94,8 @@
 //!              | '(' 'distinct' name name+ ')'                    constants that are pairwise distinct
 //!              | '(' 'define-fun' name '(' binder* ')' sort expr ')'
 //!              | '(' 'declare-datatype' name datatype ')'
-//!              | '(' 'declare-sort' name numeral ')'              an uninterpreted sort constructor
-//!              | '(' 'declare-ord-sort' name numeral ')'          one whose sorts are ordered
+//!              | '(' 'declare-sort' name arity ')'                an uninterpreted sort constructor
+//!              | '(' 'declare-ord-sort' name arity ')'            one whose sorts are ordered
 //!              | '(' 'cut' kvar ')'
 //!              | '(' 'axiom' axiom ')'
 //!              | '(' 'set-option' option ')'                      an option (below)
@@ -95,8 +104,10 @@
 //!              | ':scrape' ('none' | 'head' | 'both')
 //!              | ':higher-order-qualifiers' ('true' | 'false')
 //!              | ':prune-dead' ('true' | 'false')
+//! arity      ::= numeral                                          the number of sorts it takes
+//!              | '(' numeral* ')'                                 the arity of each argument, 0 for a sort
 //! ksorts     ::= '(' sort* ')'
-//!              | '(' 'par' '(' name+ ')' '(' sort* ')' ')'        with sort parameters
+//!              | '(' 'par' '(' sparam+ ')' '(' sort* ')' ')'      with sort parameters
 //! qparams    ::= '(' param* ')'
 //!              | '(' 'par' '(' name+ ')' '(' param* ')' ')'       with sort parameters
 //! param      ::= '(' name sort ')'                                `x#` is a wildcard, named `x`
@@ -127,8 +138,10 @@
 //!
 //! `(declare-sort Name n)` is SMT-LIB's command: `Name` is an uninterpreted sort constructor of `n` arguments, so
 //! `(Name s1 .. sn)` is a sort, and every sort that is neither built in, a theory's nor a datatype must be declared
-//! this way. `(declare-ord-sort Name n)` declares one whose sorts are ordered too: `<`, `<=`, `>` and `>=` compare
-//! their values, as they do numbers. The order is total, as LF has it: the sorts of both are encoded as `Int`.
+//! this way. `(declare-sort Name (k1 .. kn))` declares one whose argument `i` is a sort if `ki` is 0, and a sort
+//! constructor of `ki` arguments if not: `(declare-sort Monad (1))` makes `(Monad List)` a sort.
+//! `(declare-ord-sort Name n)` declares one whose sorts are ordered too: `<`, `<=`, `>` and `>=` compare their
+//! values, as they do numbers. The order is total, as LF has it: the sorts of both are encoded as `Int`.
 //!
 //! A qualifier names its sort parameters with `par` too. A sort parameter named by `par` stays abstract in the body:
 //! it unifies only with itself.
@@ -183,7 +196,7 @@ pub use expr::{BinOp, Binder, Expr, ExprKind, Lit, NodeId, Quantifier};
 pub use parser::{Ident, Parser};
 pub use sexp::{SExpr, SExprKind, SExprs, read};
 pub(crate) use sort::is_hole;
-pub use sort::{Sort, SortKind};
+pub use sort::{Sort, SortKind, SortParam};
 pub use span::{Error, Result, Span};
 pub use task::{
     Axiom, ConstDecl, DataCtor, DataDecl, DefineFun, Item, ItemKind, KVarDecl, Padding, QualParam,

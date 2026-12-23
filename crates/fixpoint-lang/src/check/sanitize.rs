@@ -66,6 +66,7 @@ fn push_apps<'a>(sort: &'a Sort, apps: &mut Vec<&'a Sort>) {
             apps.push(sort);
             args
         }
+        SortKind::Apply(_, args) => args,
         SortKind::Func { args, ret } => {
             push_apps(ret, apps);
             args

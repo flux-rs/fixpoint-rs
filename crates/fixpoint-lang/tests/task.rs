@@ -58,6 +58,13 @@ fn items() {
             "(var $k (par (T U) (T (par (A) (func (A) (Pair U A))))) :self 1)",
         ),
         (
+            "(var $k (par ((M 1)) ((M Int))))",
+            "(var $k (par ((M 1)) ((M Int))) :self 1)",
+        ),
+        ("(declare-sort Monad (1))", "(declare-sort Monad (1))"),
+        ("(declare-sort Map (0 0))", "(declare-sort Map 2)"),
+        ("(declare-ord-sort T (1 0))", "(declare-ord-sort T (1 0))"),
+        (
             "(declare-const len (par (A) (func ((list A)) Int)))",
             "(declare-const len (par (A) (func ((list A)) Int)))",
         ),
@@ -196,6 +203,18 @@ fn errors() {
             "1:1: expected `(declare-ord-sort Name n)`",
         ),
         ("(declare-sort Int 0)", "1:15: `Int` is a built-in sort"),
+        (
+            "(declare-datatype D (par ((M 1)) ((c (f (M Int))))))",
+            "1:28: a sort parameter of a datatype is a sort, not a sort constructor like `(M 1)`",
+        ),
+        (
+            "(qualif Q (par ((M 1)) ((v (M Int)))) true)",
+            "1:18: a sort parameter of a qualifier is a sort, not a sort constructor like `(M 1)`",
+        ),
+        (
+            "(var $k (par ((M 1)) (Int)))",
+            "1:16: the sort parameter `M` is in no sort of the kvar's parameters",
+        ),
         (
             "(declare-ord-sort ?a 1)",
             "1:19: a sort can't be named `?a`: `?` starts a hole",

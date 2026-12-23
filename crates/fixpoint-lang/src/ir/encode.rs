@@ -25,7 +25,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::{
     Arena, Arith, Axiom, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Indexed, Lit, LocalVar,
-    NodeKind, Qualifier, Sort, SortCtor, SortCtorKind, SortKind, Task, TheoryFun, VarId,
+    NodeKind, Qualifier, Sort, SortCtor, SortCtorKind, SortKind, SortList, Task, TheoryFun, VarId,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{Quantifier, Span};
@@ -86,7 +86,7 @@ pub struct ArenaEncoder<'a, C: SmtContext> {
     defs: FxHashMap<GlobalId, C::Def>,
     /// Each datatype, with its constructors and their selectors.
     datatypes: FxHashMap<SortCtor, Datatype<C>>,
-    /// The backend's declaration of each constant, over its sort parameters.
+    /// The backend's declaration of each constant.
     consts: FxHashMap<GlobalId, C::Const>,
     /// The encoded sorts without sort parameters.
     sorts: FxHashMap<Sort, C::Sort>,
@@ -104,8 +104,8 @@ type Datatype<C> = (
 struct Scope<'e, C: SmtContext> {
     /// The terms of the local binders, innermost last: `Bound(n)` is the `n`th from the end.
     locals: Vec<C::Term>,
-    /// The sorts at which the sort parameters are instantiated, encoded.
-    params: Vec<C::Sort>,
+    /// The sorts at which the sort parameters are instantiated, which are ground.
+    params: Vec<Sort>,
     /// The terms of the `forall` variables. `None` in a closed body, such as a qualifier's.
     env: Option<&'e Env<Arena, C>>,
 }
@@ -116,7 +116,7 @@ type QuantVar<'b, C> = (&'b str, u32, FieldSort<C>);
 
 impl<C: SmtContext> Scope<'_, C> {
     /// Returns the scope of a closed body whose parameters are `locals`.
-    fn closed(locals: Vec<C::Term>, params: Vec<C::Sort>) -> Self {
+    fn closed(locals: Vec<C::Term>, params: Vec<Sort>) -> Self {
         Scope {
             locals,
             params,
@@ -198,19 +198,27 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         Ok(())
     }
 
-    /// Declares each constant of the arena, over its sort parameters.
+    /// Declares each constant of the arena.
     fn declare_constants(&mut self, cx: &mut C) -> Result<(), EncodeError> {
         let arena = self.arena;
         for (g, global) in arena.globals() {
             if global.kind == GlobalKind::Constant {
-                let binder = arena.as_binder(global.sort);
-                let params = arena.param_count(binder.bound_vars());
-                let sort = self.field_sort(binder.skip_binder(), &[])?;
-                let c = cx.declare_const(global.name.as_str(), params, sort)?;
+                let sort = self.declared_sort(global.sort)?;
+                let c = cx.declare_const(global.name.as_str(), sort.params, sort.sort)?;
                 self.consts.insert(g, c);
             }
         }
         Ok(())
+    }
+
+    /// Describes `s`, the sort of a constant or of a `forall`'s variable, over its sort parameters, for the backend
+    /// to declare or quantify it. Each use encodes the sort of its instance.
+    fn declared_sort(&mut self, s: Sort) -> Result<core::ConstSort<C>, EncodeError> {
+        let binder = self.arena.as_binder(s);
+        Ok(core::ConstSort {
+            params: self.arena.param_count(binder.bound_vars()),
+            sort: self.field_sort(binder.skip_binder(), &[])?,
+        })
     }
 
     /// Returns the assertion of `axiom`.
@@ -229,27 +237,28 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     }
 
     /// The variables of a quantifier over `binders`, each by hint and sort, with the sort parameters of the
-    /// enclosing qualifier instantiated at `inst`.
+    /// enclosing qualifier instantiated at `params`.
     fn quant_vars<'b>(
         &mut self,
         binders: &'b [LocalVar],
-        inst: &[C::Sort],
+        params: &[Sort],
         cx: &mut C,
     ) -> Result<Vec<QuantVar<'b, C>>, EncodeError> {
         let mut vars = Vec::new();
         for b in binders {
-            let sort = FieldSort::Sort(self.sort_at(b.sort, inst, cx)?);
+            let sort = self.arena.substitute(b.sort, params);
+            let sort = FieldSort::Sort(self.encode_sort(sort, cx)?);
             vars.push((b.name.as_str(), 0, sort));
         }
         Ok(vars)
     }
 
-    /// Encodes `s`, which has no sort parameters.
+    /// Encodes `s`, which is ground: a sort parameter in it is an error.
     fn encode_sort(&mut self, s: Sort, cx: &mut C) -> Result<C::Sort, EncodeError> {
         if let Some(&sort) = self.sorts.get(&s) {
             return Ok(sort);
         }
-        let sort = self.sort_at(s, &[], cx)?;
+        let sort = self.encode_sort_kind(s, cx)?;
         self.sorts.insert(s, sort);
         Ok(sort)
     }
@@ -259,9 +268,8 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         sorts.iter().map(|&s| self.encode_sort(s, cx)).collect()
     }
 
-    /// Encodes `s`, with the parameters of the binder around it instantiated at `inst`: the sort parameters of
-    /// a qualifier, or, in the sort of a kvar's parameter, of the kvar. A polymorphic sort is never encoded.
-    fn sort_at(&mut self, s: Sort, inst: &[C::Sort], cx: &mut C) -> Result<C::Sort, EncodeError> {
+    /// Encodes `s`, which is ground, from the encodings of the sorts inside it. A polymorphic sort is never encoded.
+    fn encode_sort_kind(&mut self, s: Sort, cx: &mut C) -> Result<C::Sort, EncodeError> {
         let arena = self.arena;
         Ok(match arena.sort_kind(s) {
             SortKind::Int => cx.int_sort()?,
@@ -274,13 +282,13 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             }
             SortKind::Infer(_) => unreachable!("elaboration resolves inference variables"),
             SortKind::Placeholder(_) => unreachable!("only unification makes placeholders"),
-            SortKind::Param(n) => match inst.get(n as usize) {
-                Some(&s) => s,
-                None => return Err(EncodeError::UnboundSortParam(n)),
-            },
+            SortKind::Param(n) => return Err(EncodeError::UnboundSortParam(n)),
+            // Its head is a parameter, an inference variable or a placeholder, which a ground sort has none of:
+            // encoding it fails as theirs does.
+            SortKind::Apply { head, .. } => return self.encode_sort_kind(head, cx),
             SortKind::Func { arg, ret } => {
-                let arg = self.sort_at(arg, inst, cx)?;
-                let ret = self.sort_at(ret, inst, cx)?;
+                let arg = self.encode_sort(arg, cx)?;
+                let ret = self.encode_sort(ret, cx)?;
                 cx.func_sort(arg, ret)?
             }
             SortKind::App { ctor, args } => {
@@ -289,7 +297,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                     SortCtorKind::Datatype { .. } => {
                         let mut sorts = Vec::new();
                         for &a in args {
-                            sorts.push(self.sort_at(a, inst, cx)?);
+                            sorts.push(self.encode_sort(a, cx)?);
                         }
                         let dt = self.datatype(ctor, None)?.0;
                         cx.app_sort(dt, &sorts)?
@@ -299,20 +307,39 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                         let [k, v] = args else {
                             unreachable!("elaboration checks the arity of theory sorts")
                         };
-                        let k = self.sort_at(*k, inst, cx)?;
-                        let v = self.sort_at(*v, inst, cx)?;
+                        let k = self.encode_sort(*k, cx)?;
+                        let v = self.encode_sort(*v, cx)?;
                         cx.array_sort(k, v)?
                     }
                     SortCtorKind::Set => {
                         let [a] = args else {
                             unreachable!("elaboration checks the arity of theory sorts")
                         };
-                        let a = self.sort_at(*a, inst, cx)?;
+                        let a = self.encode_sort(*a, cx)?;
                         cx.set_sort(a)?
                     }
                 }
             }
         })
+    }
+
+    /// The description of the sort parameter `head`, a sort constructor, applied to `args`.
+    fn applied_param(
+        &mut self,
+        head: Sort,
+        args: SortList,
+        group: &[SortCtor],
+    ) -> Result<FieldSort<C>, EncodeError> {
+        let SortKind::Param(n) = self.arena.sort_kind(head) else {
+            unreachable!(
+                "elaboration resolves inference variables, and only unification makes placeholders"
+            )
+        };
+        let mut fields = Vec::new();
+        for &a in self.arena.args(args) {
+            fields.push(self.field_sort(a, group)?);
+        }
+        Ok(FieldSort::Param(n, fields))
     }
 
     /// Describes `s` for the backend: as the sort of a field of a datatype of `group`, the datatypes being defined
@@ -326,7 +353,8 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             SortKind::BitVec(n) => FieldSort::BitVec(bitvec_width(n)),
             SortKind::Real => FieldSort::Real,
             SortKind::String => FieldSort::String,
-            SortKind::Param(n) => FieldSort::Param(n),
+            SortKind::Param(n) => FieldSort::param(n),
+            SortKind::Apply { head, args } => self.applied_param(head, args, group)?,
             SortKind::Infer(_) => unreachable!("elaboration resolves inference variables"),
             SortKind::Placeholder(_) => unreachable!("only unification makes placeholders"),
             SortKind::Forall(_) => {
@@ -540,39 +568,45 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         scope: &mut Scope<'_, C>,
         cx: &mut C,
     ) -> Result<C::Term, EncodeError> {
-        let sorts = self.encode_inst(inst, scope, cx)?;
         let Some(env) = scope.env else {
             return Err(EncodeError::UnboundVar(var));
         };
         let t = if self.arena.is_polymorphic(self.arena.sort(e)) {
             env.value(&var, cx)?
         } else {
-            env.get(&var, &sorts, cx)?
+            let inst = self.ground_inst(inst, scope);
+            let sort = self.instance_sort(self.arena.var(var).sort, &inst, cx)?;
+            env.get(&var, sort, cx)?
         };
         t.ok_or(EncodeError::UnboundVar(var))
     }
 
-    /// Encodes the sorts of the instance `inst`, of a global or a variable, which may mention the sort parameters of
-    /// the enclosing qualifier.
-    fn encode_inst(
-        &mut self,
-        inst: Slice<Sort>,
-        scope: &Scope<'_, C>,
-        cx: &mut C,
-    ) -> Result<Vec<C::Sort>, EncodeError> {
+    /// The sorts of the instance `inst`, of a global or a variable, with the sort parameters of the enclosing
+    /// qualifier instantiated as `scope` says: ground.
+    fn ground_inst(&self, inst: Slice<Sort>, scope: &Scope<'_, C>) -> Vec<Sort> {
         let arena = self.arena;
-        let mut sorts = Vec::new();
-        for &s in arena.sorts(inst) {
-            sorts.push(self.sort_at(s, &scope.params, cx)?);
-        }
-        Ok(sorts)
+        let sorts = arena.sorts(inst).iter();
+        sorts.map(|&s| arena.substitute(s, &scope.params)).collect()
+    }
+
+    /// Encodes the instance of `sort`, the sort of a global or a variable, whose sort parameters are instantiated
+    /// at the ground sorts `inst`.
+    fn instance_sort(
+        &mut self,
+        sort: Sort,
+        inst: &[Sort],
+        cx: &mut C,
+    ) -> Result<C::Sort, EncodeError> {
+        let arena = self.arena;
+        let sort = arena.as_binder(sort).instantiate(arena, inst);
+        self.encode_sort(sort, cx)
     }
 
     /// The assertion that the constants `globals` are pairwise distinct.
     fn distinct(&mut self, globals: &[GlobalId], cx: &mut C) -> Result<C::Term, EncodeError> {
         let mut terms = Vec::new();
         for &g in globals {
-            terms.push(cx.instance(self.consts[&g], &[])?);
+            terms.push(cx.value(self.consts[&g])?);
         }
         Ok(cx.op(Op::Distinct(&terms))?)
     }
@@ -589,7 +623,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     ) -> Result<C::Term, EncodeError> {
         let arena = self.arena;
         let span = Some(arena.span(e));
-        let sorts = self.encode_inst(inst, scope, cx)?;
+        let inst = self.ground_inst(inst, scope);
         let g = arena.global(global);
         let arity = match g.kind {
             GlobalKind::Define => self.defines[&global].params.len(),
@@ -609,20 +643,15 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 cx.value(self.consts[&global])?
             }
             GlobalKind::Constant => {
-                let f = cx.instance(self.consts[&global], &sorts)?;
+                let sort = self.instance_sort(g.sort, &inst, cx)?;
+                let f = cx.instance(self.consts[&global], sort)?;
                 match args {
                     [] => f,
                     _ => cx.apply(f, args)?,
                 }
             }
             GlobalKind::DataCtor { datatype: dt, ctor } => {
-                let (sort_ctor, ctors) = self.datatype(dt, span)?;
-                let sort_ctor = *sort_ctor;
-                let mut f = ctors[ctor as usize].ctor;
-                if !sorts.is_empty() {
-                    let sort = cx.app_sort(sort_ctor, &sorts)?;
-                    f = cx.instantiate(f, sort)?;
-                }
+                let f = self.data_ctor(dt, ctor, &inst, span, cx)?;
                 cx.app(f, args)?
             }
             GlobalKind::Selector {
@@ -634,13 +663,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 cx.app(f, args)?
             }
             GlobalKind::Tester { datatype: dt, ctor } => {
-                let (sort_ctor, ctors) = self.datatype(dt, span)?;
-                let sort_ctor = *sort_ctor;
-                let mut f = ctors[ctor as usize].ctor;
-                if !sorts.is_empty() {
-                    let sort = cx.app_sort(sort_ctor, &sorts)?;
-                    f = cx.instantiate(f, sort)?;
-                }
+                let f = self.data_ctor(dt, ctor, &inst, span, cx)?;
                 cx.tester(f, args[0])?
             }
             GlobalKind::Define => {
@@ -657,12 +680,36 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                     t
                 })?
             }
-            GlobalKind::Theory(f) => self.theory(f, sorts, args, cx)?,
+            GlobalKind::Theory(f) => {
+                let sorts = self.encode_sorts(&inst, cx)?;
+                self.theory(f, sorts, args, cx)?
+            }
         })
     }
 }
 
 impl<C: SmtContext> ArenaEncoder<'_, C> {
+    /// The constructor `ctor` of the datatype `dt`, at the instance of the datatype at the ground sorts `inst`, if it
+    /// has sort parameters.
+    fn data_ctor(
+        &mut self,
+        dt: SortCtor,
+        ctor: u32,
+        inst: &[Sort],
+        span: Option<Span>,
+        cx: &mut C,
+    ) -> Result<C::Fun, EncodeError> {
+        let sorts = self.encode_sorts(inst, cx)?;
+        let (sort_ctor, ctors) = self.datatype(dt, span)?;
+        let sort_ctor = *sort_ctor;
+        let f = ctors[ctor as usize].ctor;
+        if sorts.is_empty() {
+            return Ok(f);
+        }
+        let sort = cx.app_sort(sort_ctor, &sorts)?;
+        Ok(cx.instantiate(f, sort)?)
+    }
+
     /// Encodes the theory function `f`, instantiated at `sorts`, applied to all its arguments `args`.
     fn theory(
         &mut self,
@@ -760,7 +807,7 @@ fn bitvec_width(n: u32) -> NonZeroU32 {
 
 /// The terms of the variables `cs` of a quantifier, which are ground.
 fn ground_vars<C: SmtContext>(cs: &[C::Const], cx: &mut C) -> Result<Vec<C::Term>, EncodeError> {
-    let terms = cs.iter().map(|&c| cx.instance(c, &[]));
+    let terms = cs.iter().map(|&c| cx.value(c));
     Ok(terms.collect::<smt::Result<_>>()?)
 }
 
@@ -772,11 +819,7 @@ impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {
     }
 
     fn sort(&mut self, s: &Sort, _cx: &mut C) -> Result<core::ConstSort<C>, EncodeError> {
-        let binder = self.arena.as_binder(*s);
-        Ok(core::ConstSort {
-            params: self.arena.param_count(binder.bound_vars()),
-            sort: self.field_sort(binder.skip_binder(), &[])?,
-        })
+        self.declared_sort(*s)
     }
 
     fn expr(
@@ -801,13 +844,12 @@ impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {
         inst: &Box<[Sort]>,
         cx: &mut C,
     ) -> Result<C::Term, EncodeError> {
-        let inst = self.encode_sorts(inst, cx)?;
         let mut params = Vec::new();
         for n in 0..q.sort_params.len() as u32 {
             let Some(s) = su.get(n) else {
                 return Err(EncodeError::UnboundSortParam(n));
             };
-            params.push(self.sort_at(s, &inst, cx)?);
+            params.push(self.arena.substitute(s, inst));
         }
         let locals = args.to_vec();
         self.encode_expr(q.body, &mut Scope::closed(locals, params), cx)
@@ -927,6 +969,11 @@ impl Arena {
                 self.datatypes_in(ret, out);
             }
             SortKind::Forall(b) => self.datatypes_in(b.skip_binder(), out),
+            SortKind::Apply { args, .. } => {
+                for &a in self.args(args) {
+                    self.datatypes_in(a, out);
+                }
+            }
             SortKind::Int
             | SortKind::Bool
             | SortKind::Real

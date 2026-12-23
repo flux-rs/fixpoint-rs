@@ -56,8 +56,8 @@ impl TermArena {
             let mut e = Emitter::new(self, out, names);
             match d {
                 Decl::Sort(c) => {
-                    let symbol = &self.sort_ctors[*c as usize].symbol;
-                    writeln!(e.out, "(declare-sort {symbol} 0)")?;
+                    let ctor = &self.sort_ctors[*c as usize];
+                    writeln!(e.out, "(declare-sort {} {})", ctor.symbol, ctor.arity)?;
                 }
                 Decl::Fun(f) => e.fun(*f)?,
                 Decl::Datatypes(dts) => e.datatypes(dts)?,

@@ -12,30 +12,17 @@
 //! as in LF; otherwise its instance at `S` is `inst_S` of it, an uninterpreted function `Fn -> S`, one per encoded
 //! sort, declared the first time. So equal polymorphic values are equal at every instance.
 
-use std::rc::Rc;
-
 use super::{ConstId, FunId, SmtSort, SortCtor, SortKind, TermArena, TermId, TermKind, to_u32};
-use crate::cx::{FieldSort, InstResolver, Quantifier, SmtContext};
-use crate::{Error, Result, check_arity};
+use crate::cx::{DeclResolver, FieldSort, Quantifier, SmtContext};
+use crate::{Error, Result};
 
-/// A constant: its hint, and what it is.
-#[derive(Debug)]
-pub(super) struct ConstDecl {
-    hint: String,
-    kind: ConstKind,
-}
-
-/// What a constant is: ground, or polymorphic.
-#[derive(Debug)]
-enum ConstKind {
+/// A constant: ground, or polymorphic.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ConstKind {
     /// A ground constant: its term.
     Ground(TermId),
-    /// A polymorphic constant: its value, of sort `Fn`, its number of sort parameters, and its sort over them.
-    Poly {
-        value: TermId,
-        params: u32,
-        sort: FieldSort<TermArena>,
-    },
+    /// A polymorphic constant: its value, of sort `Fn`, and whether its sort is a function sort.
+    Poly { value: TermId, func: bool },
 }
 
 impl TermArena {
@@ -118,8 +105,8 @@ impl TermArena {
         apply
     }
 
-    /// Declares the constant `hint` of `sort` over `params` sort parameters: a declared constant, or a bound variable
-    /// if `bound`, of its sort if it is ground, of `Fn` if not.
+    /// Declares the constant `hint` of `sort` over `params` sort parameters: a declared constant, or a bound
+    /// variable if `bound`, of its sort if it is ground, of `Fn` if not.
     pub(super) fn push_const(
         &mut self,
         hint: &str,
@@ -127,24 +114,16 @@ impl TermArena {
         sort: &FieldSort<Self>,
         bound: bool,
     ) -> Result<ConstId> {
-        let kind = match params {
-            0 => {
-                let sort = sort.build(self, &InstResolver { hint, inst: &[] })?;
-                ConstKind::Ground(self.mk_const(hint, sort, bound)?)
-            }
-            _ => {
-                let fn_sort = self.fn_sort();
-                let value = self.mk_const(hint, fn_sort, bound)?;
-                let sort = sort.clone();
-                ConstKind::Poly {
-                    value,
-                    params,
-                    sort,
-                }
-            }
+        let kind = if params == 0 {
+            let sort = sort.build(self, &DeclResolver { hint })?;
+            ConstKind::Ground(self.mk_const(hint, sort, bound)?)
+        } else {
+            let fn_sort = self.fn_sort();
+            let value = self.mk_const(hint, fn_sort, bound)?;
+            let func = matches!(sort, FieldSort::Func(_));
+            ConstKind::Poly { value, func }
         };
-        let hint = hint.to_string();
-        self.consts.push(Rc::new(ConstDecl { hint, kind }));
+        self.consts.push(kind);
         Ok(ConstId(to_u32(self.consts.len() - 1)))
     }
 
@@ -159,28 +138,14 @@ impl TermArena {
         Ok(self.at(t, sort))
     }
 
-    /// The constant `c` at the sorts `inst`.
-    pub(super) fn const_instance(&mut self, c: ConstId, inst: &[SmtSort]) -> Result<TermId> {
-        let decl = Rc::clone(&self.consts[c.0 as usize]);
-        let hint = &decl.hint;
-        match &decl.kind {
-            ConstKind::Ground(t) => {
-                check_arity(hint, 0, inst.len())?;
-                Ok(*t)
-            }
-            ConstKind::Poly {
-                value,
-                params,
-                sort,
-            } => {
-                check_arity(hint, *params, inst.len())?;
-                let func = matches!(sort, FieldSort::Func(_));
-                let sort = sort.build(self, &InstResolver { hint, inst })?;
-                if func {
-                    return Ok(self.at(*value, sort));
-                }
+    /// The constant `c` at `sort`: its own if it is ground, an instance's if it is polymorphic.
+    pub(super) fn const_instance(&mut self, c: ConstId, sort: SmtSort) -> Result<TermId> {
+        match self.consts[c.0 as usize] {
+            ConstKind::Ground(t) => Ok(t),
+            ConstKind::Poly { value, func: true } => Ok(self.at(value, sort)),
+            ConstKind::Poly { value, func: false } => {
                 let inst = self.inst_decl(sort);
-                let t = self.app(inst, &[*value])?;
+                let t = self.app(inst, &[value])?;
                 Ok(self.at(t, sort))
             }
         }
@@ -200,7 +165,7 @@ impl TermArena {
 
     /// The constant `c` as one term: its term if it is ground, its value if it is polymorphic.
     pub(super) fn const_value(&self, c: ConstId) -> TermId {
-        match self.consts[c.0 as usize].kind {
+        match self.consts[c.0 as usize] {
             ConstKind::Ground(t) => t,
             ConstKind::Poly { value, .. } => value,
         }

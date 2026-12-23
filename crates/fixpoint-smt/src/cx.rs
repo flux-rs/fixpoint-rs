@@ -42,8 +42,9 @@ pub trait SmtContext {
     /// The declared sort `c` (uninterpreted, or a datatype) applied to `args`. The wrong number of sorts is an
     /// error.
     fn app_sort(&mut self, c: Self::SortCtor, args: &[Self::Sort]) -> Result<Self::Sort>;
-    /// Declares an uninterpreted sort, of arity 0.
-    fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor>;
+    /// Declares an uninterpreted sort constructor of `arity` arguments, which [`app_sort`](Self::app_sort) applies.
+    /// One of arity above 0 is SMT-LIB's `(declare-sort S n)`, which a backend may not support.
+    fn declare_sort(&mut self, hint: &str, arity: u32) -> Result<Self::SortCtor>;
     /// Defines datatypes, possibly mutually recursive; returns each one with its constructors. A field over a
     /// parameter its datatype doesn't have, over a datatype of the same call that doesn't exist, or over a
     /// datatype applied to the wrong number of sorts is an error.
@@ -54,17 +55,18 @@ pub trait SmtContext {
     ) -> Result<Vec<(Self::SortCtor, Vec<DataCtor<Self::Fun>>)>>;
 
     /// Declares a constant of sort `sort` over `params` sort parameters: none if it is ground. `sort` may mention the
-    /// parameters `Param(n)` for `n < params`, and no `Rec`. A constant of a function sort is a function, encoded as
-    /// the backend chooses. Nothing reaches the solver until [`instance`](Self::instance) uses it.
+    /// parameters, `Param(n, ..)` for `n < params`, and no `Rec`. A constant of a function sort is a function,
+    /// encoded as the backend chooses. Nothing reaches the solver until it is used.
     fn declare_const(
         &mut self,
         hint: &str,
         params: u32,
         sort: FieldSort<Self>,
     ) -> Result<Self::Const>;
-    /// The constant `c` at the sorts `inst`, one per sort parameter, as a term; a function is a value, to give to
-    /// [`apply`](Self::apply). The instance is declared in the solver the first time.
-    fn instance(&mut self, c: Self::Const, inst: &[Self::Sort]) -> Result<Self::Term>;
+    /// The constant `c` at `sort`, as a term: a ground constant's own sort, or the sort of an instance of a
+    /// polymorphic one, its sort with each parameter replaced by a sort, which the caller computes. A function is a
+    /// value, to give to [`apply`](Self::apply). The instance is declared in the solver the first time.
+    fn instance(&mut self, c: Self::Const, sort: Self::Sort) -> Result<Self::Term>;
     /// The constant `c` as one term, whatever its instances: for a polymorphic constant, its value at its sort over
     /// its parameters, which can only be equated with the value of another constant of the same sort, as a cube
     /// equates a polymorphic kvar argument with the kvar's parameter. Equal values are equal at every instance. For a
@@ -104,10 +106,10 @@ pub trait SmtContext {
     /// [`instantiate`](Self::instantiate) gives it, which a parametric datatype's tester must be for z3's text format.
     fn tester(&mut self, ctor: Self::Fun, t: Self::Term) -> Result<Self::Term>;
     /// A quantifier over `vars`, each given by hint and sort over sort parameters, as for
-    /// [`declare_const`](Self::declare_const). `body` builds the body and multi-patterns over the bound variables,
-    /// which the backend gives as constants, to use through [`instance`](Self::instance) and
-    /// [`value`](Self::value), and only in `body`. A polymorphic variable is bound once, as its value. An error of
-    /// `body` is returned as is.
+    /// [`declare_const`](Self::declare_const). `body`
+    /// builds the body and multi-patterns over the bound variables, which the backend gives as constants, to use
+    /// through [`instance`](Self::instance) and [`value`](Self::value), and only in `body`. A polymorphic variable
+    /// is bound once, as its value. An error of `body` is returned as is.
     #[allow(clippy::type_complexity)]
     fn quant<E: From<Error>>(
         &mut self,
@@ -374,9 +376,9 @@ impl<C: SmtContext + ?Sized> Debug for DataCtorDef<'_, C> {
     }
 }
 
-/// A sort over sort parameters, built once they are known. In a field of a datatype, `Param(i)` is the datatype's
-/// parameter and `Rec(i, ..)` one of the datatypes being defined. In a declaration, `Param(n)` is the declaration's
-/// `n`-th parameter, replaced at each instance, and there is no `Rec`.
+/// A sort over sort parameters, built once they are known. In a field of a datatype, `Param(i, [])` is the
+/// datatype's parameter and `Rec(i, ..)` one of the datatypes being defined. In a declaration, `Param(n, ..)` is the
+/// declaration's `n`-th parameter, and there is no `Rec`.
 pub enum FieldSort<C: SmtContext + ?Sized> {
     /// `Bool`.
     Bool,
@@ -400,11 +402,18 @@ pub enum FieldSort<C: SmtContext + ?Sized> {
     App(C::SortCtor, Vec<Self>),
     /// The `i`-th datatype of the same `define_datatypes` call (a recursive reference), applied to field sorts.
     Rec(usize, Vec<Self>),
-    /// The `i`-th parameter of the datatype being defined, or of the declaration.
-    Param(u32),
+    /// The `i`-th parameter, of the datatype being defined or of the declaration, applied to field sorts: none if
+    /// it is a sort. A declaration's parameter may be a sort constructor, opaque while it is a parameter, like a
+    /// sort declared with [`SmtContext::declare_sort`]; a datatype's parameters are sorts.
+    Param(u32, Vec<Self>),
 }
 
 impl<C: SmtContext + ?Sized> FieldSort<C> {
+    /// The `i`-th parameter, a sort.
+    pub fn param(i: u32) -> Self {
+        FieldSort::Param(i, Vec::new())
+    }
+
     /// `(Array k v)`.
     pub fn array(k: Self, v: Self) -> Self {
         FieldSort::Array(Box::new([k, v]))
@@ -446,7 +455,10 @@ impl<C: SmtContext + ?Sized> FieldSort<C> {
                 let args = build_all(args, cx, resolver)?;
                 resolver.rec(cx, *i, &args)
             }
-            FieldSort::Param(i) => resolver.param(cx, *i),
+            FieldSort::Param(i, args) => {
+                let args = build_all(args, cx, resolver)?;
+                resolver.param(cx, *i, &args)
+            }
         }
     }
 }
@@ -465,24 +477,23 @@ fn build_all<C: SmtContext + ?Sized>(
 pub(crate) trait FieldResolver<C: SmtContext + ?Sized> {
     /// The `i`-th datatype being defined, applied to `args`.
     fn rec(&self, cx: &mut C, i: usize, args: &[C::Sort]) -> Result<C::Sort>;
-    /// The `i`-th parameter of the datatype whose field it is.
-    fn param(&self, cx: &mut C, i: u32) -> Result<C::Sort>;
+    /// The `i`-th parameter of the datatype whose field it is, applied to `args`: an error if there are any, since
+    /// a datatype's parameters are sorts.
+    fn param(&self, cx: &mut C, i: u32, args: &[C::Sort]) -> Result<C::Sort>;
 }
 
-/// The sorts of an instance of the constant `hint`: its parameter `n` at `inst[n]`, and no datatype being defined.
-pub(crate) struct InstResolver<'a, C: SmtContext + ?Sized> {
+/// The sorts of the ground declaration `hint`: no parameter and no datatype being defined.
+pub(crate) struct DeclResolver<'a> {
     pub hint: &'a str,
-    pub inst: &'a [C::Sort],
 }
 
-impl<C: SmtContext + ?Sized> FieldResolver<C> for InstResolver<'_, C> {
+impl<C: SmtContext + ?Sized> FieldResolver<C> for DeclResolver<'_> {
     fn rec(&self, _: &mut C, i: usize, _: &[C::Sort]) -> Result<C::Sort> {
         Err(Error::NoSuchRec(self.hint.to_string(), i))
     }
 
-    fn param(&self, _: &mut C, i: u32) -> Result<C::Sort> {
-        let param = self.inst.get(i as usize).copied();
-        param.ok_or_else(|| Error::NoSuchParam(self.hint.to_string(), i))
+    fn param(&self, _: &mut C, i: u32, _: &[C::Sort]) -> Result<C::Sort> {
+        Err(Error::NoSuchParam(self.hint.to_string(), i))
     }
 }
 
@@ -500,7 +511,7 @@ impl<C: SmtContext + ?Sized> Clone for FieldSort<C> {
             FieldSort::Sort(s) => FieldSort::Sort(*s),
             FieldSort::App(c, args) => FieldSort::App(*c, args.clone()),
             FieldSort::Rec(i, args) => FieldSort::Rec(*i, args.clone()),
-            FieldSort::Param(i) => FieldSort::Param(*i),
+            FieldSort::Param(i, args) => FieldSort::Param(*i, args.clone()),
         }
     }
 }
@@ -517,7 +528,7 @@ impl<C: SmtContext + ?Sized> PartialEq for FieldSort<C> {
             (Sort(s), Sort(s2)) => s == s2,
             (App(c, args), App(c2, args2)) => c == c2 && args == args2,
             (Rec(i, args), Rec(i2, args2)) => i == i2 && args == args2,
-            (Param(i), Param(i2)) => i == i2,
+            (Param(i, args), Param(i2, args2)) => i == i2 && args == args2,
             _ => false,
         }
     }
@@ -537,7 +548,10 @@ impl<C: SmtContext + ?Sized> Hash for FieldSort<C> {
             FieldSort::Sort(s) => s.hash(h),
             FieldSort::App(c, args) => (c, args).hash(h),
             FieldSort::Rec(i, args) => (i, args).hash(h),
-            FieldSort::Param(i) => i.hash(h),
+            FieldSort::Param(i, args) => {
+                i.hash(h);
+                args.hash(h);
+            }
         }
     }
 }
@@ -556,7 +570,7 @@ impl<C: SmtContext + ?Sized> Debug for FieldSort<C> {
             FieldSort::Sort(s) => f.debug_tuple("Sort").field(s).finish(),
             FieldSort::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
             FieldSort::Rec(i, args) => f.debug_tuple("Rec").field(i).field(args).finish(),
-            FieldSort::Param(i) => f.debug_tuple("Param").field(i).finish(),
+            FieldSort::Param(i, args) => f.debug_tuple("Param").field(i).field(args).finish(),
         }
     }
 }

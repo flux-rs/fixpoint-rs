@@ -9,7 +9,7 @@ use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::expr::BIN_OPS;
 use fixpoint_lang::syntax::{
     BinOp, Binder, Expr, ExprKind, Ident, Lit, NodeId, Parser, Quantifier, SExpr, SExprs, Sort,
-    SortKind, Span, read,
+    SortKind, SortParam, Span, read,
 };
 use proptest::prelude::*;
 
@@ -118,7 +118,13 @@ impl<'a> Walker<'a> {
         match (head, items) {
             (Some("declare-const"), [_, _, s]) => self.one(Walk::Sort, s),
             (Some("distinct"), _) => {}
-            (Some("var"), [_, _, sorts, ..]) => self.all(Walk::Sort, file.items(sorts)),
+            (Some("var"), [_, _, sorts, ..]) => {
+                let sorts = match file.items(sorts) {
+                    [par, _, sorts] if file.text(par) == "par" => sorts,
+                    _ => sorts,
+                };
+                self.all(Walk::Sort, file.items(sorts));
+            }
             (Some("qualif"), [_, _, binds, body]) => {
                 let binds = match file.items(binds) {
                     [par, _, binds] if file.text(par) == "par" => binds,
@@ -233,9 +239,13 @@ pub fn sort() -> impl Strategy<Value = Sort> {
                 })
             }),
             (prop::sample::subsequence(PARAMS, 1..=2), inner).prop_map(|(params, body)| {
-                let params: Vec<Ident> = params.into_iter().map(ident).collect();
+                let names: Vec<Ident> = params.into_iter().map(ident).collect();
                 let mut body = Box::new(body);
-                bind(&mut body, &params, 0);
+                bind(&mut body, &names, 0);
+                let params = names
+                    .into_iter()
+                    .map(|name| SortParam { name, arity: 0 })
+                    .collect();
                 mk_sort(SortKind::Forall { params, body })
             }),
         ]

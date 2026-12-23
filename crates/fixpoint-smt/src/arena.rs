@@ -1,7 +1,6 @@
 //! [`TermArena`]: the [`SmtContext`] of the process backends.
 
 use std::num::NonZeroU32;
-use std::rc::Rc;
 
 use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -140,10 +139,13 @@ impl FieldResolver<TermArena> for ArenaFieldResolver<'_, '_> {
         Ok(cx.intern_sort(SortKind::Ctor(self.base + to_u32(i), args.into())))
     }
 
-    fn param(&self, cx: &mut TermArena, i: u32) -> Result<SmtSort> {
+    fn param(&self, cx: &mut TermArena, i: u32, args: &[SmtSort]) -> Result<SmtSort> {
         let def = &self.defs[self.dt];
         if i >= def.arity {
             return Err(Error::NoSuchParam(def.hint.to_string(), i));
+        }
+        if !args.is_empty() {
+            return Err(Error::ParamApplied(def.hint.to_string(), i));
         }
         Ok(cx.intern_sort(SortKind::Param(i)))
     }
@@ -168,7 +170,7 @@ pub struct TermArena {
     /// The `inst` function of each encoded sort, from polymorphic values to their instances at it, once used.
     insts: FxHashMap<SmtSort, FunId>,
     /// The declared constants, and the variables of the quantifiers being built.
-    consts: Vec<Rc<consts::ConstDecl>>,
+    consts: Vec<consts::ConstKind>,
     next_symbol: u32,
 }
 
@@ -379,11 +381,11 @@ impl SmtContext for TermArena {
         Ok(self.intern_sort(SortKind::Ctor(c.0, args.into())))
     }
 
-    fn declare_sort(&mut self, hint: &str) -> Result<SortCtorId> {
+    fn declare_sort(&mut self, hint: &str, arity: u32) -> Result<SortCtorId> {
         let symbol = self.symbol(hint, "S", '$');
         let c = self.push_sort_ctor(SortCtor {
             symbol,
-            arity: 0,
+            arity,
             ctors: [].into(),
         });
         self.decls.push(Decl::Sort(c));
@@ -429,8 +431,8 @@ impl SmtContext for TermArena {
     }
 
     /// A polymorphic constant at a function sort is its value; at another sort `S`, it is `inst_S` of its value.
-    fn instance(&mut self, c: ConstId, inst: &[SmtSort]) -> Result<TermId> {
-        self.const_instance(c, inst)
+    fn instance(&mut self, c: ConstId, sort: SmtSort) -> Result<TermId> {
+        self.const_instance(c, sort)
     }
 
     fn value(&mut self, c: ConstId) -> Result<TermId> {

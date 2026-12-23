@@ -454,7 +454,8 @@ mod tests {
     use super::*;
     use crate::test_util::random::{self, Gen, check_random};
     use crate::test_util::{
-        answers, assert_problem, check_problem, check_solver, constant, hard, process,
+        answers, assert_problem, check_ctor_params, check_problem, check_solver, constant, hard,
+        process,
     };
     use crate::{Lit, SmtContext};
 
@@ -485,6 +486,13 @@ mod tests {
     fn solver() {
         for d in DIALECTS {
             check_solver(&mut process(d));
+        }
+    }
+
+    #[test]
+    fn ctor_params() {
+        for d in DIALECTS {
+            check_ctor_params(&mut process(d));
         }
     }
 

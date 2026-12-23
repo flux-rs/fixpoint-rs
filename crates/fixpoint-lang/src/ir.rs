@@ -47,8 +47,8 @@ mod theory;
 pub use encode::{ArenaEncoder, EncodeError};
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
 pub use sort::{
-    Binder, Domain, DomainList, InferVar, Placeholder, Sort, SortCtor, SortCtorDecl, SortCtorKind,
-    SortKind, SortList, SortSubst, Substitute, UniverseIndex,
+    Binder, Domain, InferVar, ParamKind, ParamList, Placeholder, Sort, SortCtor, SortCtorDecl,
+    SortCtorKind, SortKind, SortList, SortSubst, Substitute, UniverseIndex,
 };
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
 pub use theory::{Indexed, TheoryFun};
@@ -133,25 +133,25 @@ impl core::Qualifier<Arena> for Qualifier {
     ) -> bool {
         let sig = arena.kvar_sig(*kvar);
         let sort = sig.as_deref().skip_binder()[j];
-        self.match_sort(arena, i, sort, arena.domains(sig.bound_vars()), su)
+        self.match_sort(arena, i, sort, arena.params(sig.bound_vars()), su)
     }
 }
 
 impl Qualifier {
     /// Checks whether parameter `i` can take an argument of sort `s`, the sort of a kvar's parameter whose sort
-    /// parameters are in `kvar_domains`, given what earlier parameters bound in `su`. If it can, records what it
-    /// binds in `su`. A polymorphic `s` matches no qualifier parameter: no domain has it, so no sort parameter stands
-    /// for it.
+    /// parameters are of the kinds `kvar_params`, given what earlier parameters bound in `su`. If it can, records
+    /// what it binds in `su`. A polymorphic `s` matches no qualifier parameter: no domain has it, so no sort
+    /// parameter stands for it.
     pub fn match_sort(
         &self,
         arena: &Arena,
         i: usize,
         s: Sort,
-        kvar_domains: &[Domain],
+        kvar_params: &[ParamKind],
         su: &mut SortSubst,
     ) -> bool {
         let param = self.params[i].binder.sort;
-        arena.match_sort(param, s, &self.sort_params, kvar_domains, su)
+        arena.match_sort(param, s, &self.sort_params, kvar_params, su)
     }
 }
 
@@ -318,8 +318,8 @@ pub struct Arena {
     sort_kinds: RefCell<IndexSet<SortKind, FxBuildHasher>>,
     /// The lists of sorts, hash-consed: [`SortList`] `n` is the `n`th.
     sort_lists: ListInterner<Sort>,
-    /// The lists of domains, hash-consed: [`DomainList`] `n` is the `n`th.
-    domain_lists: ListInterner<Domain>,
+    /// The lists of kinds of parameters, hash-consed: [`ParamList`] `n` is the `n`th.
+    param_lists: ListInterner<ParamKind>,
     /// The sort constructors.
     sort_ctors: IndexVec<SortCtor, SortCtorDecl>,
     /// The globals.
@@ -356,7 +356,7 @@ impl Arena {
         let mut arena = Arena {
             sort_kinds: RefCell::default(),
             sort_lists: ListInterner::default(),
-            domain_lists: ListInterner::default(),
+            param_lists: ListInterner::default(),
             sort_ctors: IndexVec::new(),
             globals: IndexVec::new(),
             datatypes: FxHashMap::default(),
@@ -378,8 +378,8 @@ impl Arena {
             let made = arena.mk(kind);
             debug_assert_eq!(made, sort);
         }
-        let made = arena.mk_domains(&[]);
-        debug_assert_eq!(made, DomainList::EMPTY);
+        let made = arena.mk_params(&[]);
+        debug_assert_eq!(made, ParamList::EMPTY);
         for (ctor, name, kind) in [
             (SortCtor::ARRAY, sym::Array, SortCtorKind::Array),
             (SortCtor::SET, sym::Set, SortCtorKind::Set),
@@ -444,8 +444,8 @@ impl Arena {
         debug_assert!(old.is_none(), "a kvar is declared once");
     }
 
-    /// Sets the domains of the sort parameters of the declared kvar `kvar` to `params`.
-    pub(crate) fn set_kvar_params(&mut self, kvar: Symbol, params: DomainList) {
+    /// Sets the kinds of the sort parameters of the declared kvar `kvar` to `params`.
+    pub(crate) fn set_kvar_params(&mut self, kvar: Symbol, params: ParamList) {
         let sig = self.kvars.get_mut(&kvar).expect("the kvar is declared");
         *sig = Binder::bind_with_vars(sig.clone().skip_binder(), params);
     }

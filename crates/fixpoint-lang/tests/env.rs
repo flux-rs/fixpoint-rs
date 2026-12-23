@@ -7,7 +7,7 @@ mod common;
 use common::parse_one;
 use fixpoint_lang::check::{Context, ItemCx};
 use fixpoint_lang::ir::{
-    DataCtor, Field, Global, GlobalKind, Sort, SortCtor, SortCtorKind, TheoryFun,
+    DataCtor, Domain, Field, Global, GlobalKind, ParamKind, Sort, SortCtor, SortCtorKind, TheoryFun,
 };
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::{self, Span};
@@ -22,11 +22,16 @@ fn lower_body(cx: &mut Context, src: &str) -> Result<Sort, String> {
     let sort = parse(src);
     let syntax::SortKind::Forall { params, body } = &sort.kind else {
         return cx
-            .lower_sort(&sort, 0)
+            .lower_sort(&sort, &[])
             .map_err(|e| e.display(src).to_string());
     };
-    let params = u32::try_from(params.len()).unwrap();
-    cx.lower_sort(body, params)
+    let params: Vec<ParamKind> = (params.iter())
+        .map(|p| match p.arity {
+            0 => ParamKind::Sort(Domain::Any),
+            n => ParamKind::Ctor(n),
+        })
+        .collect();
+    cx.lower_sort(body, &params)
         .map_err(|e| e.display(src).to_string())
 }
 
@@ -37,7 +42,7 @@ fn lower(cx: &mut Context, src: &str) -> Result<String, String> {
 }
 
 fn poly_sort(cx: &mut Context, src: &str) -> Sort {
-    cx.lower_poly_sort(&parse(src), 0).unwrap()
+    cx.lower_poly_sort(&parse(src), &[]).unwrap()
 }
 
 fn declare(cx: &mut Context, name: &str, kind: SortCtorKind) -> SortCtor {
@@ -58,21 +63,43 @@ fn instance(cx: &mut ItemCx, name: &str) -> Sort {
     binder.instantiate(cx, &vars)
 }
 
-/// A context with the datatype `Vec`, the opaque sorts `a##a29r`, of no argument, and `list` and `Main.List`, of
-/// one, and the theories.
+/// A context with the datatype `Vec`, the opaque sorts `a##a29r`, of no argument, `list` and `Main.List`, of
+/// one, `Monad`, of a sort constructor of one argument, and `Trans`, of one and a sort, and the theories.
 fn context() -> Context {
     let mut cx = Context::new();
     declare(&mut cx, "Vec", SortCtorKind::Datatype { arity: 1 });
-    declare(&mut cx, "a##a29r", opaque(0));
-    declare(&mut cx, "list", opaque(1));
-    declare(&mut cx, "Main.List", opaque(1));
+    let kind = opaque(&cx, 0);
+    declare(&mut cx, "a##a29r", kind);
+    let kind = opaque(&cx, 1);
+    declare(&mut cx, "list", kind);
+    let kind = opaque(&cx, 1);
+    declare(&mut cx, "Main.List", kind);
+    let params = cx.mk_params(&[ParamKind::Ctor(1)]);
+    declare(
+        &mut cx,
+        "Monad",
+        SortCtorKind::Opaque {
+            params,
+            ordered: false,
+        },
+    );
+    let params = cx.mk_params(&[ParamKind::Ctor(1), ParamKind::Sort(Domain::Any)]);
+    declare(
+        &mut cx,
+        "Trans",
+        SortCtorKind::Opaque {
+            params,
+            ordered: false,
+        },
+    );
     cx
 }
 
-/// The kind of an opaque sort constructor of `arity` arguments, not ordered.
-fn opaque(arity: u32) -> SortCtorKind {
+/// The kind of an opaque sort constructor of `arity` arguments, sorts, not ordered.
+fn opaque(cx: &Context, arity: u32) -> SortCtorKind {
+    let params = vec![ParamKind::Sort(Domain::Any); arity as usize];
     SortCtorKind::Opaque {
-        arity,
+        params: cx.mk_params(&params),
         ordered: false,
     }
 }
@@ -131,6 +158,88 @@ fn lowering_errors() {
     }
 }
 
+/// A sort constructor applied to fewer arguments than it takes is one, where one is expected; a parameter that is
+/// a sort constructor applied to sorts is a sort.
+#[test]
+fn lowers_higher_kinded_sorts() {
+    let mut cx = context();
+    let cases = [
+        ("(Monad Vec)", "(Monad Vec)"),
+        ("(Monad (Array Int))", "(Monad (Array Int))"),
+        ("(Trans list Bool)", "(Trans list Bool)"),
+        ("(Monad (Trans list))", "(Monad (Trans list))"),
+        ("(par ((M 1) A) (M A))", "(A B)"),
+        ("(par ((M 2)) (Monad (M Int)))", "(Monad (A Int))"),
+        ("(par ((M 1)) (Monad M))", "(Monad A)"),
+    ];
+    for (src, printed) in cases {
+        assert_eq!(lower(&mut cx, src), Ok(printed.to_string()), "{src}");
+    }
+    let s = poly_sort(&mut cx, "(par ((M 1) A) (func (A) (M A)))");
+    assert_eq!(
+        cx.display_sort(s).to_string(),
+        "(par ((A 1) B) (func (B) (A B)))"
+    );
+}
+
+/// What is written where a sort is expected must be a sort, and where a sort constructor is, one of its arity.
+#[test]
+fn kind_errors() {
+    let mut cx = context();
+    let cases = [
+        (
+            "(Monad Int)",
+            "1:8: expected a sort constructor of 1 argument, found a sort",
+        ),
+        (
+            "(Monad Array)",
+            "1:8: expected a sort constructor of 1 argument, found a sort constructor of 2 arguments",
+        ),
+        ("Monad", "1:1: `Monad` takes 1 sort argument, found 0"),
+        (
+            "(Trans list)",
+            "1:2: `Trans` takes 2 sort arguments, found 1",
+        ),
+        (
+            "(Monad (Trans list Int))",
+            "1:8: expected a sort constructor of 1 argument, found a sort",
+        ),
+        (
+            "(par ((M 1)) (func (M) Int))",
+            "1:21: expected a sort, found a sort constructor of 1 argument",
+        ),
+        (
+            "(par ((M 1)) (Vec M))",
+            "1:19: expected a sort, found a sort constructor of 1 argument",
+        ),
+        (
+            "(par ((M 1)) (Monad (M Int)))",
+            "1:21: expected a sort constructor of 1 argument, found a sort",
+        ),
+        (
+            "(par ((M 2)) (M Int))",
+            "1:14: expected a sort, found a sort constructor of 1 argument",
+        ),
+    ];
+    for (src, err) in cases {
+        assert_eq!(lower(&mut cx, src).unwrap_err(), err, "{src}");
+    }
+    let mut cx = context();
+    let params = cx.mk_params(&[ParamKind::Sort(Domain::Any), ParamKind::Ctor(1)]);
+    declare(
+        &mut cx,
+        "Lift",
+        SortCtorKind::Opaque {
+            params,
+            ordered: false,
+        },
+    );
+    assert_eq!(
+        lower(&mut cx, "(Monad (Lift Int))").unwrap_err(),
+        "1:8: `Lift` takes a sort constructor, so it can't be applied to fewer arguments"
+    );
+}
+
 #[test]
 fn lowers_poly_sorts() {
     let mut cx = context();
@@ -187,7 +296,7 @@ fn theory_functions() {
     assert_eq!(select.kind, GlobalKind::Theory(TheoryFun::Select));
     let mut cx = cx.item_cx();
     let select = instance(&mut cx, "select");
-    let ints = cx.lower_sort(&parse("(Array Int Bool)"), 0).unwrap();
+    let ints = cx.lower_sort(&parse("(Array Int Bool)"), &[]).unwrap();
     let ret = cx.fresh_var();
     let expected = cx.func(&[ints, Sort::INT], ret);
     cx.unify(select, expected, Span::default()).unwrap();
@@ -295,7 +404,7 @@ fn qual_datatype_poly() {
     cx.define_datatype(b, ctors).unwrap();
     let mut cx = cx.item_cx();
     let bval = instance(&mut cx, "bval");
-    let v = cx.lower_sort(&parse("(B int)"), 0).unwrap();
+    let v = cx.lower_sort(&parse("(B int)"), &[]).unwrap();
     let ret = cx.fresh_var();
     let expected = cx.func(&[v], ret);
     cx.unify(bval, expected, Span::default()).unwrap();
@@ -313,7 +422,7 @@ fn mutual_datatypes() {
         (tree, "node", "kids", "Forest"),
         (forest, "cons", "first", "Tree"),
     ] {
-        let sort = cx.lower_sort(&parse(src), 0).unwrap();
+        let sort = cx.lower_sort(&parse(src), &[]).unwrap();
         let fields = vec![Field {
             name: Symbol::intern(field),
             sort,

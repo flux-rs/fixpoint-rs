@@ -10,7 +10,7 @@ use super::constraint::Constraint;
 use super::expr::{Binder, Expr, List, NodeId};
 use super::parser::{Ident, Parser};
 use super::sexp::{SExpr, read};
-use super::sort::{Sort, bind_params, builtin, is_hole};
+use super::sort::{Sort, SortParam, bind_params, builtin, is_hole};
 use super::span::{Error, Result, Span};
 use crate::symbol::{Symbol, sym};
 
@@ -50,7 +50,8 @@ pub enum ItemKind {
     /// `(declare-datatype Name ((ctor (field sort)..)..))`, or with sort parameters
     /// `(declare-datatype Name (par (T..) ((ctor (field sort)..)..)))`.
     Datatype(DataDecl),
-    /// `(declare-sort Name n)` or `(declare-ord-sort Name n)`: an uninterpreted sort constructor of `n` arguments.
+    /// `(declare-sort Name n)` or `(declare-ord-sort Name n)`: an uninterpreted sort constructor of `n` arguments,
+    /// or with their kinds, `(declare-sort Name (k..))`.
     Sort(SortDecl),
     /// `(cut $k)`: `$k` must be cut, not eliminated.
     Cut(Ident),
@@ -69,8 +70,8 @@ pub enum ItemKind {
 pub struct Qualifier {
     /// Its name.
     pub name: Ident,
-    /// Its sort parameters, named by `par`.
-    pub sort_params: Vec<Ident>,
+    /// Its sort parameters, named by `par`: sorts.
+    pub sort_params: Vec<SortParam>,
     /// Its parameters.
     pub params: Vec<QualParam>,
     /// The body, over the parameters.
@@ -94,8 +95,8 @@ pub struct QualParam {
 pub struct KVarDecl {
     /// The kvar.
     pub name: Ident,
-    /// Its sort parameters, named by `par`: each application instantiates them.
-    pub sort_params: Vec<Ident>,
+    /// Its sort parameters, named by `par`, sorts or sort constructors: each application instantiates them.
+    pub sort_params: Vec<SortParam>,
     /// The sorts of its arguments.
     pub sorts: Vec<Sort>,
     /// How many of the first arguments are self arguments; at most the arity.
@@ -129,8 +130,8 @@ pub struct DefineFun {
 pub struct DataDecl {
     /// The sort constructor.
     pub name: Ident,
-    /// The sort parameters, named by `par`: the `i`th is the parameter `i` in the sorts of the fields.
-    pub params: Vec<Ident>,
+    /// The sort parameters, named by `par`, sorts: the `i`th is the parameter `i` in the sorts of the fields.
+    pub params: Vec<SortParam>,
     /// The constructors.
     pub ctors: Vec<DataCtor>,
 }
@@ -147,8 +148,8 @@ impl DataDecl {
 pub struct SortDecl {
     /// The sort constructor.
     pub name: Ident,
-    /// The number of arguments it takes.
-    pub arity: u32,
+    /// The arity of each argument it takes: 0 for a sort, `n` for a sort constructor of `n` arguments.
+    pub params: Vec<u32>,
     /// Whether its sorts are ordered, declared with `declare-ord-sort`: `<`, `<=`, `>` and `>=` compare their values.
     pub ordered: bool,
 }
@@ -385,7 +386,9 @@ impl<'a> Parser<'a> {
         let name = self.ident(name)?;
         let (sort_params, params) = match self.list(params) {
             Some([par, rest @ ..]) if self.symbol(par) == Some(sym::par) => match rest {
-                [sort_params, params] => (self.sort_params(sort_params)?, params),
+                [sort_params, params] => {
+                    (self.sort_sort_params(sort_params, "a qualifier")?, params)
+                }
                 _ => {
                     return Err(Error::new(
                         params.span,
@@ -440,7 +443,7 @@ impl<'a> Parser<'a> {
             bind_params(sort, &sort_params, 0, &mut used)?;
         }
         if let Some(i) = used.iter().position(|&u| !u) {
-            let param = sort_params[i];
+            let param = sort_params[i].name;
             let msg =
                 format!("the sort parameter `{param}` is in no sort of the kvar's parameters");
             return Err(Error::new(param.span, msg));
@@ -482,7 +485,7 @@ impl<'a> Parser<'a> {
         let name = self.ident(name)?;
         let (params, ctors) = match self.list(dec) {
             Some([par, rest @ ..]) if self.symbol(par) == Some(sym::par) => match rest {
-                [params, ctors] => (self.sort_params(params)?, ctors),
+                [params, ctors] => (self.sort_sort_params(params, "a datatype")?, ctors),
                 _ => return Err(Error::new(dec.span, "expected `(par (T..) (ctor..))`")),
             },
             _ => (Vec::new(), dec),
@@ -505,6 +508,26 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The sort parameters `(T..)` of the `par` of `what`, a qualifier or a datatype, whose sort parameters are
+    /// sorts: SMT datatypes can't take a sort constructor (`data Fix f = Fix (f (Fix f))`).
+    fn sort_sort_params(&self, e: &'a SExpr, what: &str) -> Result<Vec<SortParam>> {
+        let params = self.sort_params(e)?;
+        if let Some(p) = params.iter().find(|p| p.arity > 0) {
+            let msg =
+                format!("a sort parameter of {what} is a sort, not a sort constructor like `{p}`");
+            return Err(Error::new(p.name.span, msg));
+        }
+        Ok(params)
+    }
+
+    /// The arity of each argument of a declared sort constructor: `n` sorts, or `(k..)`, the arity of each.
+    fn sort_decl_params(&self, e: &SExpr) -> Result<Vec<u32>> {
+        match self.list(e) {
+            None => Ok(vec![0; self.u32(e)? as usize]),
+            Some(items) => items.iter().map(|k| self.u32(k)).collect(),
+        }
+    }
+
     /// The parts of `(declare-sort name n)`, or of `(declare-ord-sort name n)` if `ordered`.
     fn sort_decl(&self, name: &SExpr, n: &SExpr, ordered: bool) -> Result<SortDecl> {
         let name = self.ident(name)?;
@@ -518,7 +541,7 @@ impl<'a> Parser<'a> {
         }
         Ok(SortDecl {
             name,
-            arity: self.u32(n)?,
+            params: self.sort_decl_params(n)?,
             ordered,
         })
     }
@@ -616,7 +639,11 @@ impl fmt::Display for Item {
                 } else {
                     "declare-sort"
                 };
-                write!(f, "({word} {} {})", s.name, s.arity)
+                write!(f, "({word} {} ", s.name)?;
+                match &s.params[..] {
+                    params if params.iter().all(|&k| k == 0) => write!(f, "{})", params.len()),
+                    params => write!(f, "{})", List(params)),
+                }
             }
             ItemKind::Cut(k) => write!(f, "(cut ${k})"),
             ItemKind::Axiom(a) => write!(f, "{a}"),

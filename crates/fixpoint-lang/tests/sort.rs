@@ -44,6 +44,14 @@ fn parses_and_prints() {
             "(func ((_ BitVec 32) int ) (Adt0))",
             "(func ((_ BitVec 32) Int) Adt0)",
         ),
+        (
+            "(par ((M 1) A) (func (A) (M A)))",
+            "(par ((M 1) A) (func (A) (M A)))",
+        ),
+        (
+            "(par ((M 2) A) (Monad (M A)))",
+            "(par ((M 2) A) (Monad (M A)))",
+        ),
     ];
     for (src, printed) in cases {
         assert_eq!(reprint(src), printed, "{src}");
@@ -105,6 +113,22 @@ fn errors() {
         (
             "(par (A) (A Int))",
             "1:10: the sort parameter `A` takes no arguments",
+        ),
+        (
+            "(par ((M 1)) (M Int Int))",
+            "1:14: the sort parameter `M` takes 1 sort argument, found 2",
+        ),
+        (
+            "(par ((M 0)) M)",
+            "1:10: a sort constructor takes at least one sort",
+        ),
+        (
+            "(par ((M 1 2)) M)",
+            "1:7: expected a sort parameter `T` or `(M n)`, found a list",
+        ),
+        (
+            "(par ((M 1) (M 2)) M)",
+            "1:14: the sort parameter `M` is declared twice",
         ),
     ];
     for (src, expected) in cases {

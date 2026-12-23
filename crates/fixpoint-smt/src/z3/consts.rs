@@ -13,31 +13,20 @@
 //! values are equal at every instance. A quantifier's variables are constants, which it binds.
 
 use std::marker::PhantomData;
-use std::rc::Rc;
 
 use z3_sys::*;
 
 use super::{Z3Const, Z3Cx, Z3Sort, Z3Term, asts, len};
-use crate::cx::{FieldSort, InstResolver, Quantifier};
-use crate::{Error, Result, check_arity};
+use crate::cx::{DeclResolver, FieldSort, Quantifier};
+use crate::{Error, Result};
 
-/// A constant: its hint, and what it is.
-pub(super) struct ConstDecl<'id> {
-    hint: String,
-    kind: ConstKind<'id>,
-}
-
-/// What a constant is: ground, or polymorphic.
-enum ConstKind<'id> {
+/// A constant: ground, or polymorphic.
+#[derive(Clone, Copy)]
+pub(super) enum ConstKind<'id> {
     /// A ground constant: its term.
     Ground(Z3Term<'id>),
-    /// A polymorphic constant: its value, a z3 constant of sort `Fn`, its number of sort parameters, and its sort
-    /// over them.
-    Poly {
-        value: Z3_ast,
-        params: u32,
-        sort: FieldSort<Z3Cx<'id>>,
-    },
+    /// A polymorphic constant: its value, a z3 constant of sort `Fn`, and whether its sort is a function sort.
+    Poly { value: Z3_ast, func: bool },
 }
 
 impl<'id> Z3Cx<'id> {
@@ -111,25 +100,17 @@ impl<'id> Z3Cx<'id> {
         params: u32,
         sort: &FieldSort<Self>,
     ) -> Result<Z3Const<'id>> {
-        let kind = match params {
-            0 => {
-                let sort = sort.build(self, &InstResolver { hint, inst: &[] })?;
-                let t = self.mk_const(hint, sort.0)?;
-                ConstKind::Ground(Z3Term(t, sort.1, PhantomData))
-            }
-            _ => {
-                let fn_sort = self.fn_sort()?;
-                let value = self.mk_const(hint, fn_sort)?;
-                let sort = sort.clone();
-                ConstKind::Poly {
-                    value,
-                    params,
-                    sort,
-                }
-            }
+        let kind = if params == 0 {
+            let sort = sort.build(self, &DeclResolver { hint })?;
+            let t = self.mk_const(hint, sort.0)?;
+            ConstKind::Ground(Z3Term(t, sort.1, PhantomData))
+        } else {
+            let fn_sort = self.fn_sort()?;
+            let value = self.mk_const(hint, fn_sort)?;
+            let func = matches!(sort, FieldSort::Func(_));
+            ConstKind::Poly { value, func }
         };
-        let hint = hint.to_string();
-        self.consts.push(Rc::new(ConstDecl { hint, kind }));
+        self.consts.push(kind);
         Ok(Z3Const(self.consts.len() - 1, PhantomData))
     }
 
@@ -139,32 +120,19 @@ impl<'id> Z3Cx<'id> {
         self.check(ffi!(self, Z3_mk_const(name, sort)))
     }
 
-    /// The constant `c` at the sorts `inst`.
+    /// The constant `c` at `sort`: its own if it is ground, an instance's if it is polymorphic. A function term
+    /// carries the id of its sort.
     pub(super) fn const_instance(
         &mut self,
         c: Z3Const<'id>,
-        inst: &[Z3Sort<'id>],
+        sort: Z3Sort<'id>,
     ) -> Result<Z3Term<'id>> {
-        let decl = Rc::clone(&self.consts[c.0]);
-        let hint = &decl.hint;
-        match &decl.kind {
-            ConstKind::Ground(t) => {
-                check_arity(hint, 0, inst.len())?;
-                Ok(*t)
-            }
-            ConstKind::Poly {
-                value,
-                params,
-                sort,
-            } => {
-                check_arity(hint, *params, inst.len())?;
-                let func = matches!(sort, FieldSort::Func(_));
-                let sort = sort.build(self, &InstResolver { hint, inst })?;
-                if func {
-                    return Ok(Z3Term(*value, sort.1, PhantomData));
-                }
+        match self.consts[c.0] {
+            ConstKind::Ground(t) => Ok(t),
+            ConstKind::Poly { value, func: true } => Ok(Z3Term(value, sort.1, PhantomData)),
+            ConstKind::Poly { value, func: false } => {
                 let inst = self.inst_decl(sort)?;
-                self.term_at(ffi!(self, Z3_mk_app(inst, 1, value)), sort.1)
+                self.term_at(ffi!(self, Z3_mk_app(inst, 1, &value)), sort.1)
             }
         }
     }
@@ -183,7 +151,7 @@ impl<'id> Z3Cx<'id> {
 
     /// The constant `c` as one term: its term if it is ground, its value if it is polymorphic.
     pub(super) fn const_value(&self, c: Z3Const<'id>) -> Z3Term<'id> {
-        match self.consts[c.0].kind {
+        match self.consts[c.0] {
             ConstKind::Ground(t) => t,
             ConstKind::Poly { value, .. } => Z3Term(value, 0, PhantomData),
         }

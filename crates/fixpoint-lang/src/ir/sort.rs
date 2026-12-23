@@ -29,13 +29,15 @@ impl Sort {
 }
 
 newtype_index! {
-    /// A list of sorts, the arguments of a [`SortKind::App`], hash-consed in an [`Arena`] like sorts.
+    /// A list of sorts, the arguments of a [`SortKind::App`] or [`SortKind::Apply`], hash-consed in an [`Arena`] like
+    /// sorts.
     pub struct SortList;
 }
 
 newtype_index! {
-    /// A list of domains, the parameters of a [`Binder`], hash-consed in an [`Arena`] like sorts.
-    pub struct DomainList;
+    /// A list of the kinds of parameters, of a [`Binder`] or of an opaque sort constructor, hash-consed in an
+    /// [`Arena`] like sorts.
+    pub struct ParamList;
 }
 
 /// Hash-consed lists, numbered in the order they are first interned. Interning takes `&self` and the lists never
@@ -67,9 +69,38 @@ impl<T: fmt::Debug + Eq + Hash> fmt::Debug for ListInterner<T> {
     }
 }
 
-impl DomainList {
+impl ParamList {
     /// The empty list, of a binder of no parameters.
-    pub const EMPTY: DomainList = DomainList(0);
+    pub const EMPTY: ParamList = ParamList(0);
+}
+
+/// The kind of a parameter: a sort, or a sort constructor, which only applied is a sort. Kinds are arities: a
+/// sort constructor's arguments are sorts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParamKind {
+    /// A sort of the domain: the sorts it may be instantiated at.
+    Sort(Domain),
+    /// A sort constructor of `n` arguments, at least one: `List`, `(Either String)`, or a parameter of this kind.
+    Ctor(u32),
+}
+
+impl ParamKind {
+    /// The domain of an inference variable that stands for a parameter of this kind: a sort constructor's is
+    /// [`Domain::Any`], since domains are of sorts.
+    pub fn domain(self) -> Domain {
+        match self {
+            ParamKind::Sort(domain) => domain,
+            ParamKind::Ctor(_) => Domain::Any,
+        }
+    }
+
+    /// The number of arguments it takes: none for a sort.
+    pub fn arity(self) -> u32 {
+        match self {
+            ParamKind::Sort(_) => 0,
+            ParamKind::Ctor(n) => n,
+        }
+    }
 }
 
 /// Sort parameters bound over `value`, numbered from the innermost binder (de Bruijn): in `value`, the parameters
@@ -81,25 +112,25 @@ impl DomainList {
 /// binder explicitly, leaving them free in what it returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Binder<T> {
-    /// The domain of each parameter: the sorts it may be instantiated at.
-    params: DomainList,
+    /// The kind of each parameter: a sort of a domain, or a sort constructor.
+    params: ParamList,
     /// What the parameters are bound over.
     value: T,
 }
 
 impl<T> Binder<T> {
-    /// Binds parameters of the domains in `params` over `value`.
-    pub fn bind_with_vars(value: T, params: DomainList) -> Binder<T> {
+    /// Binds parameters of the kinds in `params` over `value`.
+    pub fn bind_with_vars(value: T, params: ParamList) -> Binder<T> {
         Binder { params, value }
     }
 
     /// Binds no parameters over `value`.
     pub fn dummy(value: T) -> Binder<T> {
-        Binder::bind_with_vars(value, DomainList::EMPTY)
+        Binder::bind_with_vars(value, ParamList::EMPTY)
     }
 
-    /// Returns the domains of the parameters.
-    pub fn bound_vars(&self) -> DomainList {
+    /// Returns the kinds of the parameters.
+    pub fn bound_vars(&self) -> ParamList {
         self.params
     }
 
@@ -125,7 +156,7 @@ impl<T: Substitute> Binder<T> {
     /// Returns what the parameters are bound over with parameter `i` replaced by `args[i]`. There must be one
     /// argument per parameter.
     pub fn instantiate(self, arena: &Arena, args: &[Sort]) -> T {
-        let params = arena.domains(self.params).len();
+        let params = arena.params(self.params).len();
         assert_eq!(
             params,
             args.len(),
@@ -182,10 +213,21 @@ pub enum SortKind {
     /// two polymorphic sorts. It is rigid, as a parameter is, and an inference variable may stand for it only if the
     /// variable is of its universe or a later one. No sort of the IR has one.
     Placeholder(Placeholder),
-    /// A sort constructor applied to its arguments, none for a sort such as an opaque `Obj`.
+    /// A sort constructor applied to arguments, none for a sort such as an opaque `Obj`. Applied to fewer than it
+    /// takes, such as `List` alone or `(Either String)`, it is a sort constructor, of the arguments left.
     App {
         /// The sort constructor.
         ctor: SortCtor,
+        /// The arguments.
+        args: SortList,
+    },
+    /// A sort constructor that isn't known, a parameter, an inference variable or a placeholder, applied to at
+    /// least one argument, as GHC Core's `AppTy`. The head is never an application: [`Arena::apply`] appends the
+    /// arguments to those of an application, so that `(M Int)` with `M := List` is `(List Int)`, as an
+    /// [`SortKind::App`].
+    Apply {
+        /// The sort constructor.
+        head: Sort,
         /// The arguments.
         args: SortList,
     },
@@ -269,8 +311,8 @@ pub struct SortCtorDecl {
 pub enum SortCtorKind {
     /// An uninterpreted sort constructor, declared with `declare-sort`, or with `declare-ord-sort` if `ordered`.
     Opaque {
-        /// The number of arguments.
-        arity: u32,
+        /// The kind of each argument: a sort, or a sort constructor, as in `(declare-sort Monad (1))`.
+        params: ParamList,
         /// Whether `<`, `<=`, `>` and `>=` compare the values of its sorts.
         ordered: bool,
     },
@@ -283,17 +325,6 @@ pub enum SortCtorKind {
         /// The number of parameters.
         arity: u32,
     },
-}
-
-impl SortCtorKind {
-    /// Returns the number of arguments the constructor takes.
-    pub fn arity(self) -> u32 {
-        match self {
-            SortCtorKind::Opaque { arity, .. } | SortCtorKind::Datatype { arity } => arity,
-            SortCtorKind::Array => 2,
-            SortCtorKind::Set => 1,
-        }
-    }
 }
 
 /// A domain: the sorts that an unbound inference variable may be bound to, or that a qualifier's sort parameter may
@@ -416,20 +447,23 @@ impl Arena {
 
     /// Checks whether `pat`, which may mention the sort parameters of a qualifier, matches `sort`, the sort of a
     /// kvar's parameter, given the bindings in `su`, binding each parameter `n` to a sort in `domains[n]` only. The
-    /// kvar's sort parameter `i` in `sort` is one of the sorts in `kvar_domains[i]`, so `n` may be bound to it if all
-    /// of them are in `domains[n]`. If it matches, adds the bindings it needs to `su`.
+    /// kvar's sort parameter `i` in `sort` is one of the sorts in the domain of `kvar_params[i]`, so `n` may be bound
+    /// to it if all of them are in `domains[n]`. A kvar's parameter that is a sort constructor is in a sort only
+    /// applied, and a parameter of the qualifier matches the application whole. If it matches, adds the bindings
+    /// it needs to `su`.
     pub(crate) fn match_sort(
         &self,
         pat: Sort,
         sort: Sort,
         domains: &[Domain],
-        kvar_domains: &[Domain],
+        kvar_params: &[ParamKind],
         su: &mut SortSubst,
     ) -> bool {
-        let matches = |p, s, su: &mut SortSubst| self.match_sort(p, s, domains, kvar_domains, su);
+        let matches = |p, s, su: &mut SortSubst| self.match_sort(p, s, domains, kvar_params, su);
         match (self.sort_kind(pat), self.sort_kind(sort)) {
             (SortKind::Param(n), SortKind::Param(i)) => {
-                kvar_domains[i as usize].within(domains[n as usize]) && su.bind(n, sort)
+                let kvar_domain = kvar_params[i as usize].domain();
+                kvar_domain.within(domains[n as usize]) && su.bind(n, sort)
             }
             (SortKind::Param(n), _) => {
                 self.in_domain(sort, domains[n as usize]) && su.bind(n, sort)
@@ -467,13 +501,13 @@ impl Arena {
         self.sort_kinds.borrow()[sort.index()]
     }
 
-    /// The polymorphic sort over parameters of the domains `params` whose body is `body`; `body` itself if there are
+    /// The polymorphic sort over parameters of the kinds `params` whose body is `body`; `body` itself if there are
     /// none.
-    pub fn forall(&self, params: &[Domain], body: Sort) -> Sort {
+    pub fn forall(&self, params: &[ParamKind], body: Sort) -> Sort {
         if params.is_empty() {
             return body;
         }
-        let params = self.mk_domains(params);
+        let params = self.mk_params(params);
         self.mk(SortKind::Forall(Binder::bind_with_vars(body, params)))
     }
 
@@ -489,6 +523,16 @@ impl Arena {
     /// Whether `sort` is polymorphic.
     pub fn is_polymorphic(&self, sort: Sort) -> bool {
         matches!(self.sort_kind(sort), SortKind::Forall(_))
+    }
+
+    /// Returns `sort` with the parameter `i` of the binder around it replaced by `args[i]`, as
+    /// [`Binder::instantiate`] has it, for a sort taken out of its binder, such as a qualifier's sort bound to the
+    /// sort parameters of a kvar.
+    pub(crate) fn substitute(&self, sort: Sort, args: &[Sort]) -> Sort {
+        if args.is_empty() {
+            return sort;
+        }
+        self.substitute_at(sort, 0, args)
     }
 
     /// Returns `sort` with the parameters of the binder being instantiated replaced by `args`, inside polymorphic
@@ -514,21 +558,28 @@ impl Arena {
         }
     }
 
-    /// Returns the sorts inside `sort`: the arguments of an application, the argument and result of a function, or
-    /// the body of a polymorphic sort, with its parameters free.
+    /// Returns the sorts inside `sort`: the arguments of an application, after its head if it is an
+    /// [`SortKind::Apply`], the argument and result of a function, or the body of a polymorphic sort, with its
+    /// parameters free.
     pub(crate) fn children(&self, sort: Sort) -> Vec<Sort> {
         match self.sort_kind(sort) {
             SortKind::App { args, .. } => self.args(args).to_vec(),
+            SortKind::Apply { head, args } => [head]
+                .into_iter()
+                .chain(self.args(args).iter().copied())
+                .collect(),
             SortKind::Func { arg, ret } => vec![arg, ret],
             SortKind::Forall(b) => vec![b.skip_binder()],
             _ => Vec::new(),
         }
     }
 
-    /// Returns `sort` with the sorts inside, as [`Arena::children`] lists them, replaced by `children`.
+    /// Returns `sort` with the sorts inside, as [`Arena::children`] lists them, replaced by `children`. An
+    /// [`SortKind::Apply`] is made again by [`Arena::apply`], so that replacing its head keeps the normal form.
     pub(crate) fn with_children(&self, sort: Sort, children: &[Sort]) -> Sort {
         match self.sort_kind(sort) {
             SortKind::App { ctor, .. } => self.mk_app(ctor, children),
+            SortKind::Apply { .. } => self.apply(children[0], &children[1..]),
             SortKind::Func { .. } => {
                 let [arg, ret] = children else {
                     unreachable!("a function sort has two children")
@@ -543,19 +594,19 @@ impl Arena {
         }
     }
 
-    /// The domains of `list`.
-    pub fn domains(&self, list: DomainList) -> &[Domain] {
-        self.domain_lists.get(list.index())
+    /// The kinds of the parameters in `list`.
+    pub fn params(&self, list: ParamList) -> &[ParamKind] {
+        self.param_lists.get(list.index())
     }
 
-    /// The number of domains in `list`: of parameters, in a binder.
-    pub fn param_count(&self, list: DomainList) -> u32 {
-        u32::try_from(self.domains(list).len()).expect("fewer than 2^32 parameters")
+    /// The number of parameters in `list`.
+    pub fn param_count(&self, list: ParamList) -> u32 {
+        u32::try_from(self.params(list).len()).expect("fewer than 2^32 parameters")
     }
 
-    /// The list of `domains`.
-    pub(crate) fn mk_domains(&self, domains: &[Domain]) -> DomainList {
-        DomainList::new(self.domain_lists.intern(domains))
+    /// The list of `params`.
+    pub fn mk_params(&self, params: &[ParamKind]) -> ParamList {
+        ParamList::new(self.param_lists.intern(params))
     }
 
     /// The function sort from `args` to `ret`, curried; `ret` itself if there are no `args`.
@@ -570,9 +621,10 @@ impl Arena {
         self.sort_lists.get(args.index())
     }
 
-    /// `ctor` applied to `args`; `Err` with a message if it takes another number of arguments.
+    /// `ctor` applied to all its arguments `args`, a sort; `Err` with a message if it takes another number of
+    /// arguments.
     pub fn app(&self, ctor: SortCtor, args: &[Sort]) -> Result<Sort, String> {
-        let arity = self.sort_ctor(ctor).kind.arity();
+        let arity = self.ctor_arity(ctor);
         if arity as usize != args.len() {
             let name = self.sort_ctor(ctor).name;
             let plural = if arity == 1 { "" } else { "s" };
@@ -584,10 +636,55 @@ impl Arena {
         Ok(self.mk_app(ctor, args))
     }
 
-    /// `ctor` applied to `args`, unchecked.
+    /// `ctor` applied to `args`, all its arguments or fewer, unchecked.
     pub(crate) fn mk_app(&self, ctor: SortCtor, args: &[Sort]) -> Sort {
         let args = SortList::new(self.sort_lists.intern(args));
         self.mk(SortKind::App { ctor, args })
+    }
+
+    /// `head`, a sort constructor, applied to `args`, in normal form: `head` itself if there are none, the
+    /// arguments appended to those of `head` if it is an application, and otherwise an [`SortKind::Apply`].
+    pub fn apply(&self, head: Sort, args: &[Sort]) -> Sort {
+        if args.is_empty() {
+            return head;
+        }
+        match self.sort_kind(head) {
+            SortKind::App { ctor, args: first } => self.mk_app(ctor, &self.concat(first, args)),
+            SortKind::Apply { head, args: first } => self.mk_apply(head, &self.concat(first, args)),
+            _ => self.mk_apply(head, args),
+        }
+    }
+
+    /// `head`, which isn't an application, applied to `args`, at least one, unchecked.
+    fn mk_apply(&self, head: Sort, args: &[Sort]) -> Sort {
+        let args = SortList::new(self.sort_lists.intern(args));
+        self.mk(SortKind::Apply { head, args })
+    }
+
+    /// The sorts of `first` followed by `rest`.
+    fn concat(&self, first: SortList, rest: &[Sort]) -> Vec<Sort> {
+        self.args(first).iter().chain(rest).copied().collect()
+    }
+
+    /// The kinds of the arguments that `ctor` takes.
+    pub fn ctor_params(&self, ctor: SortCtor) -> Vec<ParamKind> {
+        let sorts = |n: u32| vec![ParamKind::Sort(Domain::Any); n as usize];
+        match self.sort_ctor(ctor).kind {
+            SortCtorKind::Opaque { params, .. } => self.params(params).to_vec(),
+            SortCtorKind::Datatype { arity } => sorts(arity),
+            SortCtorKind::Array => sorts(2),
+            SortCtorKind::Set => sorts(1),
+        }
+    }
+
+    /// The number of arguments that `ctor` takes.
+    pub fn ctor_arity(&self, ctor: SortCtor) -> u32 {
+        match self.sort_ctor(ctor).kind {
+            SortCtorKind::Opaque { params, .. } => self.param_count(params),
+            SortCtorKind::Datatype { arity } => arity,
+            SortCtorKind::Array => 2,
+            SortCtorKind::Set => 1,
+        }
     }
 
     /// The sort constructor `ctor`.
@@ -629,8 +726,8 @@ impl Arena {
                 let depth = depth + self.param_count(b.bound_vars());
                 self.free_params(b.skip_binder(), depth)
             }
-            SortKind::App { args, .. } => (self.args(args).iter())
-                .map(|&arg| self.free_params(arg, depth))
+            SortKind::App { .. } | SortKind::Apply { .. } => (self.children(sort).into_iter())
+                .map(|child| self.free_params(child, depth))
                 .max()
                 .unwrap_or(0),
             SortKind::Func { arg, ret } => {
@@ -658,6 +755,11 @@ impl Arena {
             SortKind::Infer(InferVar(n)) => write!(f, "?{n}"),
             SortKind::Placeholder(p) => write!(f, "{}", param_name(p.index)),
             SortKind::App { ctor, args } => self.fmt_app(f, ctor, args, names),
+            SortKind::Apply { head, args } => {
+                f.write_str("(")?;
+                self.fmt_sort(f, head, names)?;
+                self.fmt_args(f, args, names)
+            }
             SortKind::Func { arg, ret } => {
                 f.write_str("(func (")?;
                 self.fmt_sort(f, arg, names)?;
@@ -674,12 +776,15 @@ impl Arena {
         b: Binder<Sort>,
         names: &Names,
     ) -> fmt::Result {
-        let params = self.param_count(b.bound_vars());
-        let inner = names.enter(params);
+        let kinds = self.params(b.bound_vars());
+        let inner = names.enter(self.param_count(b.bound_vars()));
         f.write_str("(par (")?;
-        for (i, &level) in inner.levels[..params as usize].iter().enumerate() {
+        for (i, (&level, kind)) in inner.levels.iter().zip(kinds).enumerate() {
             let sep = if i > 0 { " " } else { "" };
-            write!(f, "{sep}{}", param_name(level))?;
+            match kind {
+                ParamKind::Sort(_) => write!(f, "{sep}{}", param_name(level))?,
+                ParamKind::Ctor(n) => write!(f, "{sep}({} {n})", param_name(level))?,
+            }
         }
         f.write_str(") ")?;
         self.fmt_sort(f, b.skip_binder(), &inner)?;
@@ -699,6 +804,11 @@ impl Arena {
             return write!(f, "{name}");
         }
         write!(f, "({name}")?;
+        self.fmt_args(f, args, names)
+    }
+
+    /// Writes the arguments `args` of an application, each after a space, and closes it.
+    fn fmt_args(&self, f: &mut fmt::Formatter<'_>, args: SortList, names: &Names) -> fmt::Result {
         for &arg in self.args(args) {
             f.write_str(" ")?;
             self.fmt_sort(f, arg, names)?;

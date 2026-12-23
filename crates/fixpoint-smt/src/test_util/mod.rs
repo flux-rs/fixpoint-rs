@@ -14,7 +14,7 @@ use crate::{
 /// Declares a ground constant of sort `sort` and returns it as a term.
 pub(crate) fn constant<C: SmtContext>(a: &mut C, hint: &str, sort: C::Sort) -> Result<C::Term> {
     let c = a.declare_const(hint, 0, FieldSort::Sort(sort))?;
-    a.instance(c, &[])
+    a.value(c)
 }
 
 /// A quantifier over `vars`, given by hint and ground sort, whose body gets the bound variables as terms.
@@ -32,7 +32,7 @@ pub(crate) fn ground_quant<C: SmtContext, E: From<Error>>(
     a.quant(q, &vars, |a, cs| {
         let mut ts = Vec::new();
         for &c in cs {
-            ts.push(a.instance(c, &[])?);
+            ts.push(a.value(c)?);
         }
         body(a, &ts)
     })
@@ -53,7 +53,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let ctor = |hint, fields| DataCtorDef { hint, fields };
 
     // A parametric list, alone, then mutually recursive trees and forests.
-    let t0 = || FieldSort::Param(0);
+    let t0 = || FieldSort::param(0);
     let ctors = vec![
         ctor("nil", vec![]),
         ctor(
@@ -114,12 +114,9 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let roses = a.array_sort(int, rose_s)?;
 
     // Declarations and quantified axioms with a pattern.
-    let f = a.declare_const(
-        "f",
-        0,
-        FieldSort::func(FieldSort::Sort(int), FieldSort::Sort(int)),
-    )?;
-    let f = a.instance(f, &[])?;
+    let int_int = a.func_sort(int, int)?;
+    let f = a.declare_const("f", 0, FieldSort::Sort(int_int))?;
+    let f = a.value(f)?;
     let c = constant(a, "c", int)?;
     let zero = a.lit(Lit::int(0))?;
     let one = a.lit(Lit::int(1))?;
@@ -457,6 +454,48 @@ pub(crate) fn check_solver<S: Solver>(s: &mut S) {
     let y_pos = s.cx().op(Op::Gt(y, zero)).unwrap();
     assert_eq!(s.check_assuming(&[y_neg, y_pos]).unwrap(), SatResult::Unsat);
     assert!(matches!(s.pop(), Err(Error::NoScope)));
+}
+
+/// Constants over a sort constructor, `ret` and `pure` of sort `(par ((M 1) A) (func (A) (M A)))`: their sort
+/// applies a parameter, which a backend need not build, as it makes only their instances, here at the datatype `Box`.
+/// Equal values are equal at every instance, and instances at different sorts differ.
+pub(crate) fn check_ctor_params<S: Solver>(s: &mut S) {
+    let a = s.cx();
+    let def = DatatypeDef {
+        hint: "Box",
+        arity: 1,
+        ctors: vec![DataCtorDef {
+            hint: "box",
+            fields: vec![("unbox", FieldSort::param(0))],
+        }],
+    };
+    let boxed = a.define_datatypes(&[def]).unwrap()[0].0;
+    let sort = FieldSort::func(
+        FieldSort::param(1),
+        FieldSort::Param(0, vec![FieldSort::param(1)]),
+    );
+    let ret = a.declare_const("ret", 2, sort.clone()).unwrap();
+    let pure = a.declare_const("pure", 2, sort).unwrap();
+    let at = |a: &mut S::Cx, s| {
+        let b = a.app_sort(boxed, &[s]).unwrap();
+        a.func_sort(s, b).unwrap()
+    };
+    let int = a.int_sort().unwrap();
+    let boolean = a.bool_sort().unwrap();
+    let at_int = at(a, int);
+    let at_bool = at(a, boolean);
+    let ret_int = a.instance(ret, at_int).unwrap();
+    assert_ne!(ret_int, a.instance(ret, at_bool).unwrap());
+    let pure_int = a.instance(pure, at_int).unwrap();
+    let one = a.lit(Lit::int(1)).unwrap();
+    let r1 = a.apply(ret_int, &[one]).unwrap();
+    let p1 = a.apply(pure_int, &[one]).unwrap();
+    let ret_value = a.value(ret).unwrap();
+    let pure_value = a.value(pure).unwrap();
+    let same = a.eq(ret_value, pure_value).unwrap();
+    let differ = a.op(Op::Distinct(&[r1, p1])).unwrap();
+    assert_eq!(s.check_assuming(&[same, differ]).unwrap(), SatResult::Unsat);
+    assert_eq!(s.check_assuming(&[differ]).unwrap(), SatResult::Sat);
 }
 
 /// `x^3 + y^3 = z^3` over positive integers: no solver decides it.

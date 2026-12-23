@@ -5,7 +5,8 @@ use std::collections::hash_map::Entry;
 
 use super::Context;
 use crate::ir::{
-    DataCtor, Domain, Field, Global, GlobalId, GlobalKind, Sort, SortCtor, SortCtorKind, SortKind,
+    DataCtor, Domain, Field, Global, GlobalId, GlobalKind, ParamKind, Sort, SortCtor, SortCtorKind,
+    SortKind,
 };
 use crate::symbol::Symbol;
 
@@ -63,7 +64,7 @@ impl Context {
         ctor: u32,
         data_ctor: &DataCtor,
     ) -> Result<(), Symbol> {
-        let params = self.sort_ctor(datatype).kind.arity();
+        let params = self.ctor_arity(datatype);
         let fields: Vec<Sort> = data_ctor.fields.iter().map(|field| field.sort).collect();
         let sort = self.func(&fields, me);
         let kind = GlobalKind::DataCtor { datatype, ctor };
@@ -93,7 +94,7 @@ impl Context {
         sort: Sort,
         kind: GlobalKind,
     ) -> Result<(), Symbol> {
-        let sort = self.forall(&vec![Domain::Any; params as usize], sort);
+        let sort = self.forall(&vec![ParamKind::Sort(Domain::Any); params as usize], sort);
         self.add_global(Global { name, sort, kind })?;
         Ok(())
     }

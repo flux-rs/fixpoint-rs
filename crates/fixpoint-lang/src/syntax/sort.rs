@@ -34,6 +34,9 @@ pub enum SortKind {
     /// parser makes them from the names, numbered from the innermost `par` (de Bruijn): `n` is the `n`th parameter of
     /// the innermost, and inside a polymorphic sort of `k` parameters, `k + n` is the `n`th of the `par` around it.
     Param(u32),
+    /// `(M args..)`: a sort parameter that is a sort constructor, numbered as a [`SortKind::Param`], applied to at
+    /// least one sort and at most as many as it takes.
+    Apply(u32, Vec<Sort>),
     /// `(func (args..) ret)`: a function from `args` to `ret`.
     Func {
         /// The sorts of the arguments.
@@ -44,8 +47,8 @@ pub enum SortKind {
     /// `(par (params..) body)`: a polymorphic sort, over the sort parameters `params`, which `body` mentions as
     /// [`SortKind::Param`]s.
     Forall {
-        /// The names of the parameters.
-        params: Vec<Ident>,
+        /// The parameters.
+        params: Vec<SortParam>,
         /// The body.
         body: Box<Sort>,
     },
@@ -54,6 +57,25 @@ pub enum SortKind {
     /// A named sort constructor applied to sorts, possibly none: a datatype, a declared sort or a theory sort such
     /// as `(Array Int Bool)` or `(Set Int)`. Its meaning is resolved later, not by the parser.
     App(Ident, Vec<Sort>),
+}
+
+/// A sort parameter that a `par` names: a sort, written `T`, or a sort constructor of `arity` arguments, at least
+/// one, written `(M arity)`.
+#[derive(Clone, Copy, Debug)]
+pub struct SortParam {
+    /// Its name.
+    pub name: Ident,
+    /// The number of sorts it takes: none for a sort.
+    pub arity: u32,
+}
+
+impl fmt::Display for SortParam {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.arity {
+            0 => write!(f, "{}", self.name),
+            n => write!(f, "({} {n})", self.name),
+        }
+    }
 }
 
 /// The built-in sorts named by a symbol.
@@ -148,9 +170,10 @@ impl<'a> Parser<'a> {
         Ok(SortKind::Forall { params, body })
     }
 
-    /// The sort parameters `(T..)` of `par`: at least one, distinct, and neither built-in sorts nor holes.
-    pub(super) fn sort_params(&self, e: &'a SExpr) -> Result<Vec<Ident>> {
-        let params = self.list_of(e, "a list of sort parameters", |p| self.ident(p))?;
+    /// The sort parameters `(T..)` of `par`: at least one, distinct, and neither built-in sorts nor holes. Each is
+    /// a sort, `T`, or a sort constructor, `(M n)`.
+    pub(super) fn sort_params(&self, e: &'a SExpr) -> Result<Vec<SortParam>> {
+        let params = self.list_of(e, "a list of sort parameters", |p| self.sort_param(p))?;
         if params.is_empty() {
             return Err(Error::new(
                 e.span,
@@ -158,25 +181,65 @@ impl<'a> Parser<'a> {
             ));
         }
         for (i, param) in params.iter().enumerate() {
-            if builtin(param.name).is_some() {
-                let msg = format!("`{param}` is a built-in sort");
-                return Err(Error::new(param.span, msg));
+            let name = param.name;
+            if builtin(name.name).is_some() {
+                let msg = format!("`{name}` is a built-in sort");
+                return Err(Error::new(name.span, msg));
             }
-            if is_hole(param.name) {
-                let msg = format!("a sort parameter can't be named `{param}`: `?` starts a hole");
-                return Err(Error::new(param.span, msg));
+            if is_hole(name.name) {
+                let msg = format!("a sort parameter can't be named `{name}`: `?` starts a hole");
+                return Err(Error::new(name.span, msg));
             }
-            if params[..i].iter().any(|p| p.name == param.name) {
-                let msg = format!("the sort parameter `{param}` is declared twice");
-                return Err(Error::new(param.span, msg));
+            if params[..i].iter().any(|p| p.name.name == name.name) {
+                let msg = format!("the sort parameter `{name}` is declared twice");
+                return Err(Error::new(name.span, msg));
             }
         }
         Ok(params)
     }
 
+    /// A sort parameter: `T`, a sort, or `(M n)`, a sort constructor of `n` arguments, at least one.
+    fn sort_param(&self, e: &'a SExpr) -> Result<SortParam> {
+        let Some(items) = self.list(e) else {
+            let name = self.ident(e)?;
+            return Ok(SortParam { name, arity: 0 });
+        };
+        let [name, n] = items else {
+            return Err(self.expected("a sort parameter `T` or `(M n)`", e));
+        };
+        let name = self.ident(name)?;
+        match self.u32(n)? {
+            0 => Err(Error::new(
+                n.span,
+                "a sort constructor takes at least one sort",
+            )),
+            arity => Ok(SortParam { name, arity }),
+        }
+    }
+
     /// Parses sorts, in order.
     fn sorts(&self, es: &'a [SExpr]) -> Result<Vec<Sort>> {
         es.iter().map(|e| self.sort(e)).collect()
+    }
+}
+
+/// Checks that the sort parameter `param`, applied to `args` sorts at `span`, takes that many or more.
+fn check_param_args(param: SortParam, args: usize, span: Span) -> Result<()> {
+    let name = param.name;
+    match param.arity {
+        _ if args == 0 => Ok(()),
+        0 => Err(Error::new(
+            span,
+            format!("the sort parameter `{name}` takes no arguments"),
+        )),
+        arity if args > arity as usize => {
+            let plural = if arity == 1 { "" } else { "s" };
+            let msg = format!(
+                "the sort parameter `{name}` takes {arity} sort argument{plural}, found {args}"
+            );
+            Err(Error::new(span, msg))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -186,10 +249,11 @@ pub(crate) fn is_hole(name: Symbol) -> bool {
 }
 
 /// Replaces the names of the sort parameters `params` of a `par` in `sort`, inside polymorphic sorts of `depth`
-/// parameters in all, by their [`SortKind::Param`]s: the `i`th by `depth + i`. Marks in `used` those it finds.
+/// parameters in all, by their [`SortKind::Param`]s: the `i`th by `depth + i`, or, applied to sorts, by a
+/// [`SortKind::Apply`] of it. Marks in `used` those it finds.
 pub(super) fn bind_params(
     sort: &mut Sort,
-    params: &[Ident],
+    params: &[SortParam],
     depth: u32,
     used: &mut [bool],
 ) -> Result<()> {
@@ -200,21 +264,24 @@ pub(super) fn bind_params(
         | SortKind::String
         | SortKind::BitVec(_)
         | SortKind::Param(_) => Ok(()),
-        SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
-            Some(_) if !args.is_empty() => Err(Error::new(
-                sort.span,
-                format!("the sort parameter `{name}` takes no arguments"),
-            )),
-            Some(i) => {
-                used[i] = true;
-                let i = u32::try_from(i).expect("fewer than 2^32 parameters");
-                sort.kind = SortKind::Param(depth.saturating_add(i));
-                Ok(())
-            }
-            None => args
-                .iter_mut()
-                .try_for_each(|arg| bind_params(arg, params, depth, used)),
-        },
+        SortKind::App(name, args) => {
+            args.iter_mut()
+                .try_for_each(|arg| bind_params(arg, params, depth, used))?;
+            let Some(i) = params.iter().position(|p| p.name.name == name.name) else {
+                return Ok(());
+            };
+            check_param_args(params[i], args.len(), sort.span)?;
+            used[i] = true;
+            let i = depth.saturating_add(u32::try_from(i).expect("fewer than 2^32 parameters"));
+            sort.kind = match std::mem::take(args) {
+                args if args.is_empty() => SortKind::Param(i),
+                args => SortKind::Apply(i, args),
+            };
+            Ok(())
+        }
+        SortKind::Apply(_, args) => args
+            .iter_mut()
+            .try_for_each(|arg| bind_params(arg, params, depth, used)),
         SortKind::Func { args, ret } => args
             .iter_mut()
             .chain([&mut **ret])
@@ -232,23 +299,26 @@ pub(super) fn bind_params(
 impl Sort {
     /// The sort written with the parameters of the `par` around it named `params`, as in the fields of a datatype
     /// or the sorts of a kvar's parameters.
-    pub fn display_with<'s>(&'s self, params: &'s [Ident]) -> impl fmt::Display + 's {
+    pub fn display_with<'s>(&'s self, params: &'s [SortParam]) -> impl fmt::Display + 's {
         self.display_in(params)
     }
 
     /// The sort written with the parameters of the `par`s around it named `scope`, the innermost's first, in order.
     /// A parameter that no `par` names, which the parser never makes, is written as its number.
-    fn display_in<'s>(&'s self, scope: &'s [Ident]) -> impl fmt::Display + 's {
+    fn display_in<'s>(&'s self, scope: &'s [SortParam]) -> impl fmt::Display + 's {
         fmt::from_fn(move |f| match &self.kind {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
             SortKind::Real => f.write_str("Real"),
             SortKind::String => f.write_str("String"),
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
-            SortKind::Param(n) => match scope.get(*n as usize) {
-                Some(param) => write!(f, "{param}"),
-                None => write!(f, "{n}"),
-            },
+            SortKind::Param(n) => write!(f, "{}", param_name(scope, *n)),
+            SortKind::Apply(n, args) => {
+                write!(f, "({}", param_name(scope, *n))?;
+                args.iter()
+                    .try_for_each(|arg| write!(f, " {}", arg.display_in(scope)))?;
+                f.write_str(")")
+            }
             SortKind::App(ctor, args) if args.is_empty() => write!(f, "{ctor}"),
             SortKind::App(ctor, args) => {
                 write!(f, "({ctor}")?;
@@ -265,11 +335,19 @@ impl Sort {
                 write!(f, ") {})", ret.display_in(scope))
             }
             SortKind::Forall { params, body } => {
-                let inner: Vec<Ident> = params.iter().chain(scope).copied().collect();
+                let inner: Vec<SortParam> = params.iter().chain(scope).copied().collect();
                 write!(f, "(par {} {})", List(params), body.display_in(&inner))
             }
         })
     }
+}
+
+/// The name of the parameter `n` in `scope`, or `n` if no `par` names it.
+fn param_name(scope: &[SortParam], n: u32) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| match scope.get(n as usize) {
+        Some(param) => write!(f, "{}", param.name),
+        None => write!(f, "{n}"),
+    })
 }
 
 impl fmt::Display for Sort {

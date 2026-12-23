@@ -24,7 +24,6 @@
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
-use std::rc::Rc;
 
 use cvc5_sys::{self as sys, Kind};
 use rustc_hash::FxHashMap;
@@ -96,7 +95,9 @@ pub struct Cvc5SortCtor<'id>(usize, Brand<'id>);
 /// A declared sort symbol: an uninterpreted sort, which has no parameters, or a datatype.
 struct DeclaredSort {
     name: String,
-    /// Its parameters, as cvc5 sort parameters.
+    /// The number of sorts it takes.
+    arity: u32,
+    /// Its parameters, as cvc5 sort parameters, if it is a datatype; none if it is uninterpreted.
     params: Vec<sys::Sort>,
     /// Its sort, or its unresolved sort while a datatype is being defined.
     sort: sys::Sort,
@@ -117,11 +118,15 @@ impl<'id> FieldResolver<Cvc5Cx<'id>> for Cvc5FieldResolver<'_, '_, 'id> {
         cx.apply_dt(d, args)
     }
 
-    fn param(&self, _: &mut Cvc5Cx<'id>, i: u32) -> Result<Cvc5Sort<'id>> {
-        match self.sorts[self.dt].params.get(i as usize) {
-            Some(&p) => Ok(Cvc5Sort(p, 0, PhantomData)),
-            None => Err(Error::NoSuchParam(self.defs[self.dt].hint.to_string(), i)),
+    fn param(&self, _: &mut Cvc5Cx<'id>, i: u32, args: &[Cvc5Sort<'id>]) -> Result<Cvc5Sort<'id>> {
+        let hint = self.defs[self.dt].hint;
+        let Some(&p) = self.sorts[self.dt].params.get(i as usize) else {
+            return Err(Error::NoSuchParam(hint.to_string(), i));
+        };
+        if !args.is_empty() {
+            return Err(Error::ParamApplied(hint.to_string(), i));
         }
+        Ok(Cvc5Sort(p, 0, PhantomData))
     }
 }
 
@@ -153,7 +158,7 @@ pub struct Cvc5Cx<'id> {
     /// The `inst` function of each encoded sort, from polymorphic values to their instances at it, once used.
     insts: FxHashMap<sys::Sort, sys::Term>,
     /// The declared constants, and the variables of the quantifiers being built.
-    consts: Vec<Rc<consts::ConstDecl<'id>>>,
+    consts: Vec<consts::ConstKind<'id>>,
     brand: Brand<'id>,
 }
 
@@ -190,7 +195,7 @@ impl<'id> Cvc5Cx<'id> {
 
     /// The sort of declared sort `d` (or its unresolved sort) applied to `args`.
     fn apply_dt(&self, d: &DeclaredSort, args: &[Cvc5Sort<'id>]) -> Result<Cvc5Sort<'id>> {
-        check_arity(&d.name, d.params.len() as u32, args.len())?;
+        check_arity(&d.name, d.arity, args.len())?;
         let sort = match args {
             [] => d.sort,
             _ => {
@@ -251,6 +256,7 @@ impl<'id> Cvc5Cx<'id> {
         let dt_name = name.to_string_lossy().into_owned();
         let declared = DeclaredSort {
             name: dt_name,
+            arity: def.arity,
             params,
             sort,
         };
@@ -412,12 +418,22 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
         Ok(sort)
     }
 
-    fn declare_sort(&mut self, hint: &str) -> Result<Self::SortCtor> {
+    fn declare_sort(&mut self, hint: &str, arity: u32) -> Result<Self::SortCtor> {
         let name = self.symbol(hint, "S");
-        let sort = ffi!(tm self, mk_uninterpreted_sort(name.as_ptr()))?;
+        let sort = match arity {
+            0 => ffi!(tm self, mk_uninterpreted_sort(name.as_ptr()))?,
+            _ => {
+                ffi!(tm self, mk_uninterpreted_sort_constructor_sort(arity as usize, name.as_ptr()))?
+            }
+        };
         let name = name.to_string_lossy().into_owned();
         let params = Vec::new();
-        Ok(self.push_sort_ctor(DeclaredSort { name, params, sort }))
+        Ok(self.push_sort_ctor(DeclaredSort {
+            name,
+            arity,
+            params,
+            sort,
+        }))
     }
 
     fn define_datatypes(
@@ -458,8 +474,8 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
     }
 
     /// A polymorphic constant at a function sort is its value; at another sort `S`, it is `inst_S` of its value.
-    fn instance(&mut self, c: Self::Const, inst: &[Self::Sort]) -> Result<Self::Term> {
-        self.const_instance(c, inst)
+    fn instance(&mut self, c: Self::Const, sort: Self::Sort) -> Result<Self::Term> {
+        self.const_instance(c, sort)
     }
 
     fn value(&mut self, c: Self::Const) -> Result<Self::Term> {
@@ -670,7 +686,8 @@ mod tests {
 
     use crate::test_util::random::{self, Gen, check_random};
     use crate::test_util::{
-        answers, assert_problem, check_problem, check_solver, constant, ground_quant, hard,
+        answers, assert_problem, check_ctor_params, check_problem, check_solver, constant,
+        ground_quant, hard,
     };
     use crate::{Dialect, SatResult, Solver};
 
@@ -708,6 +725,11 @@ mod tests {
         with_solver(|s| check_solver(s));
     }
 
+    #[test]
+    fn ctor_params() {
+        with_solver(|s| check_ctor_params(s));
+    }
+
     /// A polymorphic function is one value at all its instances, and each instance applies at its own sort; a
     /// polymorphic constant of another sort is one value too, whose instances are functions of it, and a quantifier
     /// binds a polymorphic variable once.
@@ -715,15 +737,17 @@ mod tests {
     fn polymorphic_constants() {
         with_solver(|s| {
             let cx = s.cx();
-            let id = FieldSort::func(FieldSort::Param(0), FieldSort::Param(0));
+            let id = FieldSort::func(FieldSort::param(0), FieldSort::param(0));
             let f = cx.declare_const("f", 1, id.clone()).unwrap();
             let g = cx.declare_const("g", 1, id.clone()).unwrap();
             let int = cx.int_sort().unwrap();
             let boolean = cx.bool_sort().unwrap();
-            let f_int = cx.instance(f, &[int]).unwrap();
-            let f_bool = cx.instance(f, &[boolean]).unwrap();
-            let g_int = cx.instance(g, &[int]).unwrap();
-            let g_bool = cx.instance(g, &[boolean]).unwrap();
+            let int_int = cx.func_sort(int, int).unwrap();
+            let bool_bool = cx.func_sort(boolean, boolean).unwrap();
+            let f_int = cx.instance(f, int_int).unwrap();
+            let f_bool = cx.instance(f, bool_bool).unwrap();
+            let g_int = cx.instance(g, int_int).unwrap();
+            let g_bool = cx.instance(g, bool_bool).unwrap();
             assert_ne!(f_int, f_bool);
             let one = cx.lit(Lit::int(1)).unwrap();
             assert!(cx.apply(f_bool, &[one]).is_err());
@@ -744,7 +768,7 @@ mod tests {
             let vars = [("h", 1, id)];
             let t = cx
                 .quant::<Error>(Quantifier::Exists, &vars, |cx, hs| {
-                    let h = cx.instance(hs[0], &[int])?;
+                    let h = cx.instance(hs[0], int_int)?;
                     let h1 = cx.apply(h, &[one])?;
                     Ok((cx.eq(h1, two)?, vec![]))
                 })
@@ -752,19 +776,21 @@ mod tests {
             assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Sat);
             // A polymorphic constant of another sort.
             let cx = s.cx();
-            let arr = FieldSort::array(FieldSort::Int, FieldSort::Param(0));
+            let arr = FieldSort::array(FieldSort::Int, FieldSort::param(0));
             let c = cx.declare_const("c", 1, arr.clone()).unwrap();
             let e = cx.declare_const("e", 1, arr.clone()).unwrap();
-            let c_int = cx.instance(c, &[int]).unwrap();
-            assert_eq!(c_int, cx.instance(c, &[int]).unwrap());
-            assert_ne!(c_int, cx.instance(c, &[boolean]).unwrap());
+            let arr_int = cx.array_sort(int, int).unwrap();
+            let arr_bool = cx.array_sort(int, boolean).unwrap();
+            let c_int = cx.instance(c, arr_int).unwrap();
+            assert_eq!(c_int, cx.instance(c, arr_int).unwrap());
+            assert_ne!(c_int, cx.instance(c, arr_bool).unwrap());
             // Equal values are equal at every instance.
             let zero = cx.lit(Lit::int(0)).unwrap();
             let c_value = cx.value(c).unwrap();
             let e_value = cx.value(e).unwrap();
             let same = cx.eq(c_value, e_value).unwrap();
-            let c_bool = cx.instance(c, &[boolean]).unwrap();
-            let e_bool = cx.instance(e, &[boolean]).unwrap();
+            let c_bool = cx.instance(c, arr_bool).unwrap();
+            let e_bool = cx.instance(e, arr_bool).unwrap();
             let c0 = cx.op(Op::Select(c_bool, zero)).unwrap();
             let e0 = cx.op(Op::Select(e_bool, zero)).unwrap();
             let goal = cx.eq(c0, e0).unwrap();
@@ -775,16 +801,15 @@ mod tests {
             );
             // Of the sort parameter 0, equal at a function sort but not at `Int`: only the instances are equated.
             let cx = s.cx();
-            let x = cx.declare_const("x", 1, FieldSort::Param(0)).unwrap();
-            let y = cx.declare_const("y", 1, FieldSort::Param(0)).unwrap();
-            let int_int = cx.func_sort(int, int).unwrap();
-            let x_f = cx.instance(x, &[int_int]).unwrap();
-            let y_f = cx.instance(y, &[int_int]).unwrap();
+            let x = cx.declare_const("x", 1, FieldSort::param(0)).unwrap();
+            let y = cx.declare_const("y", 1, FieldSort::param(0)).unwrap();
+            let x_f = cx.instance(x, int_int).unwrap();
+            let y_f = cx.instance(y, int_int).unwrap();
             let x_f1 = cx.apply(x_f, &[one]).unwrap();
             assert_eq!(cx.sort_of(x_f1.0).unwrap(), int.0);
             let same_f = cx.eq(x_f, y_f).unwrap();
-            let x_int = cx.instance(x, &[int]).unwrap();
-            let y_int = cx.instance(y, &[int]).unwrap();
+            let x_int = cx.instance(x, int).unwrap();
+            let y_int = cx.instance(y, int).unwrap();
             let same_int = cx.eq(x_int, y_int).unwrap();
             let differ = cx.not(same_int).unwrap();
             assert_eq!(s.check_assuming(&[same_f, differ]).unwrap(), SatResult::Sat);
@@ -793,8 +818,8 @@ mod tests {
             let vars = [("d", 1, arr)];
             let t = cx
                 .quant::<Error>(Quantifier::Exists, &vars, |cx, ds| {
-                    let d_int = cx.instance(ds[0], &[int])?;
-                    let d_bool = cx.instance(ds[0], &[boolean])?;
+                    let d_int = cx.instance(ds[0], arr_int)?;
+                    let d_bool = cx.instance(ds[0], arr_bool)?;
                     let at_int = cx.op(Op::Select(d_int, zero))?;
                     let at_int = cx.eq(at_int, one)?;
                     let at_bool = cx.op(Op::Select(d_bool, zero))?;
@@ -822,7 +847,7 @@ mod tests {
     fn parametric_mutual() {
         let answers = with_solver(|s| {
             let a = s.cx();
-            let p = || FieldSort::Param(0);
+            let p = || FieldSort::param(0);
             let tree_p = || FieldSort::Rec(0, vec![p()]);
             let forest_p = || FieldSort::Rec(1, vec![p()]);
             let ctor = |hint, fields| DataCtorDef { hint, fields };
@@ -870,11 +895,10 @@ mod tests {
         Cvc5Cx::with(|mut a| {
             let int = a.int_sort().unwrap();
             let boolean = a.bool_sort().unwrap();
-            let f = a
-                .declare_const("f", 0, FieldSort::func(FieldSort::Int, FieldSort::Int))
-                .unwrap();
-            let f = a.instance(f, &[]).unwrap();
-            let obj = a.declare_sort("Obj").unwrap();
+            let int_int = a.func_sort(int, int).unwrap();
+            let f = a.declare_const("f", 0, FieldSort::Sort(int_int)).unwrap();
+            let f = a.value(f).unwrap();
+            let obj = a.declare_sort("Obj", 0).unwrap();
             let obj = a.app_sort(obj, &[]).unwrap();
             let o = constant(&mut a, "o", obj).unwrap();
             let p = constant(&mut a, "p", boolean).unwrap();
@@ -882,8 +906,8 @@ mod tests {
             let half = a.lit(Lit::real_decimal("0.5").unwrap()).unwrap();
             fails(a.apply(f, &[o]));
             fails(a.apply(f, &[one, one]));
-            let c = a.declare_const("c", 0, FieldSort::Int).unwrap();
-            let c = a.instance(c, &[]).unwrap();
+            let c = a.declare_const("c", 0, FieldSort::Sort(int)).unwrap();
+            let c = a.value(c).unwrap();
             fails(a.apply(c, &[one]));
             fails(a.op(Op::Add(one, p)));
             fails(a.op(Op::Eq(one, p)));
@@ -943,7 +967,7 @@ mod tests {
             let int = a.int_sort().unwrap();
             let boolean = a.bool_sort().unwrap();
             let ctor = |hint, fields| DataCtorDef { hint, fields };
-            let t0 = || FieldSort::Param(0);
+            let t0 = || FieldSort::param(0);
             let ctors = vec![
                 ctor("nil", vec![]),
                 ctor(
@@ -962,9 +986,15 @@ mod tests {
             assert!(matches!(r, Err(Error::WrongArity(_, 1, 0))));
             let r = a.app_sort(list, &[int, int]);
             assert!(matches!(r, Err(Error::WrongArity(_, 1, 2))));
-            let obj = a.declare_sort("Obj").unwrap();
+            let obj = a.declare_sort("Obj", 0).unwrap();
             let r = a.app_sort(obj, &[int]);
             assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));
+            let monad = a.declare_sort("Monad", 1).unwrap();
+            let r = a.app_sort(monad, &[]);
+            assert!(matches!(r, Err(Error::WrongArity(_, 1, 0))));
+            let monad_int = a.app_sort(monad, &[int]).unwrap();
+            assert_eq!(monad_int, a.app_sort(monad, &[int]).unwrap());
+            assert_ne!(monad_int, a.app_sort(monad, &[boolean]).unwrap());
             let list_int = a.app_sort(list, &[int]).unwrap();
             let nil = l[0].ctor;
             let cons = l[1].ctor;

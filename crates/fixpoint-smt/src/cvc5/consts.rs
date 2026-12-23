@@ -13,30 +13,20 @@
 //! sort, declared the first time. So equal polymorphic values are equal at every instance.
 
 use std::marker::PhantomData;
-use std::rc::Rc;
 
 use cvc5_sys::{self as sys, Kind};
 
 use super::{Cvc5Const, Cvc5Cx, Cvc5Sort, Cvc5Term, check};
-use crate::cx::{FieldSort, InstResolver, Quantifier};
-use crate::{Error, Result, check_arity};
+use crate::cx::{DeclResolver, FieldSort, Quantifier};
+use crate::{Error, Result};
 
-/// A constant: its hint, and what it is.
-pub(super) struct ConstDecl<'id> {
-    hint: String,
-    kind: ConstKind<'id>,
-}
-
-/// What a constant is: ground, or polymorphic.
-enum ConstKind<'id> {
+/// A constant: ground, or polymorphic.
+#[derive(Clone, Copy)]
+pub(super) enum ConstKind<'id> {
     /// A ground constant: its term.
     Ground(Cvc5Term<'id>),
-    /// A polymorphic constant: its value, of sort `Fn`, its number of sort parameters, and its sort over them.
-    Poly {
-        value: sys::Term,
-        params: u32,
-        sort: FieldSort<Cvc5Cx<'id>>,
-    },
+    /// A polymorphic constant: its value, of sort `Fn`, and whether its sort is a function sort.
+    Poly { value: sys::Term, func: bool },
 }
 
 impl<'id> Cvc5Cx<'id> {
@@ -119,25 +109,17 @@ impl<'id> Cvc5Cx<'id> {
         sort: &FieldSort<Self>,
         bound: bool,
     ) -> Result<Cvc5Const<'id>> {
-        let kind = match params {
-            0 => {
-                let sort = sort.build(self, &InstResolver { hint, inst: &[] })?;
-                let t = self.mk_const(hint, sort.0, bound)?;
-                ConstKind::Ground(Cvc5Term(t, sort.1, PhantomData))
-            }
-            _ => {
-                let fn_sort = self.fn_sort()?;
-                let value = self.mk_const(hint, fn_sort, bound)?;
-                let sort = sort.clone();
-                ConstKind::Poly {
-                    value,
-                    params,
-                    sort,
-                }
-            }
+        let kind = if params == 0 {
+            let sort = sort.build(self, &DeclResolver { hint })?;
+            let t = self.mk_const(hint, sort.0, bound)?;
+            ConstKind::Ground(Cvc5Term(t, sort.1, PhantomData))
+        } else {
+            let fn_sort = self.fn_sort()?;
+            let value = self.mk_const(hint, fn_sort, bound)?;
+            let func = matches!(sort, FieldSort::Func(_));
+            ConstKind::Poly { value, func }
         };
-        let hint = hint.to_string();
-        self.consts.push(Rc::new(ConstDecl { hint, kind }));
+        self.consts.push(kind);
         Ok(Cvc5Const(self.consts.len() - 1, PhantomData))
     }
 
@@ -150,32 +132,19 @@ impl<'id> Cvc5Cx<'id> {
         }
     }
 
-    /// The constant `c` at the sorts `inst`.
+    /// The constant `c` at `sort`: its own if it is ground, an instance's if it is polymorphic. A function term
+    /// carries the id of its sort.
     pub(super) fn const_instance(
         &mut self,
         c: Cvc5Const<'id>,
-        inst: &[Cvc5Sort<'id>],
+        sort: Cvc5Sort<'id>,
     ) -> Result<Cvc5Term<'id>> {
-        let decl = Rc::clone(&self.consts[c.0]);
-        let hint = &decl.hint;
-        match &decl.kind {
-            ConstKind::Ground(t) => {
-                check_arity(hint, 0, inst.len())?;
-                Ok(*t)
-            }
-            ConstKind::Poly {
-                value,
-                params,
-                sort,
-            } => {
-                check_arity(hint, *params, inst.len())?;
-                let func = matches!(sort, FieldSort::Func(_));
-                let sort = sort.build(self, &InstResolver { hint, inst })?;
-                if func {
-                    return Ok(Cvc5Term(*value, sort.1, PhantomData));
-                }
+        match self.consts[c.0] {
+            ConstKind::Ground(t) => Ok(t),
+            ConstKind::Poly { value, func: true } => Ok(Cvc5Term(value, sort.1, PhantomData)),
+            ConstKind::Poly { value, func: false } => {
                 let inst = self.inst_decl(sort.0)?;
-                let t = self.mk(Kind::ApplyUf, &[inst, *value])?;
+                let t = self.mk(Kind::ApplyUf, &[inst, value])?;
                 Ok(Cvc5Term(t, sort.1, PhantomData))
             }
         }
@@ -194,7 +163,7 @@ impl<'id> Cvc5Cx<'id> {
 
     /// The constant `c` as one term: its term if it is ground, its value if it is polymorphic.
     pub(super) fn const_value(&self, c: Cvc5Const<'id>) -> Cvc5Term<'id> {
-        match self.consts[c.0].kind {
+        match self.consts[c.0] {
             ConstKind::Ground(t) => t,
             ConstKind::Poly { value, .. } => Cvc5Term(value, 0, PhantomData),
         }

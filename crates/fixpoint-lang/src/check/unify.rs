@@ -22,7 +22,9 @@
 use ena::unify::{UnifyKey, UnifyValue};
 
 use super::{ItemCx, NodeArgs};
-use crate::ir::{Binder, Domain, InferVar, Placeholder, Sort, SortKind, Substitute, UniverseIndex};
+use crate::ir::{
+    Binder, Domain, InferVar, ParamKind, Placeholder, Sort, SortKind, Substitute, UniverseIndex,
+};
 use crate::syntax::{Error, NodeId, Result, Span};
 
 /// Why a step of unification failed.
@@ -126,16 +128,19 @@ impl ItemCx<'_> {
     }
 
     /// Instantiates `binder`, the sort of the node `id` written at `span`, with a fresh unbound inference variable
-    /// per parameter, of the parameter's domain, and records the variables as the node's instance, unless `binder`
-    /// has no parameters.
+    /// per parameter, of the parameter's domain, `Any` for a sort constructor, and records the variables as the
+    /// node's instance, unless `binder` has no parameters.
     pub(crate) fn instantiate_binder_with_fresh_vars<T: Substitute>(
         &mut self,
         id: NodeId,
         span: Span,
         binder: Binder<T>,
     ) -> T {
-        let domains = self.domains(binder.bound_vars()).to_vec();
-        let args: Vec<Sort> = domains.into_iter().map(|d| self.new_var(d)).collect();
+        let params = self.params(binder.bound_vars()).to_vec();
+        let args: Vec<Sort> = params
+            .into_iter()
+            .map(|p| self.new_var(p.domain()))
+            .collect();
         let value = binder.instantiate(self, &args);
         if !args.is_empty() {
             self.node_args.insert(id, NodeArgs { args, span });
@@ -185,10 +190,17 @@ impl ItemCx<'_> {
     }
 
     /// The representative of `sort`: what its class is bound to, or the root of the class if unbound, if it is a
-    /// variable; `sort` itself otherwise.
+    /// variable; an application of a variable with the variable's representative as its head, in normal form, so an
+    /// application of a variable bound to `List` is one of `List`; `sort` itself otherwise.
     fn probe(&mut self, sort: Sort) -> Sort {
-        let SortKind::Infer(var) = self.sort_kind(sort) else {
-            return sort;
+        let var = match self.sort_kind(sort) {
+            SortKind::Infer(var) => var,
+            SortKind::Apply { head, args } => {
+                let args = self.args(args).to_vec();
+                let head = self.probe(head);
+                return self.apply(head, &args);
+            }
+            _ => return sort,
         };
         match self.vars.probe_value(var) {
             VarValue::Known(bound) => bound,
@@ -206,6 +218,9 @@ impl ItemCx<'_> {
     ///   variables join, if some sort is in both their domains;
     /// - applications unify if they apply the same constructor to as many arguments and their arguments unify, and
     ///   functions if their arguments and results do;
+    /// - an application of a variable, a parameter or a placeholder unifies with an application curried, as in
+    ///   Haskell: `(h a1..an)` with `(g b1..bm)`, `n <= m`, if `h` unifies with `(g b1..b(m-n))` and the last `n`
+    ///   arguments pairwise;
     /// - polymorphic sorts unify if their binders have the same parameters and their bodies unify, with the
     ///   parameters instantiated with the same placeholders;
     /// - otherwise the sorts must be equal. Unlike in LF, `Int` and `Real` don't unify.
@@ -231,11 +246,40 @@ impl ItemCx<'_> {
                 let bodies = self.instantiate_binders_with_placeholders(x, y);
                 self.unify_pair(bodies)
             }
+            [SortKind::Apply { .. }, _] | [_, SortKind::Apply { .. }] => self.unify_apps(pair),
             [ka, kb] if self.same_head(ka, kb) => {
                 let mut children = self.children(a).into_iter().zip(self.children(b));
                 children.try_for_each(|(x, y)| self.unify_pair([x, y]))
             }
             _ => Err(Failure::Mismatch(pair)),
+        }
+    }
+
+    /// Unifies `pair`, of which one applies a variable, a parameter or a placeholder, curried: the heads of both
+    /// applied to all their arguments but the last `n`, of the one with fewer, and the last `n` pairwise. A sort
+    /// that isn't an application doesn't unify with one.
+    fn unify_apps(&mut self, pair: [Sort; 2]) -> Result<(), Failure> {
+        let spines = pair.map(|sort| self.spine(sort));
+        let [Some((ha, aa)), Some((hb, ab))] = spines else {
+            return Err(Failure::Mismatch(pair));
+        };
+        let n = aa.len().min(ab.len());
+        let ha = self.apply(ha, &aa[..aa.len() - n]);
+        let hb = self.apply(hb, &ab[..ab.len() - n]);
+        self.unify_pair([ha, hb])?;
+        let mut args = aa[aa.len() - n..].iter().zip(&ab[ab.len() - n..]);
+        args.try_for_each(|(&x, &y)| self.unify_pair([x, y]))
+    }
+
+    /// The head and arguments of `sort` if it is an application: of a sort constructor, whose head is the
+    /// constructor alone, or of a variable, parameter or placeholder.
+    fn spine(&self, sort: Sort) -> Option<(Sort, Vec<Sort>)> {
+        match self.sort_kind(sort) {
+            SortKind::App { ctor, args } => {
+                Some((self.mk_app(ctor, &[]), self.args(args).to_vec()))
+            }
+            SortKind::Apply { head, args } => Some((head, self.args(args).to_vec())),
+            _ => None,
         }
     }
 
@@ -270,9 +314,12 @@ impl ItemCx<'_> {
     }
 
     /// Requires the sorts that the item's own sort parameter `n` is instantiated at to be in `domain` as well,
-    /// since a variable of `domain` is bound to it.
+    /// since a variable of `domain` is bound to it. A sort constructor stays one: only a variable of `Any` stands for
+    /// it.
     fn bound_param(&mut self, n: u32, domain: Domain) -> Result<(), Failure> {
-        let bound = &mut self.sort_params[n as usize];
+        let ParamKind::Sort(bound) = &mut self.sort_params[n as usize] else {
+            return Ok(());
+        };
         *bound = bound
             .meet(domain)
             .ok_or(Failure::Domains([*bound, domain]))?;
@@ -302,7 +349,7 @@ impl ItemCx<'_> {
         };
         let n = u32::try_from(self.sort_params.len()).expect("fewer than 2^32 sort parameters");
         let param = self.mk(SortKind::Param(n));
-        self.sort_params.push(domain);
+        self.sort_params.push(ParamKind::Sort(domain));
         self.vars
             .unify_var_value(var, VarValue::Known(param))
             .expect("an unbound class takes any sort");

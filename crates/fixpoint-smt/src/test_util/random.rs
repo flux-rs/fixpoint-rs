@@ -80,12 +80,9 @@ impl<C: SmtContext> Gen<C> {
     /// One Boolean term for each of `roots`, the same for every backend.
     pub(crate) fn roots(a: &mut C, roots: &[Choices]) -> Result<Vec<C::Term>> {
         let int = a.int_sort()?;
-        let f = a.declare_const(
-            "f",
-            0,
-            FieldSort::func(FieldSort::Sort(int), FieldSort::Sort(int)),
-        )?;
-        let f = a.instance(f, &[])?;
+        let int_int = a.func_sort(int, int)?;
+        let f = a.declare_const("f", 0, FieldSort::Sort(int_int))?;
+        let f = a.value(f)?;
         let c = constant(a, "c", int)?;
         let boolean = a.bool_sort()?;
         let g = a.declare_def("g", &[int, int], boolean)?;

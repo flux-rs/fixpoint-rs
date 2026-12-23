@@ -119,7 +119,7 @@ impl Context {
     /// the nodes of `e` from 0 up to `e`'s own.
     pub fn elab_expr(&mut self, e: &Expr, expected: Option<Sort>) -> Result<ExprId> {
         let nodes = NodeId::new(0)..NodeId::new(e.id.index() + 1);
-        let mut cx = ItemCx::new(self, nodes, 0);
+        let mut cx = ItemCx::new(self, nodes, &[]);
         let sort = cx.check(e)?;
         if let Some(expected) = expected {
             cx.unify(sort, expected, e.span)?;

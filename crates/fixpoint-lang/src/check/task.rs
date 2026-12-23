@@ -15,10 +15,11 @@ use fixpoint_core as core;
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
+use super::lower::param_kind;
 use super::{Context, ItemCx, sanitize};
 use crate::ir::{
     self, Arena, Axiom, Binder, DataCtor, DefineFun, Domain, Field, Global, GlobalId, GlobalKind,
-    LocalVar, QualParam, Qualifier, Sort, SortCtorKind,
+    LocalVar, ParamKind, QualParam, Qualifier, Sort, SortCtorKind,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, Span, Task};
@@ -40,16 +41,17 @@ impl Context {
             let nodes = item.nodes.clone();
             match &item.kind {
                 ItemKind::DefineFun(d) => {
-                    let (global, define) = ItemCx::new(&mut self, nodes, 0).elab_define(d)?;
+                    let (global, define) = ItemCx::new(&mut self, nodes, &[]).elab_define(d)?;
                     defines.insert(global, define);
                 }
                 ItemKind::Qualifier(q) => {
-                    let sort_params = u32::try_from(q.sort_params.len())
-                        .expect("fewer than 2^32 sort parameters");
-                    let mut cx = ItemCx::new(&mut self, nodes, sort_params);
+                    let sort_params = vec![ParamKind::Sort(Domain::Any); q.sort_params.len()];
+                    let mut cx = ItemCx::new(&mut self, nodes, &sort_params);
                     qualifiers.push(cx.elab_qualifier(q)?);
                 }
-                ItemKind::Axiom(a) => axioms.push(ItemCx::new(&mut self, nodes, 0).elab_axiom(a)?),
+                ItemKind::Axiom(a) => {
+                    axioms.push(ItemCx::new(&mut self, nodes, &[]).elab_axiom(a)?)
+                }
                 ItemKind::Distinct(names) => distinct.push(self.elab_distinct(names)?),
                 ItemKind::Cut(k) => self.cut(*k)?,
                 ItemKind::Option(o) => options.set(*o),
@@ -59,7 +61,7 @@ impl Context {
         let mut roots = Vec::new();
         for item in &task.items {
             if let ItemKind::Constraint(c) = &item.kind {
-                let mut cx = ItemCx::new(&mut self, item.nodes.clone(), 0);
+                let mut cx = ItemCx::new(&mut self, item.nodes.clone(), &[]);
                 roots.push(cx.elab_constraint(c)?);
             }
         }
@@ -92,8 +94,9 @@ impl Context {
                     self.declare_new_sort(d.name, SortCtorKind::Datatype { arity: d.arity() })?;
                 }
                 ItemKind::Sort(s) => {
+                    let params: Vec<ParamKind> = s.params.iter().map(|&k| param_kind(k)).collect();
                     let kind = SortCtorKind::Opaque {
-                        arity: s.arity,
+                        params: self.mk_params(&params),
                         ordered: s.ordered,
                     };
                     self.declare_new_sort(s.name, kind)?;
@@ -117,10 +120,11 @@ impl Context {
 
     /// Defines the constructors of the datatype `d`, declared.
     fn define_data(&mut self, d: &syntax::DataDecl) -> Result<()> {
+        let params = vec![ParamKind::Sort(Domain::Any); d.params.len()];
         let mut ctors = Vec::new();
         for ctor in &d.ctors {
             let fields = ctor.fields.iter().map(|field| {
-                let sort = self.lower_sort(&field.sort, d.arity())?;
+                let sort = self.lower_sort(&field.sort, &params)?;
                 let name = field.name.name;
                 Ok(Field { name, sort })
             });
@@ -191,7 +195,7 @@ impl Context {
 
     /// Declares the constant `c`, a global of `kind`.
     fn declare_constant(&mut self, c: &syntax::ConstDecl, kind: GlobalKind) -> Result<()> {
-        let sort = self.lower_poly_sort(&c.sort, 0)?;
+        let sort = self.lower_poly_sort(&c.sort, &[])?;
         self.declare_global(c.name, sort, kind)
     }
 
@@ -209,21 +213,21 @@ impl Context {
 
     /// The sort of the function `d` defines.
     fn define_sort(&mut self, d: &syntax::DefineFun) -> Result<Sort> {
-        let params = d.params.iter().map(|p| self.lower_sort(&p.sort, 0));
+        let params = d.params.iter().map(|p| self.lower_sort(&p.sort, &[]));
         let params = params.collect::<Result<Vec<_>>>()?;
-        let ret = self.lower_sort(&d.sort, 0)?;
+        let ret = self.lower_sort(&d.sort, &[])?;
         Ok(self.func(&params, ret))
     }
 
     /// Declares the kvar `k`: its signature in the arena, and the kvar in the constraint. Its sort parameters are
-    /// the parameters of a binder around the sorts of its parameters, of any domain until its applications are
-    /// elaborated ([`set_kvar_domains`]).
+    /// the parameters of a binder around the sorts of its parameters, sort constructors or sorts of any domain until
+    /// its applications are elaborated ([`set_kvar_domains`]).
     fn declare_kvar(&mut self, k: &syntax::KVarDecl) -> Result<()> {
-        let params = u32::try_from(k.sort_params.len()).expect("fewer than 2^32 sort parameters");
+        let params: Vec<ParamKind> = k.sort_params.iter().map(|p| param_kind(p.arity)).collect();
         let sorts = k
             .sorts
             .iter()
-            .map(|sort| self.lower_poly_sort(sort, params));
+            .map(|sort| self.lower_poly_sort(sort, &params));
         let sorts: Box<[Sort]> = sorts.collect::<Result<_>>()?;
         let name = k.name.name;
         let Entry::Vacant(entry) = self.kvar_names.entry(name) else {
@@ -237,7 +241,7 @@ impl Context {
             cut: false,
         };
         entry.insert(self.cstr.declare_kvar(kvar));
-        let params = self.mk_domains(&vec![Domain::Any; k.sort_params.len()]);
+        let params = self.mk_params(&params);
         self.declare_kvar_sig(name, Binder::bind_with_vars(sorts, params));
         Ok(())
     }
@@ -289,7 +293,7 @@ impl ItemCx<'_> {
         let name = q.name.name;
         Ok(Qualifier {
             name,
-            sort_params: self.sort_params.clone().into(),
+            sort_params: self.sort_params.iter().map(|p| p.domain()).collect(),
             params,
             body,
         })
@@ -379,9 +383,9 @@ fn kvar_apps(constraint: &core::Constraint<Arena>) -> impl Iterator<Item = &core
     })
 }
 
-/// Sets the domain in `arena` of each sort parameter of each kvar to the smallest with the sorts that its
-/// applications in `constraint` instantiate it at, so that qualifiers match it as they would match those sorts; one
-/// that no application instantiates stays [`Domain::Any`].
+/// Sets the domain in `arena` of each sort parameter of each kvar that is a sort to the smallest with the sorts
+/// that its applications in `constraint` instantiate it at, so that qualifiers match it as they would match those
+/// sorts; one that no application instantiates stays [`Domain::Any`]. A sort constructor stays one.
 fn set_kvar_domains(arena: &mut Arena, constraint: &core::Constraint<Arena>) {
     let mut domains: FxHashMap<core::KVarId, Vec<Domain>> = FxHashMap::default();
     for app in kvar_apps(constraint).filter(|app| !app.inst.is_empty()) {
@@ -398,7 +402,15 @@ fn set_kvar_domains(arena: &mut Arena, constraint: &core::Constraint<Arena>) {
         }
     }
     for (kvar, domains) in domains {
-        let params = arena.mk_domains(&domains);
-        arena.set_kvar_params(constraint.kvar(kvar).name, params);
+        let name = constraint.kvar(kvar).name;
+        let old = arena.params(arena.kvar_sig(name).bound_vars());
+        let params: Vec<ParamKind> = (old.iter().zip(domains))
+            .map(|(&old, domain)| match old {
+                ParamKind::Sort(_) => ParamKind::Sort(domain),
+                ParamKind::Ctor(n) => ParamKind::Ctor(n),
+            })
+            .collect();
+        let params = arena.mk_params(&params);
+        arena.set_kvar_params(name, params);
     }
 }

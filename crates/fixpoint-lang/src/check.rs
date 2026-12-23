@@ -53,7 +53,8 @@ use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
 use crate::ir::{
-    self, Domain, GlobalId, InferVar, LocalVar, SortCtor, SortCtorDecl, SortCtorKind, UniverseIndex,
+    self, GlobalId, InferVar, LocalVar, ParamKind, SortCtor, SortCtorDecl, SortCtorKind,
+    UniverseIndex,
 };
 use crate::symbol::Symbol;
 use crate::syntax::NodeId;
@@ -92,10 +93,11 @@ pub struct ItemCx<'a> {
     scope: scope::Scope,
     /// The holes the item writes, by name, in the order it first writes them.
     holes: IndexMap<Symbol, Hole>,
-    /// The sort parameters the item may mention, those of a qualifier, none for other items: the domain
-    /// of each, the sorts it may be instantiated at, as the body needs. Those named by `par` come first, and
-    /// generalizing the qualifier's holes adds the others ([`ItemCx::generalize`]).
-    sort_params: Vec<Domain>,
+    /// The sort parameters the item may mention: those of a qualifier, or of the `par` around a sort being
+    /// lowered, such as a kvar's. The kind of each: a sort constructor, or a sort of the domain it may be
+    /// instantiated at, as the body needs. A qualifier's named by `par` come first, and generalizing its holes adds
+    /// the others ([`ItemCx::generalize`]).
+    sort_params: Vec<ParamKind>,
     /// The sort of each node.
     node_sorts: NodeMap<NodeSort>,
     /// What each variable refers to.
@@ -151,7 +153,7 @@ impl Context {
     /// A context for an item with no expressions and no sort parameters: for inference on sorts alone.
     pub fn item_cx(&mut self) -> ItemCx<'_> {
         let none = NodeId::new(0)..NodeId::new(0);
-        ItemCx::new(self, none, 0)
+        ItemCx::new(self, none, &[])
     }
 
     /// Declares the sort constructor `name`; `Err` with the existing one if `name` is already declared. A name that
@@ -178,15 +180,15 @@ impl Context {
 }
 
 impl<'a> ItemCx<'a> {
-    /// A context for an item of `cx` whose nodes are `nodes`, with `sort_params` sort parameters.
-    fn new(cx: &'a mut Context, nodes: Range<NodeId>, sort_params: u32) -> ItemCx<'a> {
+    /// A context for an item of `cx` whose nodes are `nodes`, with sort parameters of the kinds `sort_params`.
+    fn new(cx: &'a mut Context, nodes: Range<NodeId>, sort_params: &[ParamKind]) -> ItemCx<'a> {
         ItemCx {
             cx,
             vars: InPlaceUnificationTable::new(),
             universe: UniverseIndex::ROOT,
             scope: scope::Scope::default(),
             holes: IndexMap::default(),
-            sort_params: vec![Domain::Any; sort_params as usize],
+            sort_params: sort_params.to_vec(),
             node_sorts: NodeMap::new(nodes.clone()),
             node_vars: NodeMap::new(nodes.clone()),
             node_args: NodeMap::new(nodes.clone()),

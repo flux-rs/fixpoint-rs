@@ -9,9 +9,11 @@ than LF, and draws the times in $PLOT, an HTML page.
     ./compare.py [corpus...] [-- fixpoint-rs options]    e.g. ./compare.py tock -- --solver cvc5
     ./compare.py --replot                                 redraws $PLOT from $TABLE, without running anything
     ./compare.py --serve [...]                            then serves $PLOT on 127.0.0.1:$PORT (default 8000)
+    ./compare.py --help                                   prints this
 
-`--replot` and `--serve` combine, and go before `--`. Options after `--` go to fixpoint-rs, in both runs. Runs one query at a time, so the times are comparable; JOBS=n runs
-n at once, faster but noisier. FIXPOINT and FIXPOINT_RS name the two binaries, and TIMEOUT is in seconds (default 60).
+The corpora are flux, tock and lh, which ./gen.py makes. `--replot` and `--serve` combine, and go before `--`. Options
+after `--` go to fixpoint-rs, in both runs. Runs one query at a time, so the times are comparable; JOBS=n runs n at
+once, faster but noisier. FIXPOINT and FIXPOINT_RS name the two binaries, and TIMEOUT is in seconds (default 60).
 """
 
 import gzip
@@ -202,13 +204,25 @@ def serve():
             pass
 
 
+CORPORA = ("flux", "tock", "lh")
+
+
 def main():
     args = sys.argv[1:]
     i = args.index("--") if "--" in args else len(args)
+    if {"-h", "--help"} & set(args[:i]):
+        print(__doc__.strip())
+        return
     flags = {"--replot", "--serve"}
     replot, serving = "--replot" in args[:i], "--serve" in args[:i]
-    corpora = [a for a in args[:i] if a not in flags] or ["flux", "tock", "lh"]
+    corpora = [a for a in args[:i] if a not in flags] or list(CORPORA)
     opts = args[i + 1:]
+    unknown = [c for c in corpora if c not in CORPORA]
+    if unknown:
+        sys.exit(f"compare.py: unknown corpus or option {' '.join(unknown)}; see --help")
+    missing = [c for c in corpora if not (HERE / c).is_dir()]
+    if missing and not replot:
+        sys.exit(f"compare.py: no corpus {' '.join(missing)}: ./gen.py {' '.join(missing)} makes it")
 
     if not replot:
         # Without the solver's API built in, every `--api` run would be an error: stop before the long run instead.

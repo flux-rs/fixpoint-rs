@@ -592,6 +592,9 @@ def generate(work, corpus):
 
 def main():
     corpora = sys.argv[1:]
+    if {'-h', '--help'} & set(corpora):
+        print(__doc__.strip())
+        return
     if not corpora or any(c not in CORPORA for c in corpora):
         sys.exit(f'usage: {sys.argv[0]} flux|tock|lh ...')
     keep = os.environ.get('KEEP_WORK')

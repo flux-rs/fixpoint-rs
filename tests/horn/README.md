@@ -50,9 +50,11 @@
   `((_ rotate_right 7) x)` for `(app (_ rotate_right 7) x)`. Curried calls of the `bv` functions are uncurried.
 - A sort that LF takes as uninterpreted because it doesn't know the name is declared, with SMT-LIB's `declare-sort`:
   `(declare-sort MUnit 0)` in `pos/scrape01`. The generated corpus declares every such sort, LF's `num` and `Frac`
-  included, and with `declare-ord-sort` those whose values the query compares, as LF's sort checking has it. A sort
-  that LF applies to different numbers of arguments, as LH does its abstract refinements, `Pred`, and the sorts it
-  uses unapplied, is one sort per number of arguments: `Pred$2` for `Pred` applied to two.
+  included, with `declare-ord-sort`, as LF's sort checking lets `<`, `<=`, `>` and `>=` compare the values of any of
+  them: a kvar's sort parameter instantiated at one that weren't ordered couldn't take a qualifier that compares
+  values of the parameter's sort. A sort that LF applies to different numbers of arguments, as LH does its abstract
+  refinements, `Pred`, and the sorts it uses unapplied, is one sort per number of arguments: `Pred$2` for `Pred`
+  applied to two.
 - `_` is reserved, as in SMT-LIB, so a variable named `_` is named `_$`.
 - A `forall` of a constraint binds its variable only, and its guard is an implication of its own:
   `(forall ((x Int)) (=> p c))` for LF's `(forall ((x Int) p) c)`, and `(forall ((x Int)) c)` where `p` is `(true)`.

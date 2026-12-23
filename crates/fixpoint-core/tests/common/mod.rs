@@ -2,11 +2,27 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
+
 use fixpoint_core::{Lang, Qualifier};
 
-/// Constraints whose names, sorts, expressions and tags are strings.
-#[derive(Debug)]
-pub struct S;
+/// Constraints whose names, sorts, expressions and tags are strings, with the sorts of the parameters of each kvar,
+/// by name: only those whose candidates a test asks for.
+#[derive(Debug, Default)]
+pub struct S {
+    /// The sorts of the parameters of each kvar.
+    pub kvars: HashMap<&'static str, Vec<&'static str>>,
+}
+
+impl S {
+    /// The language whose kvars `kvars` have parameters of the sorts paired with them.
+    pub fn with_kvars(kvars: &[(&'static str, &[&'static str])]) -> S {
+        let kvars = kvars.iter().map(|&(k, sorts)| (k, sorts.to_vec()));
+        S {
+            kvars: kvars.collect(),
+        }
+    }
+}
 
 impl Lang for S {
     type Var = &'static str;
@@ -23,8 +39,8 @@ impl Lang for S {
     }
 
     /// A sort that starts with `func` is a function sort.
-    fn is_func_sort(&self, s: &&'static str) -> bool {
-        s.starts_with("func")
+    fn is_func_param(&self, kvar: &&'static str, i: usize) -> bool {
+        self.kvars[kvar][i].starts_with("func")
     }
 
     /// The expression `true` is trivially true.
@@ -50,7 +66,15 @@ impl Qualifier<S> for Q {
         vec![None; 10]
     }
 
-    fn match_param(&self, _: &S, i: usize, s: &&'static str, su: &mut Self::Subst) -> bool {
+    fn match_param(
+        &self,
+        lang: &S,
+        i: usize,
+        kvar: &&'static str,
+        j: usize,
+        su: &mut Self::Subst,
+    ) -> bool {
+        let s = &lang.kvars[kvar][j];
         match self.0[i].strip_prefix('@') {
             Some(n) => {
                 let slot = &mut su[n.parse::<usize>().unwrap()];

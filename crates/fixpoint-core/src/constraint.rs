@@ -122,10 +122,10 @@ pub struct Binder<L: Lang> {
 /// The declaration of a kvar.
 #[derive(Debug)]
 pub struct KVarDecl<L: Lang> {
-    /// Its name.
+    /// Its name, which identifies it to the language: the language knows the sorts of its parameters.
     pub name: L::KVar,
-    /// The sorts of its arguments.
-    pub sorts: Vec<L::Scheme>,
+    /// The number of its parameters.
+    pub arity: usize,
     /// How many of the first arguments are self arguments, at most the number of arguments.
     pub self_args: usize,
     /// Whether it must be cut, rather than eliminated.
@@ -308,11 +308,6 @@ impl<L: Lang> Builder<L> {
         &self.kvars[k]
     }
 
-    /// The declaration of `k`, to change.
-    pub fn kvar_mut(&mut self, k: KVarId) -> &mut KVarDecl<L> {
-        &mut self.kvars[k]
-    }
-
     /// Marks `k` as cut.
     pub fn set_cut(&mut self, k: KVarId) {
         self.kvars[k].cut = true;
@@ -459,8 +454,8 @@ impl<L: Lang> Builder<L> {
             .kvars
             .get(app.kvar)
             .ok_or(Error::UnknownKVar(app.kvar))?;
-        if decl.sorts.len() != app.args.len() {
-            let (expected, found) = (decl.sorts.len(), app.args.len());
+        if decl.arity != app.args.len() {
+            let (expected, found) = (decl.arity, app.args.len());
             return Err(Error::KVarArity {
                 kvar: app.kvar,
                 expected,

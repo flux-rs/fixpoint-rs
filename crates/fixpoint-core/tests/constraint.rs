@@ -37,10 +37,9 @@ impl Printer<S> for Plain {
 }
 
 fn kvar(b: &mut Builder<S>, name: &'static str, arity: usize) -> KVarId {
-    let sorts = vec!["Int"; arity];
     b.declare_kvar(KVarDecl {
         name,
-        sorts,
+        arity,
         self_args: arity.min(1),
         cut: false,
     })

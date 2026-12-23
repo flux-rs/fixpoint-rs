@@ -31,7 +31,7 @@ fn constraint(n: usize, heads: &[HeadSpec]) -> (Constraint<S>, Vec<CstrId>) {
         .map(|_| {
             b.declare_kvar(KVarDecl {
                 name: "k",
-                sorts: vec![],
+                arity: 0,
                 self_args: 0,
                 cut: false,
             })
@@ -63,7 +63,7 @@ fn constraint(n: usize, heads: &[HeadSpec]) -> (Constraint<S>, Vec<CstrId>) {
 /// The dependencies of `c`, pruned.
 fn pruned(c: &Constraint<S>) -> Dep {
     let mut dep = Dep::new(c);
-    dep.prune(&S, c);
+    dep.prune(&S::default(), c);
     dep
 }
 
@@ -185,7 +185,7 @@ fn prune() {
     let mut dep = Dep::new(&c);
     let [k0, k1] = [KVarId::new(0), KVarId::new(1)];
     assert_eq!((dep.guards(k0).len(), dep.succs(k0)), (2, &[k1][..]));
-    dep.prune(&S, &c);
+    dep.prune(&S::default(), &c);
     assert_eq!(dep.heads(k0), &[HeadId::new(0)]);
     assert!(dep.heads(k1).is_empty());
     let guards: Vec<_> = dep.guards(k0).iter().map(|g| g.node).collect();

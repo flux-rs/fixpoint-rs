@@ -87,8 +87,8 @@ pub struct QualParam {
 
 /// The declaration of a kvar.
 ///
-/// The sorts of its parameters may mention its sort parameters, named by `par`, which the parser replaces: the `i`th
-/// by [`SortKind::KParam`]`(i)`.
+/// The sorts of its parameters may mention its sort parameters, named by `par`, which the parser replaces by
+/// [`SortKind::Param`]: the `i`th by `@(i)`, and inside a polymorphic sort of `n` parameters by `@(n + i)`.
 #[derive(Debug)]
 pub struct KVarDecl {
     /// The kvar.
@@ -437,7 +437,7 @@ impl<'a> Parser<'a> {
         let mut sorts = self.list_of(sorts, "a list of sorts", |s| self.sort(s))?;
         let mut used = vec![false; sort_params.len()];
         for sort in &mut sorts {
-            bind_kparams(sort, &sort_params, &mut used)?;
+            bind_kparams(sort, &sort_params, 0, &mut used)?;
         }
         if let Some(i) = used.iter().position(|&u| !u) {
             let param = sort_params[i];
@@ -630,8 +630,7 @@ fn bind_params(sort: &mut Sort, params: &[Ident], var_error: &str) -> Result<()>
         | SortKind::Bool
         | SortKind::Real
         | SortKind::String
-        | SortKind::BitVec(_)
-        | SortKind::KParam(_) => Ok(()),
+        | SortKind::BitVec(_) => Ok(()),
         SortKind::Param(_) => Err(Error::new(sort.span, var_error)),
         SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
             Some(_) if !args.is_empty() => Err(Error::new(
@@ -653,17 +652,21 @@ fn bind_params(sort: &mut Sort, params: &[Ident], var_error: &str) -> Result<()>
     }
 }
 
-/// Replaces the names of a kvar's sort parameters `params` in `sort` by [`SortKind::KParam`], marking in `used` those
-/// it finds. An `@(n)` there is a parameter of the polymorphic sort around it, and stays.
-fn bind_kparams(sort: &mut Sort, params: &[Ident], used: &mut [bool]) -> Result<()> {
+/// Replaces the names of a kvar's sort parameters `params` in `sort`, inside `depth` parameters of the polymorphic
+/// sort around it, by [`SortKind::Param`]: the `i`th by `@(depth + i)`. Marks in `used` those it finds. An `@(n)`
+/// there is a parameter of the polymorphic sort around it, so `n` must be less than `depth`.
+fn bind_kparams(sort: &mut Sort, params: &[Ident], depth: u32, used: &mut [bool]) -> Result<()> {
     match &mut sort.kind {
         SortKind::Int
         | SortKind::Bool
         | SortKind::Real
         | SortKind::String
-        | SortKind::BitVec(_)
-        | SortKind::Param(_)
-        | SortKind::KParam(_) => Ok(()),
+        | SortKind::BitVec(_) => Ok(()),
+        SortKind::Param(n) if *n < depth => Ok(()),
+        SortKind::Param(n) => {
+            let msg = format!("`@({n})` is out of range: the number of sort parameters is {depth}");
+            Err(Error::new(sort.span, msg))
+        }
         SortKind::App(name, args) => match params.iter().position(|p| p.name == name.name) {
             Some(_) if !args.is_empty() => Err(Error::new(
                 sort.span,
@@ -671,17 +674,24 @@ fn bind_kparams(sort: &mut Sort, params: &[Ident], used: &mut [bool]) -> Result<
             )),
             Some(i) => {
                 used[i] = true;
-                sort.kind = SortKind::KParam(u32::try_from(i).expect("fewer than 2^32 parameters"));
+                let i = u32::try_from(i).expect("fewer than 2^32 parameters");
+                sort.kind = SortKind::Param(depth.saturating_add(i));
                 Ok(())
             }
             None => args
                 .iter_mut()
-                .try_for_each(|arg| bind_kparams(arg, params, used)),
+                .try_for_each(|arg| bind_kparams(arg, params, depth, used)),
         },
-        SortKind::Func { args, ret, .. } => args
-            .iter_mut()
-            .chain([&mut **ret])
-            .try_for_each(|arg| bind_kparams(arg, params, used)),
+        SortKind::Func {
+            params: n,
+            args,
+            ret,
+        } => {
+            let depth = depth.saturating_add(*n);
+            args.iter_mut()
+                .chain([&mut **ret])
+                .try_for_each(|arg| bind_kparams(arg, params, depth, used))
+        }
     }
 }
 
@@ -729,7 +739,7 @@ impl fmt::Display for Qualifier {
         for (i, param) in self.params.iter().enumerate() {
             let sep = if i > 0 { " " } else { "" };
             let mark = if param.wildcard { "#" } else { "" };
-            let sort = param.binder.sort.display_with(&self.sort_params, &[]);
+            let sort = param.binder.sort.display_with(&self.sort_params);
             write!(f, "{sep}({}{mark} {sort})", param.binder.name)?;
         }
         let close = if self.sort_params.is_empty() {
@@ -750,7 +760,7 @@ impl fmt::Display for KVarDecl {
         f.write_str("(")?;
         for (i, sort) in self.sorts.iter().enumerate() {
             let sep = if i > 0 { " " } else { "" };
-            write!(f, "{sep}{}", sort.display_with(&[], &self.sort_params))?;
+            write!(f, "{sep}{}", sort.display_with(&self.sort_params))?;
         }
         let close = if self.sort_params.is_empty() {
             ")"
@@ -783,7 +793,7 @@ impl fmt::Display for DataDecl {
             let sep = if i > 0 { " " } else { "" };
             write!(f, "{sep}({}", ctor.name)?;
             for field in &ctor.fields {
-                let sort = field.sort.display_with(&self.params, &[]);
+                let sort = field.sort.display_with(&self.params);
                 write!(f, " ({} {sort})", field.name)?;
             }
             f.write_str(")")?;

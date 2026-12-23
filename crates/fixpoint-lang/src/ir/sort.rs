@@ -30,6 +30,23 @@ newtype_index! {
     pub struct SortList;
 }
 
+newtype_index! {
+    /// A list of domains, the parameters of a [`Binder`], hash-consed in an [`Arena`] like sorts.
+    pub struct DomainList;
+}
+
+/// Sort parameters bound over `value`, numbered from the innermost binder (de Bruijn): in `value`, `@(0)..@(n - 1)`
+/// are the binder's own `n` parameters, and `@(n + i)` is the parameter `@(i)` of the binder around it. A
+/// polymorphic sort is one ([`SortKind::Forall`]), and so is the signature of a kvar, whose parameters' sorts
+/// mention its sort parameters, inside their own polymorphic sorts too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Binder<T> {
+    /// The domain of each parameter: the sorts it may be instantiated at.
+    pub params: DomainList,
+    /// What the parameters are bound over.
+    pub value: T,
+}
+
 /// What a [`Sort`] is. The sorts inside are handles, so this is `Copy`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SortKind {
@@ -43,20 +60,9 @@ pub enum SortKind {
     String,
     /// `(_ BitVec n)`: bitvectors of `n` bits, at least one.
     BitVec(u32),
-    /// The parameter `@(n)` of the enclosing [`SortKind::Forall`], qualifier or datatype. It is rigid: it unifies
-    /// only with itself and inference variables.
+    /// The parameter `@(n)` of an enclosing [`Binder`], qualifier or datatype, numbered from the innermost binder. It
+    /// is rigid: it unifies only with itself and inference variables.
     Param(u32),
-    /// The sort parameter `%(index)` of a kvar, in the sorts of its parameters: each application instantiates it. It
-    /// is rigid, like a `Param`, but it is never a parameter of a [`SortKind::Forall`], so a polymorphic parameter of
-    /// a kvar may mention both. A qualifier's sort parameter matches it if it may be instantiated at every sort in
-    /// `domain`: once the constraint is elaborated, the smallest domain of the sorts that the applications
-    /// instantiate it at.
-    KParam {
-        /// Which parameter of the kvar it is.
-        index: u32,
-        /// The sorts it is instantiated at are in it.
-        domain: Domain,
-    },
     /// An inference variable, which unification may bind.
     Infer(InferVar),
     /// A sort constructor applied to its arguments, none for a sort such as an opaque `Obj`.
@@ -73,16 +79,10 @@ pub enum SortKind {
         /// The result.
         ret: Sort,
     },
-    /// A polymorphic sort `(func params ..)`: `body` may mention the parameters `@(0)..@(params - 1)`, at least
-    /// one. It is the sort of a name only, never inside another sort: of a constant, a `forall`'s variable or a
-    /// kvar's parameter. Each use of the name is at an instance of it, except as an argument of a kvar at the same
-    /// sort, which passes it whole.
-    Forall {
-        /// The number of parameters.
-        params: u32,
-        /// The body.
-        body: Sort,
-    },
+    /// A polymorphic sort `(func n ..)`, whose binder has at least one parameter, over its body. It is the sort of a
+    /// name only, never inside another sort: of a constant, a `forall`'s variable or a kvar's parameter. Each use of
+    /// the name is at an instance of it, except as an argument of a kvar at the same sort, which passes it whole.
+    Forall(Binder<Sort>),
 }
 
 /// An inference variable of the elaboration of an item ([`ItemCx`](crate::check::ItemCx)), the key of its union-find.
@@ -242,7 +242,6 @@ impl Arena {
     /// Whether `sort` is in `domain`.
     pub(crate) fn in_domain(&self, sort: Sort, domain: Domain) -> bool {
         match domain {
-            _ if let SortKind::KParam { domain: d, .. } = self.sort_kind(sort) => d.within(domain),
             Domain::Any => true,
             Domain::Numeric => sort == Sort::INT || sort == Sort::REAL,
             Domain::Ord => self.in_domain(sort, Domain::Numeric) || self.is_ordered(sort),
@@ -253,12 +252,9 @@ impl Arena {
     /// The smallest domain with `sort`.
     pub(crate) fn domain_of(&self, sort: Sort) -> Domain {
         let domains = [Domain::Numeric, Domain::Ord, Domain::BitVec];
-        match self.sort_kind(sort) {
-            SortKind::KParam { domain, .. } => domain,
-            _ => (domains.into_iter())
-                .find(|&d| self.in_domain(sort, d))
-                .unwrap_or(Domain::Any),
-        }
+        (domains.into_iter())
+            .find(|&d| self.in_domain(sort, d))
+            .unwrap_or(Domain::Any)
     }
 
     /// Whether `sort` is of an ordered sort constructor, declared with `declare-ord-sort`.
@@ -272,17 +268,23 @@ impl Arena {
         }
     }
 
-    /// Checks whether `pat`, which may mention the sort parameters `@(n)`, matches `sort`, which doesn't, given the
-    /// bindings in `su`, binding each `@(n)` to a sort in `domains[n]` only. If it does, adds the bindings it needs
-    /// to `su`.
+    /// Checks whether `pat`, which may mention the sort parameters `@(n)` of a qualifier, matches `sort`, the sort
+    /// of a kvar's parameter, given the bindings in `su`, binding each `@(n)` to a sort in `domains[n]` only. The
+    /// kvar's sort parameter `@(i)` in `sort` is one of the sorts in `kvar_domains[i]`, so `@(n)` may be bound to it
+    /// if all of them are in `domains[n]`. If it matches, adds the bindings it needs to `su`.
     pub(crate) fn match_sort(
         &self,
         pat: Sort,
         sort: Sort,
         domains: &[Domain],
+        kvar_domains: &[Domain],
         su: &mut SortSubst,
     ) -> bool {
+        let matches = |p, s, su: &mut SortSubst| self.match_sort(p, s, domains, kvar_domains, su);
         match (self.sort_kind(pat), self.sort_kind(sort)) {
+            (SortKind::Param(n), SortKind::Param(i)) => {
+                kvar_domains[i as usize].within(domains[n as usize]) && su.bind(n, sort)
+            }
             (SortKind::Param(n), _) => {
                 self.in_domain(sort, domains[n as usize]) && su.bind(n, sort)
             }
@@ -298,10 +300,10 @@ impl Arena {
                         .args(ps)
                         .iter()
                         .zip(self.args(ss))
-                        .all(|(&p, &s)| self.match_sort(p, s, domains, su))
+                        .all(|(&p, &s)| matches(p, s, su))
             }
             (SortKind::Func { arg: pa, ret: pr }, SortKind::Func { arg: sa, ret: sr }) => {
-                self.match_sort(pa, sa, domains, su) && self.match_sort(pr, sr, domains, su)
+                matches(pa, sa, su) && matches(pr, sr, su)
             }
             // Inference variables are resolved by elaboration, so none is left in a qualifier or a kvar.
             _ => false,
@@ -319,20 +321,42 @@ impl Arena {
         self.sort_kinds[sort.index()]
     }
 
-    /// The polymorphic sort over `params` parameters whose body is `body`; `body` itself if `params` is 0.
+    /// The polymorphic sort over `params` parameters of any domain whose body is `body`; `body` itself if `params` is
+    /// 0.
     pub fn forall(&mut self, params: u32, body: Sort) -> Sort {
         match params {
             0 => body,
-            _ => self.mk(SortKind::Forall { params, body }),
+            _ => {
+                let params = self.mk_domains(&vec![Domain::Any; params as usize]);
+                self.mk(SortKind::Forall(Binder {
+                    params,
+                    value: body,
+                }))
+            }
         }
     }
 
     /// The number of parameters of `sort` and its body: 0 and `sort` itself if it isn't polymorphic.
     pub fn split_forall(&self, sort: Sort) -> (u32, Sort) {
         match self.sort_kind(sort) {
-            SortKind::Forall { params, body } => (params, body),
+            SortKind::Forall(b) => (self.param_count(b.params), b.value),
             _ => (0, sort),
         }
+    }
+
+    /// The domains of `list`.
+    pub fn domains(&self, list: DomainList) -> &[Domain] {
+        &self.domain_lists[list.index()]
+    }
+
+    /// The number of domains in `list`: of parameters, in a binder.
+    pub fn param_count(&self, list: DomainList) -> u32 {
+        u32::try_from(self.domains(list).len()).expect("fewer than 2^32 parameters")
+    }
+
+    /// The list of `domains`.
+    pub(crate) fn mk_domains(&mut self, domains: &[Domain]) -> DomainList {
+        DomainList::new(self.domain_lists.insert_full(domains.into()).0)
     }
 
     /// The function sort from `args` to `ret`, curried; `ret` itself if there are no `args`.
@@ -398,7 +422,6 @@ impl Arena {
             SortKind::String => f.write_str("String"),
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
             SortKind::Param(n) => write!(f, "@({n})"),
-            SortKind::KParam { index, .. } => write!(f, "%({index})"),
             SortKind::Infer(InferVar(n)) => write!(f, "?{n}"),
             SortKind::App { ctor, args } => self.fmt_app(f, ctor, args),
             SortKind::Func { arg, ret } => {
@@ -406,13 +429,14 @@ impl Arena {
                 self.fmt_sort(f, arg)?;
                 self.fmt_func(f, ret)
             }
-            SortKind::Forall { params, body } => self.fmt_forall(f, params, body),
+            SortKind::Forall(b) => self.fmt_forall(f, b),
         }
     }
 
-    /// Writes the polymorphic sort over `params` parameters whose body is `body`: `(func n (args..) ret)`.
-    fn fmt_forall(&self, f: &mut fmt::Formatter<'_>, params: u32, body: Sort) -> fmt::Result {
-        match self.sort_kind(body) {
+    /// Writes the polymorphic sort `b`: `(func n (args..) ret)`.
+    fn fmt_forall(&self, f: &mut fmt::Formatter<'_>, b: Binder<Sort>) -> fmt::Result {
+        let params = self.param_count(b.params);
+        match self.sort_kind(b.value) {
             SortKind::Func { arg, ret } => {
                 write!(f, "(func {params} (")?;
                 self.fmt_sort(f, arg)?;
@@ -420,7 +444,7 @@ impl Arena {
             }
             _ => {
                 write!(f, "(func {params} () ")?;
-                self.fmt_sort(f, body)?;
+                self.fmt_sort(f, b.value)?;
                 f.write_str(")")
             }
         }

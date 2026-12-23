@@ -114,8 +114,10 @@ impl ItemCx<'_> {
     /// The check step for a kvar application, whose arguments are at the sorts of the kvar's declaration, at an
     /// instance of its sort parameters to infer.
     fn check_kvar_app(&mut self, app: &KVarApp) -> Result<()> {
-        let kvar = self.resolve_kvar(app.kvar)?;
-        let declared = self.cstr.kvar(kvar).sorts.clone();
+        self.resolve_kvar(app.kvar)?;
+        let sig = self.kvar_sig(app.kvar.name);
+        let declared = sig.value.clone();
+        let params = self.param_count(sig.params);
         if declared.len() != app.args.len() {
             let found = app.args.len();
             let msg = format!(
@@ -125,32 +127,16 @@ impl ItemCx<'_> {
             );
             return Err(Error::new(app.span, msg));
         }
-        let inst = self.fresh_vars(self.kvar_sort_params(&declared));
-        for (e, declared) in app.args.iter().zip(declared) {
-            let sort = self.instantiate_kvar(declared, &inst);
+        let inst = self.fresh_vars(params);
+        for (e, &declared) in app.args.iter().zip(&declared) {
+            let sort = self.substitute(declared, &inst);
             match self.sort_kind(sort) {
-                SortKind::Forall { .. } => self.check_whole(e, sort, declared)?,
+                SortKind::Forall(_) => self.check_whole(e, sort, declared)?,
                 _ => self.check_expect(e, sort)?,
             }
         }
         self.kvar_insts.push_back((inst, app.span));
         Ok(())
-    }
-
-    /// The number of sort parameters of a kvar whose parameters are of `sorts`: each is in some sort.
-    fn kvar_sort_params(&self, sorts: &[Sort]) -> u32 {
-        let max = sorts.iter().filter_map(|&sort| self.max_kparam(sort)).max();
-        max.map_or(0, |n| n + 1)
-    }
-
-    /// The largest `n` of the sort parameters `%(n)` of a kvar in `sort`, if any.
-    fn max_kparam(&self, sort: Sort) -> Option<u32> {
-        match self.sort_kind(sort) {
-            SortKind::KParam { index, .. } => Some(index),
-            _ => (self.children(sort).into_iter())
-                .filter_map(|child| self.max_kparam(child))
-                .max(),
-        }
     }
 
     /// The check step for `e`, an argument of a kvar at the polymorphic sort `sort`, the sort `declared` of the

@@ -50,10 +50,10 @@ pub trait Lang {
     /// A variable, as bound by a `forall` of the constraint. The `forall`s of a constraint bind distinct
     /// variables, so a variable names its `forall` wherever it is used.
     type Var: Clone + Eq + Hash + Debug;
-    /// The name of a kvar.
+    /// The name of a kvar, which identifies it: the core asks about a kvar's parameters by its name
+    /// ([`Lang::is_func_param`], [`Qualifier::match_param`]).
     type KVar: Debug;
-    /// The sort of a binder or of an argument of a kvar, possibly polymorphic: over sort parameters, which each use of
-    /// a binder instantiates.
+    /// The sort of a binder, possibly polymorphic: over sort parameters, which each use of the binder instantiates.
     type Scheme: Debug;
     /// The instance of a kvar application: what the sort parameters of its kvar, if it has any, are instantiated
     /// at. The core passes it on to the client, with the application's arguments, and compares the instances of a
@@ -69,9 +69,9 @@ pub trait Lang {
     /// Checks whether the expression `e` is a variable. If it is, returns it.
     fn as_var(&self, e: &Self::Expr) -> Option<Self::Var>;
 
-    /// Checks whether `s` is a function sort. Qualifier parameters take function-sorted arguments only if
-    /// higher-order qualifiers are allowed.
-    fn is_func_sort(&self, s: &Self::Scheme) -> bool;
+    /// Checks whether the parameter `i` of the kvar named `kvar` is of a function sort. Qualifier parameters take
+    /// function-sorted arguments only if higher-order qualifiers are allowed.
+    fn is_func_param(&self, kvar: &Self::KVar, i: usize) -> bool;
 
     /// Checks whether the predicate `e` is trivially true, such as `true` itself. A concrete head that is trivially
     /// true needs no kvar solved, so it keeps none live ([`Dep::prune`]). Answering `false` is always sound.

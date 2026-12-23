@@ -258,9 +258,8 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         sorts.iter().map(|&s| self.encode_sort(s, cx)).collect()
     }
 
-    /// Encodes `s`, with its sort parameters `@(n)` instantiated at `inst`; or, if it is the sort of a kvar's
-    /// parameter, with the kvar's sort parameters `%(n)` instantiated at `inst`: a sort with both is a polymorphic
-    /// one, never encoded.
+    /// Encodes `s`, with the parameters `@(n)` of the binder around it instantiated at `inst`: the sort parameters of
+    /// a qualifier, or, in the sort of a kvar's parameter, of the kvar. A polymorphic sort is never encoded.
     fn sort_at(&mut self, s: Sort, inst: &[C::Sort], cx: &mut C) -> Result<C::Sort, EncodeError> {
         let arena = self.arena;
         Ok(match arena.sort_kind(s) {
@@ -269,11 +268,11 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             SortKind::BitVec(n) => cx.bitvec_sort(bitvec_width(n))?,
             SortKind::Real => cx.real_sort()?,
             SortKind::String => cx.string_sort()?,
-            SortKind::Forall { .. } => {
+            SortKind::Forall(_) => {
                 unreachable!("a polymorphic sort is the sort of a name, never inside one")
             }
             SortKind::Infer(_) => unreachable!("elaboration resolves inference variables"),
-            SortKind::Param(n) | SortKind::KParam { index: n, .. } => match inst.get(n as usize) {
+            SortKind::Param(n) => match inst.get(n as usize) {
                 Some(&s) => s,
                 None => return Err(EncodeError::UnboundSortParam(n)),
             },
@@ -327,10 +326,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             SortKind::String => FieldSort::String,
             SortKind::Param(n) => FieldSort::Param(n),
             SortKind::Infer(_) => unreachable!("elaboration resolves inference variables"),
-            SortKind::KParam { .. } => {
-                unreachable!("a kvar's sort parameter is only in the kvar's sorts")
-            }
-            SortKind::Forall { .. } => {
+            SortKind::Forall(_) => {
                 unreachable!("a polymorphic sort is the sort of a name, never inside one")
             }
             SortKind::Func { arg, ret } => {
@@ -926,14 +922,13 @@ impl Arena {
                 self.datatypes_in(arg, out);
                 self.datatypes_in(ret, out);
             }
-            SortKind::Forall { body, .. } => self.datatypes_in(body, out),
+            SortKind::Forall(b) => self.datatypes_in(b.value, out),
             SortKind::Int
             | SortKind::Bool
             | SortKind::Real
             | SortKind::String
             | SortKind::BitVec(_)
             | SortKind::Param(_)
-            | SortKind::KParam { .. }
             | SortKind::Infer(_) => {}
         }
     }

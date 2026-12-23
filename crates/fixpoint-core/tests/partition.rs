@@ -22,7 +22,7 @@ fn constraint(n: usize, cuts: &[usize], heads: &[HeadSpec]) -> Constraint<S> {
             let cut = cuts.contains(&i);
             b.declare_kvar(KVarDecl {
                 name: "k",
-                sorts: vec![],
+                arity: 0,
                 self_args: 0,
                 cut,
             })

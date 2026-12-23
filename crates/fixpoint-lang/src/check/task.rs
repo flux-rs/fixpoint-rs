@@ -17,8 +17,8 @@ use indexmap::IndexMap;
 
 use super::{Context, ItemCx, sanitize};
 use crate::ir::{
-    self, Axiom, DataCtor, DefineFun, Field, Global, GlobalId, GlobalKind, LocalVar, QualParam,
-    Qualifier, Sort, SortCtorKind,
+    self, Axiom, Binder, DataCtor, DefineFun, Domain, Field, Global, GlobalId, GlobalKind,
+    LocalVar, QualParam, Qualifier, Sort, SortCtorKind,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, Ident, Item, ItemKind, Result, Span, Task};
@@ -178,7 +178,7 @@ impl Context {
         let global = self.global(g);
         let problem = if global.kind != GlobalKind::Constant {
             "is not declared by `declare-const`"
-        } else if matches!(self.sort_kind(global.sort), ir::SortKind::Forall { .. }) {
+        } else if matches!(self.sort_kind(global.sort), ir::SortKind::Forall(_)) {
             "is polymorphic"
         } else if matches!(self.sort_kind(global.sort), ir::SortKind::Func { .. }) {
             "is a function"
@@ -191,7 +191,7 @@ impl Context {
 
     /// Declares the constant `c`, a global of `kind`.
     fn declare_constant(&mut self, c: &syntax::ConstDecl, kind: GlobalKind) -> Result<()> {
-        let sort = self.lower_scheme(&c.sort)?;
+        let sort = self.lower_scheme(&c.sort, 0)?;
         self.declare_global(c.name, sort, kind)
     }
 
@@ -215,10 +215,13 @@ impl Context {
         Ok(self.func(&params, ret))
     }
 
-    /// Declares the kvar `k`.
+    /// Declares the kvar `k`: its signature in the arena, and the kvar in the constraint. Its sort parameters are
+    /// the parameters of a binder around the sorts of its parameters, of any domain until its applications are
+    /// elaborated ([`Context::finish_kvar_insts`]).
     fn declare_kvar(&mut self, k: &syntax::KVarDecl) -> Result<()> {
-        let sorts = k.sorts.iter().map(|sort| self.lower_scheme(sort));
-        let sorts = sorts.collect::<Result<_>>()?;
+        let params = u32::try_from(k.sort_params.len()).expect("fewer than 2^32 sort parameters");
+        let sorts = k.sorts.iter().map(|sort| self.lower_scheme(sort, params));
+        let sorts: Box<[Sort]> = sorts.collect::<Result<_>>()?;
         let name = k.name.name;
         let Entry::Vacant(entry) = self.kvar_names.entry(name) else {
             let msg = format!("the kvar `${}` is declared twice", k.name);
@@ -226,11 +229,14 @@ impl Context {
         };
         let kvar = core::KVarDecl {
             name,
-            sorts,
+            arity: sorts.len(),
             self_args: k.self_args,
             cut: false,
         };
         entry.insert(self.cstr.declare_kvar(kvar));
+        let params = self.mk_domains(&vec![Domain::Any; k.sort_params.len()]);
+        let value = sorts;
+        self.declare_kvar_sig(name, Binder { params, value });
         Ok(())
     }
 
@@ -239,11 +245,9 @@ impl Context {
     /// instantiates stays [`Domain::Any`].
     fn finish_kvar_insts(&mut self) {
         for (kvar, insts) in mem::take(&mut self.kvar_instances) {
-            let sorts = self.cstr.kvar(kvar).sorts.clone();
-            let sorts = (sorts.into_iter())
-                .map(|sort| self.with_kparam_domains(sort, &insts.domains))
-                .collect();
-            self.cstr.kvar_mut(kvar).sorts = sorts;
+            let name = self.cstr.kvar(kvar).name;
+            let params = self.mk_domains(&insts.domains);
+            self.set_kvar_params(name, params);
         }
     }
 

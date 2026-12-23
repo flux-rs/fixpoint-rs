@@ -80,8 +80,10 @@ This is the most important interface. Two traits describe the client's expressio
 algorithms take a value of each alongside the `Constraint<L>`:
 
 - **`Lang`** describes what a constraint holds: its associated types, and the little the core needs to look at
-  without encoding (`as_var`, `is_func_sort`, the qualifiers' `match_param`). It is implemented by whatever the
-  client needs to look inside its expressions: the lang implements it on its `Arena`.
+  without encoding (`as_var`, `is_func_param`, the qualifiers' `match_param`). It is implemented by whatever the
+  client needs to look inside its expressions: the lang implements it on its `Arena`. The core knows a kvar's
+  parameters only by their number: it asks about them by the kvar's name and a position, and the client keeps their
+  sorts.
 - **`Encoder<L, C>`** encodes into the backend `C: SmtContext` (S1, S4, S5). It is a separate value because it keeps
   what the client's declarations returned in `C` (a `C::Fun` per global, a `C::SortCtor` per datatype, a `C::Def`
   per definition). That depends on the backend, so it can't live in a `Lang` value: the constraint's type fixes
@@ -147,8 +149,10 @@ parameters would nest in those of the enclosing qualifier, which sorts can't exp
 only place a polymorphic sort nests.
 
 A kvar may have sort parameters, `(var $k (par (T..) (sort..)))`, as LF's kvar applications instantiate type
-variables (`$k[@t:=s]`). They are `SortKind::KParam`, a leaf distinct from `Param`, so a polymorphic parameter
-`(func 1 (@(0)) T)` mentions both without the indices clashing. Each application instantiates them with fresh
+variables (`$k[@t:=s]`). The kvar's signature is a `Binder` of them, with a domain each, over the sorts of its
+parameters, which the arena keeps by the kvar's name. Sort parameters are de Bruijn indices from the innermost
+binder, so in a polymorphic parameter `(func 1 (@(0)) T)` the sort's own parameter is `@(0)` and `T` is `@(1)`;
+a `SortKind::Forall` is a `Binder` too. Each application instantiates them with fresh
 inference variables, which its arguments bind, and the `KVarApp` records the instance (`Lang::Inst`). An argument
 passed whole unifies with the parameter's polymorphic sort by pairing the parameters of both, and an inference
 variable can't be bound to a sort that mentions them, so `T` never stands for `@(0)`. Once the constraint is

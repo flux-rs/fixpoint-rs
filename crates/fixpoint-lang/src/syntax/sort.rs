@@ -29,13 +29,11 @@ pub enum SortKind {
     Real,
     /// `String`.
     String,
-    /// A sort parameter `@(n)`: the `n`th parameter of the enclosing polymorphic sort, qualifier or datatype. In a
-    /// datatype or qualifier, the parser makes them from the names of the parameters, which `par` declares.
+    /// A sort parameter `@(n)`: the `n`th parameter of the enclosing polymorphic sort, qualifier, datatype or kvar,
+    /// numbered from the innermost (de Bruijn). The parser makes them from the names of the parameters of a
+    /// datatype, qualifier or kvar, which `par` declares: inside a polymorphic sort of `n` parameters, a kvar's sort
+    /// parameter `i` is `@(n + i)`.
     Param(u32),
-    /// The `n`th sort parameter of a kvar, which `par` declares: the parser makes them from their names in the sorts
-    /// of the kvar's parameters. Unlike `@(n)` there, which is a parameter of the polymorphic sort around it, it
-    /// stands for the sort that each application of the kvar instantiates it at.
-    KParam(u32),
     /// `(func params (args..) ret)`: a function from `args` to `ret`, polymorphic in the sort parameters
     /// `@(0)..@(params - 1)`. With no `args`, a polymorphic constant of sort `ret`.
     Func {
@@ -144,33 +142,30 @@ impl<'a> Parser<'a> {
 }
 
 impl Sort {
-    /// The sort written with the sort parameter `@(i)` as `params[i]`, as in the fields of a datatype, whose
-    /// parameters are named, and a kvar's sort parameter `n` as `kparams[n]`; a parameter past `params` is written
-    /// `@(i)`, and a kvar's sort parameter past `kparams` `%(n)`.
-    pub fn display_with<'s>(
-        &'s self,
-        params: &'s [Ident],
-        kparams: &'s [Ident],
-    ) -> impl fmt::Display + 's {
+    /// The sort written with the parameter `i` of the binder around it as `params[i]`, as in the fields of a
+    /// datatype or the sorts of a kvar's parameters, whose sort parameters are named; any other `@(n)` is written as
+    /// is.
+    pub fn display_with<'s>(&'s self, params: &'s [Ident]) -> impl fmt::Display + 's {
+        self.display_at(params, 0)
+    }
+
+    /// [`Sort::display_with`] of the sort inside `depth` parameters of polymorphic sorts around it.
+    fn display_at<'s>(&'s self, params: &'s [Ident], depth: u32) -> impl fmt::Display + 's {
         fmt::from_fn(move |f| match &self.kind {
             SortKind::Int => f.write_str("Int"),
             SortKind::Bool => f.write_str("Bool"),
             SortKind::Real => f.write_str("Real"),
             SortKind::String => f.write_str("String"),
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
-            SortKind::Param(n) => match params.get(*n as usize) {
+            SortKind::Param(n) => match n.checked_sub(depth).and_then(|i| params.get(i as usize)) {
                 Some(param) => write!(f, "{param}"),
                 None => write!(f, "@({n})"),
-            },
-            SortKind::KParam(n) => match kparams.get(*n as usize) {
-                Some(param) => write!(f, "{param}"),
-                None => write!(f, "%({n})"),
             },
             SortKind::App(ctor, args) if args.is_empty() => write!(f, "{ctor}"),
             SortKind::App(ctor, args) => {
                 write!(f, "({ctor}")?;
                 args.iter()
-                    .try_for_each(|arg| write!(f, " {}", arg.display_with(params, kparams)))?;
+                    .try_for_each(|arg| write!(f, " {}", arg.display_at(params, depth)))?;
                 f.write_str(")")
             }
             SortKind::Func {
@@ -178,12 +173,13 @@ impl Sort {
                 args,
                 ret,
             } => {
+                let depth = depth.saturating_add(*n);
                 write!(f, "(func {n} (")?;
                 for (i, arg) in args.iter().enumerate() {
                     let sep = if i > 0 { " " } else { "" };
-                    write!(f, "{sep}{}", arg.display_with(params, kparams))?;
+                    write!(f, "{sep}{}", arg.display_at(params, depth))?;
                 }
-                write!(f, ") {})", ret.display_with(params, kparams))
+                write!(f, ") {})", ret.display_at(params, depth))
             }
         })
     }
@@ -191,7 +187,7 @@ impl Sort {
 
 impl fmt::Display for Sort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.display_with(&[], &[]))
+        write!(f, "{}", self.display_with(&[]))
     }
 }
 

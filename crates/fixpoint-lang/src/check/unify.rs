@@ -17,7 +17,7 @@
 use ena::unify::{UnifyKey, UnifyValue};
 
 use super::{Context, ItemCx};
-use crate::ir::{Domain, InferVar, Sort, SortKind};
+use crate::ir::{Binder, Domain, InferVar, Sort, SortKind};
 use crate::syntax::{Error, Result, Span};
 
 /// Why a step of unification failed.
@@ -82,51 +82,41 @@ impl UnifyValue for VarValue {
 }
 
 impl Context {
-    /// The body of the polymorphic sort `sort` with `@(i)` replaced by `args[i]`: with [`ItemCx::fresh_vars`], an
-    /// instance to infer. Parameters past the end of `args` stay. A sort that isn't polymorphic is its own instance.
+    /// The body of the polymorphic sort `sort` with its parameters replaced by `args` ([`Context::substitute`]):
+    /// with [`ItemCx::fresh_vars`], an instance to infer. A sort that isn't polymorphic is its own instance.
     pub fn instantiate(&mut self, sort: Sort, args: &[Sort]) -> Sort {
         let (_, body) = self.split_forall(sort);
         self.substitute(body, args)
     }
 
-    /// `sort` with `@(i)` replaced by `args[i]`.
+    /// `sort`, under a binder whose parameters are replaced by `args`: `@(i)` by `args[i]`, and inside the
+    /// polymorphic sorts of `sort`, numbered past their own parameters. Parameters past the end of `args` stay. The
+    /// `args` mention no parameters, so they are the same at any depth: instantiating a binder is the same for a
+    /// constant, a `forall`'s variable or a kvar.
     pub fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
-        if let SortKind::Param(i) = self.sort_kind(sort)
-            && let Some(&arg) = args.get(i as usize)
-        {
-            return arg;
-        }
-        let children = self.children(sort);
-        let children: Vec<Sort> = (children.into_iter())
-            .map(|child| self.substitute(child, args))
-            .collect();
-        self.with_children(sort, &children)
+        self.substitute_at(sort, 0, args)
     }
 
-    /// The sort `sort` of a kvar's parameter with each sort parameter `%(i)` of the kvar's in `domains[i]`.
-    pub(crate) fn with_kparam_domains(&mut self, sort: Sort, domains: &[Domain]) -> Sort {
-        if let SortKind::KParam { index, .. } = self.sort_kind(sort) {
-            let domain = domains[index as usize];
-            return self.mk(SortKind::KParam { index, domain });
+    /// [`Context::substitute`] of `sort`, inside polymorphic sorts of `depth` parameters in all, between it and the
+    /// binder being instantiated.
+    fn substitute_at(&mut self, sort: Sort, depth: u32, args: &[Sort]) -> Sort {
+        match self.sort_kind(sort) {
+            SortKind::Param(i) if i >= depth => {
+                args.get((i - depth) as usize).copied().unwrap_or(sort)
+            }
+            SortKind::Forall(b) => {
+                let depth = depth + self.param_count(b.params);
+                let value = self.substitute_at(b.value, depth, args);
+                self.mk(SortKind::Forall(Binder { value, ..b }))
+            }
+            _ => {
+                let children = self.children(sort);
+                let children: Vec<Sort> = (children.into_iter())
+                    .map(|child| self.substitute_at(child, depth, args))
+                    .collect();
+                self.with_children(sort, &children)
+            }
         }
-        let children = self.children(sort);
-        let children: Vec<Sort> = (children.into_iter())
-            .map(|child| self.with_kparam_domains(child, domains))
-            .collect();
-        self.with_children(sort, &children)
-    }
-
-    /// The sort `sort` of a kvar's parameter with the kvar's sort parameter `%(i)` replaced by `args[i]`, inside a
-    /// polymorphic sort too: the sort of the parameter at an application whose instance is `args`.
-    pub fn instantiate_kvar(&mut self, sort: Sort, args: &[Sort]) -> Sort {
-        if let SortKind::KParam { index, .. } = self.sort_kind(sort) {
-            return args[index as usize];
-        }
-        let children = self.children(sort);
-        let children: Vec<Sort> = (children.into_iter())
-            .map(|child| self.instantiate_kvar(child, args))
-            .collect();
-        self.with_children(sort, &children)
     }
 }
 

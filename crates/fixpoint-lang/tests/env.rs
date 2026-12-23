@@ -25,7 +25,7 @@ fn lower(cx: &mut Context, src: &str, params: u32) -> Result<String, String> {
 }
 
 fn scheme(cx: &mut Context, src: &str) -> Sort {
-    cx.lower_scheme(&parse(src)).unwrap()
+    cx.lower_scheme(&parse(src), 0).unwrap()
 }
 
 fn declare(cx: &mut Context, name: &str, kind: SortCtorKind) -> SortCtor {
@@ -161,7 +161,7 @@ fn lowers_schemes() {
     let s = scheme(&mut cx, "(Vec int)");
     assert_eq!(cx.split_forall(s).0, 0);
     let src = "(func 1 (@(1)) int)";
-    let err = cx.lower_scheme(&parse(src)).unwrap_err();
+    let err = cx.lower_scheme(&parse(src), 0).unwrap_err();
     assert_eq!(
         err.display(src).to_string(),
         "1:10: `@(1)` is out of range: the number of sort parameters is 1"

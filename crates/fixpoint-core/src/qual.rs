@@ -1,7 +1,7 @@
 //! Qualifiers and the candidates they give each cut kvar (PLAN 1.8).
 //!
 //! A qualifier is a predicate over positional parameters. The core only knows how many parameters it has, and asks
-//! the client whether a parameter can take an argument of a given sort ([`Qualifier::match_param`]). What matching
+//! the client whether a parameter can take a given argument of a kvar ([`Qualifier::match_param`]). What matching
 //! binds, such as the sort parameters of a polymorphic qualifier, is the client's: the core starts it with
 //! [`Qualifier::empty_subst`], threads it from one parameter to the next, and stores it in the candidate.
 //!
@@ -36,9 +36,16 @@ pub trait Qualifier<L: Lang + ?Sized>: Debug {
     /// Returns a substitution that binds nothing, to start matching the parameters.
     fn empty_subst(&self) -> Self::Subst;
 
-    /// Checks whether parameter `i` can take an argument of sort `s`, given what earlier parameters bound in `su`.
-    /// If it can, records what it binds in `su`.
-    fn match_param(&self, lang: &L, i: usize, s: &L::Scheme, su: &mut Self::Subst) -> bool;
+    /// Checks whether parameter `i` can take the argument `j` of the kvar named `kvar`, given what earlier
+    /// parameters bound in `su`. If it can, records what it binds in `su`.
+    fn match_param(
+        &self,
+        lang: &L,
+        i: usize,
+        kvar: &L::KVar,
+        j: usize,
+        su: &mut Self::Subst,
+    ) -> bool;
 }
 
 /// What matching the parameters of `L`'s qualifiers binds.
@@ -72,8 +79,8 @@ pub fn candidates<L: Lang>(
         return vec![Candidate::False];
     }
     // The positions of the arguments a parameter may take.
-    let usable: Vec<usize> = (0..decl.sorts.len())
-        .filter(|&i| higher_order || !lang.is_func_sort(&decl.sorts[i]))
+    let usable: Vec<usize> = (0..decl.arity)
+        .filter(|&i| higher_order || !lang.is_func_param(&decl.name, i))
         .collect();
     let mut out = Vec::new();
     for (q, qual) in quals.iter().enumerate() {
@@ -89,7 +96,7 @@ pub fn candidates<L: Lang>(
         };
         for &first in usable.iter().filter(|&&i| i < decl.self_args) {
             let mut su = qual.empty_subst();
-            if !qual.match_param(lang, 0, &decl.sorts[first], &mut su) {
+            if !qual.match_param(lang, 0, &decl.name, first, &mut su) {
                 continue;
             }
             search.args.push(first as u32);
@@ -134,7 +141,7 @@ impl<L: Lang> Search<'_, L> {
             let mut su = su.clone();
             if self
                 .qual
-                .match_param(self.lang, i, &self.decl.sorts[j], &mut su)
+                .match_param(self.lang, i, &self.decl.name, j, &mut su)
             {
                 self.args.push(j as u32);
                 self.rest(i + 1, first, su, emit);

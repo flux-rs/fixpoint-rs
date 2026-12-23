@@ -13,7 +13,7 @@ use common::S;
 fn kvar(b: &mut Builder<S>, arity: usize) -> KVarId {
     b.declare_kvar(KVarDecl {
         name: "k",
-        sorts: vec!["Int"; arity],
+        arity,
         self_args: arity.min(1),
         cut: false,
     })
@@ -61,7 +61,7 @@ fn example(head: &[&'static str], guard: &[&'static str]) -> (Constraint<S>, [Cs
 
 /// Returns `ρ(k)` and the names of the shared binders, innermost first.
 fn scope(c: &Constraint<S>, k: KVarId, padding: Padding) -> (Option<CstrId>, Vec<&'static str>) {
-    let scope = Scope::new(&S, c, &Dep::new(c), padding);
+    let scope = Scope::new(&S::default(), c, &Dep::new(c), padding);
     let shared = scope.shared(c, k).map(|b| c.binder(b).var).collect();
     (scope.node(k), shared)
 }

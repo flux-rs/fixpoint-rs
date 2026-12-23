@@ -8,10 +8,16 @@ use super::*;
 use crate::test_lang::{Q, S};
 use crate::{Binder, Builder, KVarApp, KVarDecl};
 
-fn kvar(b: &mut Builder<S>, sorts: &[&'static str], self_args: usize, cut: bool) -> KVarId {
+fn kvar(
+    b: &mut Builder<S>,
+    name: &'static str,
+    arity: usize,
+    self_args: usize,
+    cut: bool,
+) -> KVarId {
     b.declare_kvar(KVarDecl {
-        name: "k",
-        sorts: sorts.to_vec(),
+        name,
+        arity,
         self_args,
         cut,
     })
@@ -38,11 +44,12 @@ fn candidates(
     higher_order: bool,
 ) -> Vec<Option<(usize, Vec<u32>)>> {
     let mut b = Builder::<S>::new();
-    let k = kvar(&mut b, sorts, self_args, true);
+    let k = kvar(&mut b, "k", sorts.len(), self_args, true);
     let root = b.head(Pred::Expr("true"), "").unwrap();
     let c = b.finish(root).unwrap();
     let partition = Partition::new(&c, &Dep::new(&c), true);
-    let assignment = Assignment::new(&S, &c, &partition, quals, higher_order);
+    let lang = S::with_kvars(&[("k", sorts)]);
+    let assignment = Assignment::new(&lang, &c, &partition, quals, higher_order);
     assignment
         .candidates(k)
         .iter()
@@ -154,9 +161,9 @@ fn iterate_script(
 /// with the cut kvars `c` and `d`, and two candidates each.
 fn example() -> (Constraint<S>, KVarId, KVarId) {
     let mut b = Builder::<S>::new();
-    let c = kvar(&mut b, &["Int"], 1, true);
-    let a = kvar(&mut b, &["Int"], 1, false);
-    let d = kvar(&mut b, &["Int"], 1, true);
+    let c = kvar(&mut b, "c", 1, 1, true);
+    let a = kvar(&mut b, "a", 1, 1, false);
+    let d = kvar(&mut b, "d", 1, 1, true);
     let h0 = b.head(app(c, &["x"]), "").unwrap();
     let h1 = b.head(app(c, &["y"]), "").unwrap();
     let i1 = b.implies(vec![app(c, &["y"])], h1).unwrap();
@@ -184,7 +191,8 @@ fn run<F: FnMut(usize, usize) -> Vec<usize>>(
     let (cstr, c, d) = example();
     let partition = Partition::new(&cstr, &Dep::new(&cstr), true);
     let quals = [Q(vec!["Int"]), Q(vec!["Int"])];
-    let mut assignment = Assignment::new(&S, &cstr, &partition, &quals, false);
+    let lang = S::with_kvars(&[("c", &["Int"]), ("a", &["Int"]), ("d", &["Int"])]);
+    let mut assignment = Assignment::new(&lang, &cstr, &partition, &quals, false);
     let (result, visits) = iterate_script(&cstr, &mut assignment, script);
     (result, visits, assignment, c, d)
 }
@@ -238,12 +246,13 @@ fn weaken_error() {
 #[test]
 fn false_to_true() {
     let mut b = Builder::<S>::new();
-    let k = kvar(&mut b, &["Int"], 0, true);
+    let k = kvar(&mut b, "k", 1, 0, true);
     let h = b.head(app(k, &["x"]), "").unwrap();
     let root = forall(&mut b, "x", h);
     let cstr = b.finish(root).unwrap();
     let partition = Partition::new(&cstr, &Dep::new(&cstr), true);
-    let mut assignment = Assignment::new(&S, &cstr, &partition, &[Q(vec!["Int"])], false);
+    let lang = S::with_kvars(&[("k", &["Int"])]);
+    let mut assignment = Assignment::new(&lang, &cstr, &partition, &[Q(vec!["Int"])], false);
     assert!(matches!(
         assignment.alive(k).collect::<Vec<_>>()[..],
         [(_, Candidate::False)]

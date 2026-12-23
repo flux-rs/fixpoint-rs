@@ -167,7 +167,7 @@ impl Context {
         match self.sort_kind(sort) {
             SortKind::App { args, .. } => self.args(args).to_vec(),
             SortKind::Func { arg, ret } => vec![arg, ret],
-            SortKind::Forall { body, .. } => vec![body],
+            SortKind::Forall(b) => vec![b.value],
             _ => Vec::new(),
         }
     }
@@ -185,7 +185,10 @@ impl Context {
                     ret: *ret,
                 })
             }
-            SortKind::Forall { params, .. } => self.forall(params, children[0]),
+            SortKind::Forall(b) => self.mk(SortKind::Forall(ir::Binder {
+                params: b.params,
+                value: children[0],
+            })),
             _ => sort,
         }
     }

@@ -14,7 +14,7 @@ use common::S;
 fn kvar(b: &mut Builder<S>, name: &'static str, arity: usize, cut: bool) -> KVarId {
     b.declare_kvar(KVarDecl {
         name,
-        sorts: vec!["Int"; arity],
+        arity,
         self_args: arity.min(1),
         cut,
     })
@@ -63,7 +63,7 @@ fn solution(
 ) -> Option<(Vec<String>, Vec<&'static str>)> {
     let dep = Dep::new(c);
     let partition = Partition::new(c, &dep, true);
-    let scope = Scope::new(&S, c, &dep, padding);
+    let scope = Scope::new(&S::default(), c, &dep, padding);
     let solutions = AcyclicSolutions::new(c, &dep, &partition, &scope);
     let cubes = solutions
         .solution(k)?

@@ -47,7 +47,8 @@ mod theory;
 pub use encode::{ArenaEncoder, EncodeError};
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
 pub use sort::{
-    Domain, InferVar, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind, SortList, SortSubst,
+    Binder, Domain, DomainList, InferVar, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind,
+    SortList, SortSubst,
 };
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
 pub use theory::{Indexed, TheoryFun};
@@ -73,8 +74,9 @@ newtype_index! {
 }
 
 /// The built-in language, as [`fixpoint_core`] sees it: constraints over the expressions of the arena, whose
-/// variables are the arena's free variables. The sort of a `forall`'s variable or of a kvar's parameter may be
-/// polymorphic ([`SortKind::Forall`]).
+/// variables are the arena's free variables. The sort of a `forall`'s variable may be polymorphic
+/// ([`SortKind::Forall`]), and so may the sort of a kvar's parameter, which the arena knows by the kvar's name
+/// ([`Arena::kvar_sig`]).
 impl core::Lang for Arena {
     type Var = VarId;
     type KVar = Symbol;
@@ -91,8 +93,8 @@ impl core::Lang for Arena {
         }
     }
 
-    fn is_func_sort(&self, s: &Sort) -> bool {
-        let (_, body) = self.split_forall(*s);
+    fn is_func_param(&self, kvar: &Symbol, i: usize) -> bool {
+        let (_, body) = self.split_forall(self.kvar_sig(*kvar).value[i]);
         matches!(self.sort_kind(body), SortKind::Func { .. })
     }
 
@@ -118,12 +120,35 @@ impl core::Qualifier<Arena> for Qualifier {
         SortSubst::new(self.sort_params.len())
     }
 
-    /// A polymorphic kvar parameter matches no qualifier parameter: a qualifier's sort parameters stand for sorts,
-    /// not for sorts over parameters of their own.
-    fn match_param(&self, arena: &Arena, i: usize, s: &Sort, su: &mut SortSubst) -> bool {
+    fn match_param(
+        &self,
+        arena: &Arena,
+        i: usize,
+        kvar: &Symbol,
+        j: usize,
+        su: &mut SortSubst,
+    ) -> bool {
+        let sig = arena.kvar_sig(*kvar);
+        self.match_sort(arena, i, sig.value[j], arena.domains(sig.params), su)
+    }
+}
+
+impl Qualifier {
+    /// Checks whether parameter `i` can take an argument of sort `s`, the sort of a kvar's parameter whose sort
+    /// parameters are in `kvar_domains`, given what earlier parameters bound in `su`. If it can, records what it
+    /// binds in `su`. A polymorphic `s` matches no qualifier parameter: a qualifier's sort parameters stand for
+    /// sorts, not for sorts over parameters of their own.
+    pub fn match_sort(
+        &self,
+        arena: &Arena,
+        i: usize,
+        s: Sort,
+        kvar_domains: &[Domain],
+        su: &mut SortSubst,
+    ) -> bool {
         let param = self.params[i].binder.sort;
-        let polymorphic = matches!(arena.sort_kind(*s), SortKind::Forall { .. });
-        !polymorphic && arena.match_sort(param, *s, &self.sort_params, su)
+        let polymorphic = matches!(arena.sort_kind(s), SortKind::Forall(_));
+        !polymorphic && arena.match_sort(param, s, &self.sort_params, kvar_domains, su)
     }
 }
 
@@ -288,6 +313,8 @@ pub struct Arena {
     sort_kinds: IndexSet<SortKind, FxBuildHasher>,
     /// The lists of sorts: [`SortList`] `n` is the `n`th.
     sort_lists: IndexSet<Box<[Sort]>, FxBuildHasher>,
+    /// The lists of domains, hash-consed: [`DomainList`] `n` is the `n`th.
+    domain_lists: IndexSet<Box<[Domain]>, FxBuildHasher>,
     /// The sort constructors.
     sort_ctors: IndexVec<SortCtor, SortCtorDecl>,
     /// The globals.
@@ -308,6 +335,8 @@ pub struct Arena {
     inst_sorts: Pool<Sort>,
     /// The free variables: the variables of the constraint's `forall`s.
     vars: IndexVec<VarId, FreeVar>,
+    /// The signature of each kvar, by name: its sort parameters, bound over the sorts of its parameters.
+    kvars: FxHashMap<Symbol, Binder<Box<[Sort]>>>,
 }
 
 impl Default for Arena {
@@ -322,6 +351,7 @@ impl Arena {
         let mut arena = Arena {
             sort_kinds: IndexSet::default(),
             sort_lists: IndexSet::default(),
+            domain_lists: IndexSet::default(),
             sort_ctors: IndexVec::new(),
             globals: IndexVec::new(),
             datatypes: FxHashMap::default(),
@@ -332,6 +362,7 @@ impl Arena {
             binders: Pool::new(),
             inst_sorts: Pool::new(),
             vars: IndexVec::new(),
+            kvars: FxHashMap::default(),
         };
         for (sort, kind) in [
             (Sort::INT, SortKind::Int),
@@ -390,6 +421,28 @@ impl Arena {
     /// Adds a free variable.
     pub(crate) fn push_var(&mut self, var: FreeVar) -> VarId {
         self.vars.push(var)
+    }
+
+    /// The signature of the kvar `kvar`, which must be declared: its sort parameters, bound over the sorts of its
+    /// parameters, which mention them as the parameters of a binder around their own polymorphic sorts. Once the
+    /// constraint is elaborated, the domain of each sort parameter is the smallest with the sorts that the kvar's
+    /// applications instantiate it at.
+    pub fn kvar_sig(&self, kvar: Symbol) -> &Binder<Box<[Sort]>> {
+        &self.kvars[&kvar]
+    }
+
+    /// Declares the kvar `kvar`, not declared yet, with the signature `sig`.
+    pub(crate) fn declare_kvar_sig(&mut self, kvar: Symbol, sig: Binder<Box<[Sort]>>) {
+        let old = self.kvars.insert(kvar, sig);
+        debug_assert!(old.is_none(), "a kvar is declared once");
+    }
+
+    /// Sets the domains of the sort parameters of the declared kvar `kvar` to `params`.
+    pub(crate) fn set_kvar_params(&mut self, kvar: Symbol, params: DomainList) {
+        self.kvars
+            .get_mut(&kvar)
+            .expect("the kvar is declared")
+            .params = params;
     }
 
     /// Sets the sort of the free variable `var` to `sort`: its sort resolved, once elaboration has inferred it.

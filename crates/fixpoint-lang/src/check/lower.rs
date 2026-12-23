@@ -12,7 +12,7 @@ use std::ops::Range;
 use fixpoint_data_structures::Idx;
 
 use super::{Context, ItemCx};
-use crate::ir::{Domain, Sort, SortKind};
+use crate::ir::{Sort, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, NodeId, Result, Span};
 
@@ -33,13 +33,14 @@ impl Context {
         self.lower_alone(params, |cx| cx.lower_sort(sort))
     }
 
-    /// The sort of a constant or of a kvar's parameter written `sort`: polymorphic if it is `(func n ..)` with `n`
-    /// parameters, which only its arguments and result may mention.
-    pub fn lower_scheme(&mut self, sort: &syntax::Sort) -> Result<Sort> {
+    /// The sort of a constant or of a kvar's parameter written `sort`, inside a binder of `outer` parameters, the
+    /// sort parameters of the kvar, none for a constant: polymorphic if it is `(func n ..)` with `n` parameters,
+    /// which only its arguments and result may mention, numbered before the `outer` ones.
+    pub fn lower_scheme(&mut self, sort: &syntax::Sort, outer: u32) -> Result<Sort> {
         let syntax::SortKind::Func { params, args, ret } = &sort.kind else {
-            return self.lower_sort(sort, 0);
+            return self.lower_sort(sort, outer);
         };
-        let body = self.lower_alone(*params, |cx| {
+        let body = self.lower_alone(params.saturating_add(outer), |cx| {
             let args = cx.lower_sorts(args)?;
             let ret = cx.lower_sort(ret)?;
             Ok(cx.func(&args, ret))
@@ -101,7 +102,7 @@ impl ItemCx<'_> {
     /// parameters.
     pub(crate) fn lower_binder_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         match sort.kind {
-            syntax::SortKind::Func { params: 1.., .. } => self.cx.lower_scheme(sort),
+            syntax::SortKind::Func { params: 1.., .. } => self.cx.lower_scheme(sort, 0),
             _ => self.lower_sort(sort),
         }
     }
@@ -122,10 +123,6 @@ impl ItemCx<'_> {
             syntax::SortKind::String => Ok(Sort::STRING),
             syntax::SortKind::BitVec(n) => Ok(self.mk(SortKind::BitVec(n))),
             syntax::SortKind::Param(n) if n < params => Ok(self.mk(SortKind::Param(n))),
-            syntax::SortKind::KParam(index) => Ok(self.mk(SortKind::KParam {
-                index,
-                domain: Domain::Any,
-            })),
             syntax::SortKind::Param(n) => {
                 let msg =
                     format!("`@({n})` is out of range: the number of sort parameters is {params}");

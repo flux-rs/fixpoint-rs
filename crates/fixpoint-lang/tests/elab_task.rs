@@ -191,7 +191,7 @@ fn check_candidates(task: &Task) {
             assert!(args[1..].iter().all(|&a| a != args[0]));
             let mut su = q.empty_subst();
             for (i, &a) in args.iter().enumerate() {
-                assert!(q.match_param(&task.arena, i, &decl.sorts[a as usize], &mut su));
+                assert!(q.match_param(&task.arena, i, &decl.name, a as usize, &mut su));
             }
         }
     }
@@ -241,10 +241,10 @@ fn polymorphic_kvar_param() {
         "(tag ($k f 1) _) (tag ($k id (apply f[Int] 2)) _))))",
     );
     assert_eq!(printed, expected);
-    let k = c.kvar(KVarId::new(0));
+    let k = c.kvar(KVarId::new(0)).name;
     let q = &task.qualifiers[0];
-    assert!(!q.match_param(&task.arena, 0, &k.sorts[0], &mut q.empty_subst()));
-    assert!(q.match_param(&task.arena, 0, &k.sorts[1], &mut q.empty_subst()));
+    assert!(!q.match_param(&task.arena, 0, &k, 0, &mut q.empty_subst()));
+    assert!(q.match_param(&task.arena, 0, &k, 1, &mut q.empty_subst()));
     // The same sort up to the names of its parameters.
     let src = "(declare-sort P 2)
                (var $k ((func 2 (@(1)) (P @(0) @(1)))))
@@ -287,10 +287,14 @@ fn kvar_sort_params() {
         })
         .collect();
     assert_eq!(insts, ["Int", "(L Bool)"]);
-    let sorts: Vec<String> = (c.kvar(KVarId::new(0)).sorts.iter())
-        .map(|&s| task.arena.display_sort(s).to_string())
-        .collect();
-    assert_eq!(sorts, ["%(0)", "(func 1 (@(0)) %(0))"]);
+    let sorts: Vec<String> = (task
+        .arena
+        .kvar_sig(c.kvar(KVarId::new(0)).name)
+        .value
+        .iter())
+    .map(|&s| task.arena.display_sort(s).to_string())
+    .collect();
+    assert_eq!(sorts, ["@(0)", "(func 1 (@(0)) @(1))"]);
     // Each application at its own instance, and its arguments at the same instance.
     let src = "(var $k (par (T) (T T)))
                (constraint (and ($k 1 2) ($k true false)))";
@@ -304,10 +308,10 @@ fn kvar_sort_params() {
 }
 
 /// An argument passed whole is at the kvar's polymorphic parameter's sort for an instance of the kvar's sort
-/// parameters that mentions none of the polymorphic sort's own: `%(0)` can't stand for `@(0)`.
+/// parameters that mentions none of the polymorphic sort's own: `T`, `@(1)` there, can't stand for `@(0)`.
 #[test]
 fn kvar_sort_params_escape() {
-    let msg = "expected a variable of the polymorphic sort `(func 1 (@(0)) %(0))`";
+    let msg = "expected a variable of the polymorphic sort `(func 1 (@(0)) @(1))`";
     let src = "(var $k (par (T) ((func 1 (@(0)) T))))
                (constraint (forall ((g (func 1 (@(0)) @(0)))) ($k g)))";
     assert_eq!(error(src), format!("2:67: {msg}"));
@@ -348,9 +352,9 @@ fn kvar_sort_param_domains() {
 (constraint (forall ((o O)) (and {insts})))"
         );
         let task = elaborate(&src).unwrap_or_else(|e| panic!("{insts}: {e}"));
-        let k = task.constraint.kvar(KVarId::new(0));
+        let k = task.constraint.kvar(KVarId::new(0)).name;
         (task.qualifiers.iter())
-            .map(|q| q.match_param(&task.arena, 0, &k.sorts[0], &mut q.empty_subst()))
+            .map(|q| q.match_param(&task.arena, 0, &k, 0, &mut q.empty_subst()))
             .collect()
     };
     assert_eq!(matches("($k 1) ($k 1.0)"), [true, true, true, false]);
@@ -625,7 +629,8 @@ fn inferred_qualifier_params() {
     };
     let int_bool = task.arena.app(ctor, &[Sort::INT, Sort::BOOL]).unwrap();
     let q = &task.qualifiers[0];
-    let matches = |i: usize, sort: Sort| q.match_param(&task.arena, i, &sort, &mut q.empty_subst());
+    let matches =
+        |i: usize, sort: Sort| q.match_sort(&task.arena, i, sort, &[], &mut q.empty_subst());
     assert!(matches(1, int_bool));
     assert!(!matches(1, Sort::INT));
 }
@@ -636,7 +641,7 @@ fn bounded_qualifier_params() {
     let src = "(qualif Q (par (A) ((v A))) (>= v 0))";
     let task = elaborate(src).unwrap();
     let q = &task.qualifiers[0];
-    let matches = |sort: Sort| q.match_param(&task.arena, 0, &sort, &mut q.empty_subst());
+    let matches = |sort: Sort| q.match_sort(&task.arena, 0, sort, &[], &mut q.empty_subst());
     assert!(matches(Sort::INT));
     assert!(matches(Sort::REAL));
     assert!(!matches(Sort::BOOL));
@@ -693,7 +698,7 @@ fn ordered_qualifier_params() {
     let t = sort("T");
     let u = sort("U");
     let q = &task.qualifiers[0];
-    let matches = |sort: Sort| q.match_param(&task.arena, 0, &sort, &mut q.empty_subst());
+    let matches = |sort: Sort| q.match_sort(&task.arena, 0, sort, &[], &mut q.empty_subst());
     assert!(matches(Sort::INT));
     assert!(matches(Sort::REAL));
     assert!(matches(t));

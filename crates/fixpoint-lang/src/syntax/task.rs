@@ -5,6 +5,7 @@ use std::fmt;
 use std::ops::Range;
 
 use fixpoint_data_structures::Idx;
+use fixpoint_profile::{Level, timer};
 
 use super::constraint::Constraint;
 use super::expr::{Binder, Expr, List, NodeId};
@@ -295,6 +296,7 @@ const USAGE: &[(Symbol, &str)] = &[
 
 /// Reads and parses a task.
 pub fn parse(src: &str) -> Result<Task> {
+    let _t = timer(Level::Phase, "parse");
     Parser::new(&read(src)?).task()
 }
 

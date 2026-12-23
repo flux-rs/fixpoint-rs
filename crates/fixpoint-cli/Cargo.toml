@@ -16,6 +16,7 @@ z3-api = ["fixpoint-smt/z3-api"]
 cvc5-api = ["fixpoint-smt/cvc5-api"]
 
 [dependencies]
+fixpoint-profile.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 fixpoint-data-structures.workspace = true

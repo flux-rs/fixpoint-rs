@@ -12,6 +12,7 @@
 use std::collections::hash_map::Entry;
 
 use fixpoint_core as core;
+use fixpoint_profile::{Level, timer};
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
@@ -28,6 +29,7 @@ impl Context {
     /// Elaborates `task`, stopping at the first error, and returns it with the context's arena. Its constraint is
     /// the conjunction of its `constraint` items.
     pub fn elaborate(mut self, task: &Task) -> Result<ir::Task> {
+        let _t = timer(Level::Phase, "elaborate");
         self.declare_sorts(task)?;
         for item in &task.items {
             self.declare_item(&item.kind)?;

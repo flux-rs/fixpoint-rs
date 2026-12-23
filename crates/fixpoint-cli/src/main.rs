@@ -16,6 +16,7 @@ use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaEncoder, EncodeError, Task};
 use fixpoint_lang::syntax::{self, TaskOption, parse};
+use fixpoint_profile::{Level, Recorder, Timer, enabled, time, timer};
 use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver};
 
 /// Solves the Horn constraints of a task file, and says whether they hold.
@@ -54,6 +55,21 @@ struct Args {
     /// solver's API must be built in, with the feature `z3-api` or `cvc5-api`.
     #[arg(long, conflicts_with_all = ["solver_path", "transcript"])]
     api: bool,
+    /// Times the phases of solving, and prints their times on stderr at the end; with `detail`, also each weakening
+    /// of a head and each query to the solver.
+    #[arg(long, value_enum, value_name = "phases|detail", num_args = 0..=1, require_equals = true)]
+    #[arg(default_missing_value = "phases")]
+    time: Option<TimeLevel>,
+    /// A file that gets the times as JSON, at the level `--time` says, or of the phases without it.
+    #[arg(long, value_name = "PATH")]
+    time_json: Option<PathBuf>,
+}
+
+/// How fine the times of `--time` are.
+#[derive(Clone, Copy, ValueEnum)]
+enum TimeLevel {
+    Phases,
+    Detail,
 }
 
 /// A solver the tool can run.
@@ -69,7 +85,7 @@ fn task_option(name: &'static str) -> impl Fn(&str) -> Result<TaskOption, String
 }
 
 fn main() -> ExitCode {
-    match run(Args::parse()) {
+    match timed(Args::parse()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(err) => {
@@ -77,6 +93,28 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Runs [`run`], timed as `--time` and `--time-json` say, and reports the times.
+fn timed(args: Args) -> Result<bool> {
+    let level = match (args.time, &args.time_json) {
+        (Some(TimeLevel::Phases), _) | (None, Some(_)) => Level::Phase,
+        (Some(TimeLevel::Detail), _) => Level::Detail,
+        (None, None) => return run(args),
+    };
+    let print = args.time.is_some();
+    let json = args.time_json.clone();
+    let recorder = Recorder::install(level, "fixpoint");
+    let safe = run(args);
+    let profile = recorder.finish();
+    if print {
+        eprint!("{profile}");
+    }
+    if let Some(path) = json {
+        std::fs::write(&path, profile.to_json() + "\n")
+            .with_context(|| format!("can't write {}", path.display()))?;
+    }
+    safe
 }
 
 /// Reads the task in `file`, or in stdin without one. Returns the name errors give it, and its text.
@@ -111,6 +149,7 @@ fn run(args: Args) -> Result<bool> {
         task.options.set(o);
     }
     let timeout = args.timeout.map(Duration::from_secs);
+    let start = timer(Level::Phase, "start-solver");
     let failed = match (args.solver, args.api) {
         (solver, false) => {
             let dialect = match solver {
@@ -123,19 +162,19 @@ fn run(args: Args) -> Result<bool> {
                 transcript: args.transcript,
                 ..ProcessConfig::new(dialect)
             };
-            ProcessSolver::new(&config)
+            start_process(&config)
                 .map_err(EncodeError::from)
-                .and_then(|mut s| verify_task(&task, &mut s))
+                .and_then(|s| verify_and_stop(&task, start, s))
         }
         #[cfg(feature = "z3-api")]
         (SolverName::Z3, true) => fixpoint_smt::Z3Cx::with(|cx| {
-            let mut s = fixpoint_smt::Z3Solver::new(cx, timeout)?;
-            verify_task(&task, &mut s)
+            let s = fixpoint_smt::Z3Solver::new(cx, timeout)?;
+            verify_and_stop(&task, start, s)
         }),
         #[cfg(feature = "cvc5-api")]
         (SolverName::Cvc5, true) => fixpoint_smt::Cvc5Cx::with(|cx| {
-            let mut s = fixpoint_smt::Cvc5Solver::new(cx, timeout)?;
-            verify_task(&task, &mut s)
+            let s = fixpoint_smt::Cvc5Solver::new(cx, timeout)?;
+            verify_and_stop(&task, start, s)
         }),
         #[allow(unreachable_patterns)]
         (solver, true) => {
@@ -161,6 +200,29 @@ fn run(args: Args) -> Result<bool> {
         println!("  {tag}");
     }
     Ok(false)
+}
+
+/// Starts the solver process of `config`. When timing, waits until it is ready, so that its start is timed apart
+/// from the first check.
+fn start_process(config: &ProcessConfig) -> Result<ProcessSolver, fixpoint_smt::Error> {
+    let mut solver = ProcessSolver::new(config)?;
+    if enabled(Level::Phase) {
+        solver.wait_ready()?;
+    }
+    Ok(solver)
+}
+
+/// Solves `task` in `solver`, which has nothing declared yet, with [`verify_task`], then stops `solver`. `start`
+/// times the solver's start, and ends here.
+fn verify_and_stop<S: Solver>(
+    task: &Task,
+    start: Timer,
+    mut solver: S,
+) -> Result<Vec<String>, EncodeError> {
+    drop(start);
+    let failed = verify_task(task, &mut solver);
+    time(Level::Phase, "stop-solver", || drop(solver));
+    failed
 }
 
 /// Solves `task` in `solver`, which has nothing declared yet. Returns how each head that doesn't hold is named: by its

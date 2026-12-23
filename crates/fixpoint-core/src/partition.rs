@@ -13,6 +13,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use fixpoint_data_structures::{Idx, IndexVec};
+use fixpoint_profile::{Level, timer};
 
 use crate::scc::Scc;
 use crate::{Constraint, Dep, HeadId, KVarId, Lang, Pred};
@@ -28,6 +29,7 @@ impl Partition {
     /// The partition of the live kvars of `cstr`, whose dependencies are `dep`. A kvar that isn't live is neither cut
     /// nor acyclic. If `eliminate_non_cut` is false, every live kvar is cut.
     pub fn new<L: Lang>(cstr: &Constraint<L>, dep: &Dep, eliminate_non_cut: bool) -> Partition {
+        let _t = timer(Level::Phase, "partition");
         let mut cut: IndexVec<KVarId, bool> = cstr
             .kvars()
             .map(|k| {

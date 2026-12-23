@@ -336,6 +336,7 @@ dependencies = [
  "fixpoint-core",
  "fixpoint-data-structures",
  "fixpoint-lang",
+ "fixpoint-profile",
  "fixpoint-smt",
 ]
 
@@ -344,6 +345,7 @@ name = "fixpoint-core"
 version = "0.1.0"
 dependencies = [
  "fixpoint-data-structures",
+ "fixpoint-profile",
  "fixpoint-smt",
  "proptest",
  "rustc-hash",
@@ -362,11 +364,16 @@ dependencies = [
  "ena",
  "fixpoint-core",
  "fixpoint-data-structures",
+ "fixpoint-profile",
  "fixpoint-smt",
  "indexmap",
  "proptest",
  "rustc-hash",
 ]
+
+[[package]]
+name = "fixpoint-profile"
+version = "0.1.0"
 
 [[package]]
 name = "fixpoint-smt"

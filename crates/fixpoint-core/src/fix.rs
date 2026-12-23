@@ -14,6 +14,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use fixpoint_data_structures::{BitSet, IndexVec, newtype_index};
+use fixpoint_profile::{Level, time, timer};
 use fixpoint_smt::{SatResult, SmtContext, Solver};
 
 use crate::encode::{Encoder, Hyps};
@@ -58,6 +59,7 @@ impl<L: Lang> Assignment<L> {
         quals: &[L::Qual],
         higher_order: bool,
     ) -> Self {
+        let _t = timer(Level::Phase, "qualify");
         let kvars = cstr.kvars().map(|k| {
             if !partition.is_cut(k) {
                 return None;
@@ -133,6 +135,7 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     solver: &mut S,
     encoder: &mut T,
 ) -> Result<Assignment<L>, T::Error> {
+    let _t = timer(Level::Phase, "solve");
     let mut assignment = Assignment::new(lang, cstr, partition, quals, higher_order);
     let mut hyps = Hyps::new(quals, solutions);
     iterate(cstr, dep, partition, &mut assignment, |h, assignment| {
@@ -151,6 +154,7 @@ fn weaken<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     solver: &mut S,
     encoder: &mut T,
 ) -> Result<Vec<CandId>, T::Error> {
+    let _t = timer(Level::Detail, "weaken");
     let head = cstr.head(h);
     let Pred::KVar(app) = &head.pred else {
         unreachable!("only heads of cut kvars are weakened")
@@ -180,7 +184,10 @@ fn weaken<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     for (c, cand) in assignment.alive(app.kvar) {
         let t = hyps.candidate(cand, &args, &app.inst, encoder, solver.cx())?;
         let not_t = solver.cx().not(t)?;
-        if solver.check_assuming(&[not_t])? != SatResult::Unsat {
+        if time(Level::Detail, "check-sat", || {
+            solver.check_assuming(&[not_t])
+        })? != SatResult::Unsat
+        {
             drop.push(c);
         }
     }

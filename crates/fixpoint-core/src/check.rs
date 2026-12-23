@@ -1,5 +1,6 @@
 //! Checking the concrete heads of a constraint, once its kvars are solved (PLAN C2).
 
+use fixpoint_profile::{Level, time, timer};
 use fixpoint_smt::{SatResult, SmtContext, Solver};
 
 use crate::encode::{Encoder, Hyps};
@@ -30,6 +31,7 @@ pub fn check<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     solver: &mut S,
     encoder: &mut T,
 ) -> Result<Vec<HeadId>, T::Error> {
+    let _t = timer(Level::Phase, "check");
     let mut hyps = Hyps::new(quals, solutions);
     let mut failed = Vec::new();
     let mut stack = vec![Step::Visit(cstr.root())];
@@ -49,7 +51,10 @@ pub fn check<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
                 };
                 let p = encoder.expr(e, hyps.env(), solver.cx())?;
                 let not_p = solver.cx().not(p)?;
-                if solver.check_assuming(&[not_p])? != SatResult::Unsat {
+                if time(Level::Detail, "check-sat", || {
+                    solver.check_assuming(&[not_p])
+                })? != SatResult::Unsat
+                {
                     failed.push(*h);
                 }
             }

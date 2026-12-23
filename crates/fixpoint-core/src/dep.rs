@@ -4,6 +4,7 @@
 //! guard on the path to a head of `κ'`: a solution of `κ` is assumed to find one of `κ'`.
 
 use fixpoint_data_structures::IndexVec;
+use fixpoint_profile::{Level, timer};
 
 use crate::live::Live;
 use crate::{Constraint, CstrId, GuardId, HeadId, KVarId, Lang, NodeKind, Pred};
@@ -26,6 +27,7 @@ pub struct Dep {
 impl Dep {
     /// The dependencies of `cstr`.
     pub fn new<L: Lang>(cstr: &Constraint<L>) -> Dep {
+        let _t = timer(Level::Phase, "dep");
         let nkvars = cstr.kvars().len();
         let mut heads = IndexVec::from_elem_n(Vec::new(), nkvars);
         let mut kvar_guards = IndexVec::from_elem_n(Vec::new(), nkvars);
@@ -92,6 +94,7 @@ impl Dep {
     /// the guards at live nodes (those with a live head under them), and the dependencies through them. A head that
     /// isn't live keeps no hypotheses, and a kvar that isn't live then occurs nowhere.
     pub fn prune<L: Lang>(&mut self, lang: &L, cstr: &Constraint<L>) {
+        let _t = timer(Level::Phase, "prune");
         let live = Live::new(lang, cstr, self);
         self.retain(cstr, &live);
         self.live = Some(live);

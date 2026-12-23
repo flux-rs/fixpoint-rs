@@ -13,6 +13,7 @@ fixpoint-data-structures = { path = "crates/fixpoint-data-structures" }
 fixpoint-smt = { path = "crates/fixpoint-smt" }
 fixpoint-core = { path = "crates/fixpoint-core" }
 fixpoint-lang = { path = "crates/fixpoint-lang" }
+fixpoint-profile = { path = "crates/fixpoint-profile" }
 anyhow = "1"
 xflags = "0.3.2"
 clap = { version = "4", features = ["derive"] }
@@ -33,3 +34,9 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
+
+# A release build with line tables, for sampling profilers such as `perf` and `samply`:
+# `cargo build --profile profiling`.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"

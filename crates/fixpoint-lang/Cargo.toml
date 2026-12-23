@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+fixpoint-profile.workspace = true
 fixpoint-data-structures.workspace = true
 fixpoint-smt.workspace = true
 fixpoint-core.workspace = true

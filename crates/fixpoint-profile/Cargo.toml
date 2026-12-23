@@ -1,0 +1,12 @@
+[package]
+name = "fixpoint-profile"
+description = "Timing the phases of fixpoint-rs: nested timers, added up in a tree per thread"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -147,6 +147,15 @@ impl ProcessSolver {
         })
     }
 
+    /// Waits until the solver answers, having sent it the commands buffered so far. Commands are sent only at a check,
+    /// so without this the solver's start is counted in the first one: this is for timing it apart.
+    pub fn wait_ready(&mut self) -> Result<()> {
+        self.run(|s| {
+            s.buf.extend_from_slice(b"(get-info :name)\n");
+            s.answer().map(drop)
+        })
+    }
+
     /// Runs `f`, which talks to the solver; after an error, every call fails.
     fn run<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if self.failed {

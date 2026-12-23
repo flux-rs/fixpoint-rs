@@ -17,6 +17,7 @@ use std::num::NonZeroU32;
 
 use fixpoint_core::{self as core, Env};
 use fixpoint_data_structures::Slice;
+use fixpoint_profile::{Level, timer};
 use fixpoint_smt::{
     self as smt, DataCtorDef, DatatypeDef, FieldSort, Op, Quantifier as SmtQuantifier, SmtContext,
 };
@@ -131,6 +132,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     /// used. Returns the encoder, and the assertions to make before any `push`: one per `distinct` item, and the
     /// axioms.
     pub fn new(task: &'a Task, cx: &mut C) -> Result<(Self, Vec<C::Term>), EncodeError> {
+        let _t = timer(Level::Phase, "declare");
         let arena = &task.arena;
         let mut this = ArenaEncoder {
             arena,

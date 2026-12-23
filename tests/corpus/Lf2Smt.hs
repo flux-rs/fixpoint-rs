@@ -15,7 +15,9 @@ import           Data.Data                      (Data)
 import           Data.Generics                  (extM, extQ, extT, gmapM, gmapQ, gmapT, listify)
 import qualified Data.HashMap.Strict            as HM
 import           Data.List                      (isPrefixOf, nub, stripPrefix)
-import           Data.Maybe                     (isJust, mapMaybe)
+import qualified Data.Map.Strict                as M
+import           Data.Maybe                     (fromMaybe, isJust, mapMaybe)
+import qualified Data.Set                       as S
 import qualified Data.Text                      as T
 import           Numeric                        (showFFloat)
 import           Text.Megaparsec                (many, some, (<|>))
@@ -137,7 +139,8 @@ unsupported = Left . ("unsupported: " ++)
 -- declares a constant, as `constant` does, which may declare it too, and makes it distinct from the other `distinct`
 -- constants of its sort; here `declare-const` declares it, once, and our `distinct` items make them distinct, after
 -- LF's last `distinct`. The sorts that LF takes as uninterpreted are declared first (`sortDecls`), each applied to one
--- number of arguments (`renameArities`). With `infer`, the sort variables of its qualifiers are holes.
+-- number of arguments (`renameArities`). A qualifier the same as an earlier one but for its names is left out
+-- (`uniqueQuals`). With `infer`, the sort variables of its qualifiers are holes.
 itemsToSmt :: Bool -> [Item] -> Conv String
 itemsToSmt infer items00 = do
   let items0 = numericSorts items00
@@ -145,7 +148,8 @@ itemsToSmt infer items00 = do
   (items2, unpacked) <- rewriteUeqs items1
   when (unpacked && mentions unpackSym items1) $
     unsupported ("`" ++ F.symbolString unpackSym ++ "`, which `~~` needs, is a name in the query")
-  items <- renameArities ([ ICon unpackSym unpackSort | unpacked ] ++ items2)
+  items3 <- renameArities ([ ICon unpackSym unpackSort | unpacked ] ++ items2)
+  items <- uniqueQuals infer items3
   let constants = [ x | ICon x _ <- items ]
       lastDis = last (Nothing : [ Just i | (i, IDis _ _) <- zip [0 :: Int ..] items ])
   out <- concat <$> sequence
@@ -225,6 +229,35 @@ option' o
               , ("--eliminate=none", [":eliminate-non-cut", "false"]) ]
     dropped = [ "--allowho", "--eliminate=horn", "--eliminate=some", "--non-lin-cuts", "--auto-kuts"
               , "--no-env-reduction", "--noslice", "--explicit-kvars", "--no-string-theory" ]
+
+-- | The items without each qualifier that is the same as an earlier one but for its name and the names of its
+-- parameters: LH writes a qualifier again for each module that has it, under another name. Two qualifiers are the
+-- same if they are once converted, without their names, and with each parameter renamed by its position, everywhere
+-- its name occurs: the renaming is the same for both, and the positions are names no query has, so they are the same
+-- qualifier only if they are up to the names of their parameters.
+uniqueQuals :: Bool -> [Item] -> Conv [Item]
+uniqueQuals infer items = go S.empty items
+  where
+    go _ [] = pure []
+    go seen (it@(IQual q) : its) = do
+      k <- key q
+      if S.member k seen then go seen its else (it :) <$> go (S.insert k seen) its
+    go seen (it : its) = (it :) <$> go seen its
+    key q = do
+      e <- qualifier infer q
+      let positions = M.fromList (zip (atomText . F.qpSym <$> F.qParams q) ['%' : show i | i <- [0 :: Int ..]])
+      pure $ case e of
+        List (_ : _ : rest) -> show_ (List (renameAtoms positions <$> rest))
+        _                   -> show_ e
+
+-- | `e` with each atom that `names` has renamed: the name of a wildcard parameter, which ends in `#`, without it.
+renameAtoms :: M.Map String String -> SExpr -> SExpr
+renameAtoms names (List xs) = List (renameAtoms names <$> xs)
+renameAtoms names (Atom a) = Atom (fromMaybe a (M.lookup a names <|> wildcard))
+  where
+    wildcard = case reverse a of
+      '#' : r -> (++ "#") <$> M.lookup (reverse r) names
+      _       -> Nothing
 
 -- | LF's qualifier. Its sort variables `@(n)` are named by `par`, `T0`, `T1` and so on, or, with `infer`, are holes,
 -- `?0`, `?1` and so on.

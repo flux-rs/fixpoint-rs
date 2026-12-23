@@ -29,7 +29,9 @@
   T0)))) e)` for LF's `(qualif Q ((v @(0)) (xs (List @(0)))) e)`. The generated LH corpus writes them as holes
   instead, `((v ?0) (xs (List ?0)))`, which are inferred from the body, as LF checks each instance of a qualifier
   and drops those that don't sort, where a sort parameter named by `par` is abstract (`fq2horn`'s LH conversion,
-  or `fq2horn --smt --infer`).
+  or `fq2horn --smt --infer`). The generated corpus leaves out a qualifier that is the same as an earlier one but
+  for its name and the names of its parameters: LH writes a qualifier again under another name for each module that
+  has it, so Base's 822 qualifiers are 202.
 - LF's `(distinct x sort)` declares `x`, as `constant` does, and makes it distinct from the other `distinct`
   constants of its sort, unless the sort is a function sort (polymorphic ones included). Here `x` is declared by one
   `declare-const`, even if a `constant` declares it too, and the `distinct` constants of each sort that isn't a

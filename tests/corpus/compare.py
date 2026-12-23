@@ -4,7 +4,7 @@
 LF solves each query in its own syntax (<corpus>/<path>.lf.smt2, gzipped in lh/), and fixpoint-rs the same query in ours
 (<corpus>/<path>.smt2), twice: with the solver as a process, and with its API (`--api`). Writes one line per query to
 $TABLE, prints where the verdicts differ, the total times, and the queries where fixpoint-rs is much slower or faster
-than LF, and draws the times in $PLOT, an HTML page.
+than LF, and draws the times in $PLOT, an HTML page, which also has a table of all the queries to sort and filter.
 
     ./compare.py [corpus...] [-- fixpoint-rs options]    e.g. ./compare.py tock -- --solver cvc5
     ./compare.py --replot                                 redraws $PLOT from $TABLE, without running anything
@@ -226,7 +226,7 @@ def summary(rows):
 
 
 def plot(rows, opts):
-    data = [[r["query"], r["lf_s"], r["rs_s"], r["api_s"]] for r in rows]
+    data = [[r["query"], r["lf"], r["lf_s"], r["rs"], r["rs_s"], r["api"], r["api_s"]] for r in rows]
     # `</` can't appear in a script element; JSON allows `\/` for `/`.
     payload = json.dumps({"rows": data, "opts": " ".join(opts), "min": MIN_SECONDS}).replace("</", "<\\/")
     PLOT.parent.mkdir(parents=True, exist_ok=True)
@@ -321,6 +321,7 @@ PAGE = r"""<!DOCTYPE html>
   --text-primary: #191919; --text-secondary: #666666;
   --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
   --series-1: #257de0; --series-2: #f47230; --series-3: #00b894;
+  --warn: #c62828; --good: #00875a;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
@@ -329,6 +330,7 @@ PAGE = r"""<!DOCTYPE html>
     --text-primary: #efefef; --text-secondary: #9c9c9c;
     --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
     --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
+    --warn: #ff6b6b; --good: #2fd39e;
   }
 }
 :root[data-theme="dark"] .viz-root {
@@ -337,6 +339,7 @@ PAGE = r"""<!DOCTYPE html>
   --text-primary: #efefef; --text-secondary: #9c9c9c;
   --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
   --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
+  --warn: #ff6b6b; --good: #2fd39e;
 }
 body { margin: 0; }
 .viz-root { background: var(--page); color: var(--text-primary); min-height: 100vh; padding: 24px;
@@ -363,13 +366,37 @@ svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: t
 .tip .row { display: flex; gap: 8px; align-items: center; }
 .tip .row b { font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
 .tip .row span { color: var(--text-secondary); }
-details { margin-top: 24px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
-  padding: 12px 16px; }
-summary { cursor: pointer; font-weight: 600; }
-table { border-collapse: collapse; margin-top: 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
+#queries { margin-top: 16px; padding-bottom: 12px; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: flex-end; margin: 6px 4px 10px; }
+.controls label, .controls fieldset { display: flex; flex-direction: column; gap: 4px; color: var(--text-secondary);
+  font-size: 12px; }
+.controls fieldset { border: 0; padding: 0; margin: 0; }
+.controls legend { padding: 0; margin-bottom: 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips label { flex-direction: row; align-items: center; gap: 6px; color: var(--text-primary); font-size: 13px;
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+.controls input, .controls select, .controls button { font: inherit; font-size: 13px; color: var(--text-primary);
+  background: var(--page); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+.chips input { margin: 0; }
+.controls input[type=search] { min-width: 280px; }
+.controls input[type=number] { width: 80px; }
+.controls button { cursor: pointer; }
+.count { color: var(--text-secondary); font-size: 13px; margin: 0 4px 8px; font-variant-numeric: tabular-nums; }
+.tablewrap { max-height: 75vh; overflow: auto; border-top: 1px solid var(--grid); }
+table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
 th, td { padding: 3px 10px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap; }
-th { color: var(--text-secondary); font-weight: 500; }
-td:first-child, th:first-child { text-align: left; white-space: normal; word-break: break-all; max-width: 480px; }
+th { position: sticky; top: 0; background: var(--surface-1); color: var(--text-secondary); font-weight: 500;
+  padding: 0; z-index: 1; }
+th button { all: unset; box-sizing: border-box; display: block; width: 100%; padding: 6px 10px; cursor: pointer;
+  text-align: inherit; }
+th button:hover, th button:focus-visible { color: var(--text-primary); }
+th[aria-sort=ascending] button::after { content: ' ▲'; }
+th[aria-sort=descending] button::after { content: ' ▼'; }
+th.left, td.left { text-align: left; }
+td.path { white-space: normal; word-break: break-all; min-width: 320px; }
+td.differ { color: var(--warn); font-weight: 600; }
+td.slower { color: var(--warn); }
+td.faster { color: var(--good); }
 </style>
 </head>
 <body>
@@ -380,16 +407,28 @@ td:first-child, th:first-child { text-align: left; white-space: normal; word-bre
   <div class="panel" id="cumulative"></div>
   <div id="perquery" style="display: grid; gap: 16px; margin-top: 16px;"></div>
   <div class="panels" id="panels"></div>
-  <details>
-    <summary id="tablesum"></summary>
-    <table id="table"></table>
-  </details>
+  <div class="panel" id="queries">
+    <h2>All queries</h2>
+    <div class="sub">Click a column's header to sort by it, and again to reverse. A speedup is the old time over the
+      new: above 1×, the new is faster. Speedups of 2× or more either way are colored, and verdicts that differ.
+      The filters and the order are kept in the address, so a reload or a link shows the same view.</div>
+    <div class="controls">
+      <label>Name <input type="search" id="f-name" placeholder="words in the path, all must match"></label>
+      <fieldset><legend>Corpus</legend><div class="chips" id="f-corpus"></div></fieldset>
+      <label>Verdicts <select id="f-verdict"></select></label>
+      <label>Slowest tool takes at least <span><input type="number" id="f-min" min="0" step="0.1"> s</span></label>
+      <label>Speedup <select id="f-speed"></select></label>
+      <button id="f-reset" type="button">Reset</button>
+    </div>
+    <div class="count" id="count"></div>
+    <div class="tablewrap"><table id="table"><thead></thead><tbody></tbody></table></div>
+  </div>
   <div class="tip" id="tip"></div>
 </div>
 <script type="application/json" id="data">/*DATA*/</script>
 <script>
 const D = JSON.parse(document.getElementById('data').textContent);
-const rows = D.rows.map(r => ({q: r[0], lf_s: r[1], rs_s: r[2], api_s: r[3]}));
+const rows = D.rows.map(r => ({q: r[0], lf: r[1], lf_s: r[2], rs: r[3], rs_s: r[4], api: r[5], api_s: r[6]}));
 const TOOLS = {
   lf_s: {name: 'liquid-fixpoint', short: 'LF', color: 'var(--series-1)'},
   rs_s: {name: 'fixpoint-rs', short: 'fixpoint-rs', color: 'var(--series-2)'},
@@ -640,24 +679,160 @@ for (const [xk, yk] of [['lf_s', 'rs_s'], ['lf_s', 'api_s'], ['rs_s', 'api_s']])
   svg.addEventListener('pointerleave', () => { tip.style.display = 'none'; ring.setAttribute('visibility', 'hidden'); });
 }
 
-// Table view: the queries that take any tool 0.1 s or more, slowest first, in the order of their chart.
-const slow = rows.filter(r => Math.max(...KEYS.map(k => r[k])) >= D.min)
-  .sort((a, b) => Math.max(...KEYS.map(k => b[k])) - Math.max(...KEYS.map(k => a[k])));
-document.getElementById('tablesum').textContent =
-  `Table: the ${slow.length} queries that take any tool ${D.min} s or more, slowest first. A speedup is the ` +
-  'old time over the new: above 1×, the new is faster; below, it is slower.';
-const table = document.getElementById('table');
-const head = html('tr', null, null, table);
-for (const h of ['query', 'liquid-fixpoint', 'fixpoint-rs', 'fixpoint-rs --api', 'speedup: fixpoint-rs over LF',
-                 '--api over LF', '--api over fixpoint-rs'])
-  html('th', null, h, head);
-for (const r of slow) {
-  const tr = html('tr', null, null, table);
-  html('td', null, r.q, tr);
-  for (const k of KEYS) html('td', null, fmt(r[k]), tr);
-  // Speedup of the new over the old: the old time over the new; above 1x, the new is faster.
-  for (const [nw, old] of [['rs_s', 'lf_s'], ['api_s', 'lf_s'], ['api_s', 'rs_s']])
-    html('td', null, `${(r[old] / r[nw]).toFixed(2)}×`, tr);
+// The table of all queries, with controls to filter and sort it. The view is kept in the address's hash.
+{
+  const corpusOf = q => q.split('/', 1)[0];
+  // The speedup of the new over the old: the old time over the new.
+  const speedup = (old, nw) => nw > 0 ? old / nw : old > 0 ? Infinity : 1;
+  const verdicts = r => r.lf === r.rs && r.rs === r.api ? r.lf : `${r.lf} / ${r.rs} / ${r.api}`;
+  const items = rows.map(r => ({
+    r, corpus: corpusOf(r.q), path: r.q.slice(corpusOf(r.q).length + 1), lower: r.q.toLowerCase(),
+    verdicts: verdicts(r), differ: !(r.lf === r.rs && r.rs === r.api),
+    slowest: Math.max(...KEYS.map(k => r[k])),
+    rs_lf: speedup(r.lf_s, r.rs_s), api_lf: speedup(r.lf_s, r.api_s), api_rs: speedup(r.rs_s, r.api_s),
+  })).sort((a, b) => a.r.q < b.r.q ? -1 : a.r.q > b.r.q ? 1 : 0);
+  const fmtSpeedup = x => x === Infinity ? '∞' : `${x.toFixed(2)}×`;
+  const COLS = [
+    {id: 'corpus', label: 'corpus', text: true},
+    {id: 'path', label: 'query', text: true},
+    {id: 'verdicts', label: 'verdicts', text: true, title: 'All three agree, or LF / fixpoint-rs / --api'},
+    ...KEYS.map(k => ({id: k, label: TOOLS[k].name, get: it => it.r[k], show: fmt})),
+    {id: 'slowest', label: 'slowest', show: fmt, title: 'The slowest of the three times'},
+    {id: 'rs_lf', label: 'fixpoint-rs over LF', speed: true},
+    {id: 'api_lf', label: '--api over LF', speed: true},
+    {id: 'api_rs', label: '--api over fixpoint-rs', speed: true},
+  ];
+  for (const c of COLS) c.get = c.get || (it => it[c.id]);
+  // A speedup is colored only if a tool takes D.min s or more, as the summary's ratios have it.
+  const big = (it, ks) => ks.some(k => it.r[k] >= D.min);
+  const SPEED_KEYS = {rs_lf: ['lf_s', 'rs_s'], api_lf: ['lf_s', 'api_s'], api_rs: ['rs_s', 'api_s']};
+  const VERDICTS = {
+    all: ['All', () => true],
+    same: ['All three agree', it => !it.differ],
+    differ: ['Any differ', it => it.differ],
+    error: ['An error from any tool', it => KEYS.some(k => it.r[k.slice(0, -2)] === 'error')],
+    timeout: ['A timeout from any tool', it => KEYS.some(k => it.r[k.slice(0, -2)] === 'timeout')],
+    safe: ['All three safe', it => !it.differ && it.r.lf === 'safe'],
+    unsafe: ['All three unsafe', it => !it.differ && it.r.lf === 'unsafe'],
+  };
+  const SPEEDS = {all: ['Any', () => true]};
+  for (const [id, name] of [['rs_lf', 'fixpoint-rs'], ['api_lf', '--api'], ['api_rs', '--api']]) {
+    const than = id === 'api_rs' ? 'fixpoint-rs' : 'LF';
+    SPEEDS[`${id}-slower`] = [`${name} 2× slower than ${than} or more`, it => big(it, SPEED_KEYS[id]) && it[id] <= 0.5];
+    SPEEDS[`${id}-faster`] = [`${name} 2× faster than ${than} or more`, it => big(it, SPEED_KEYS[id]) && it[id] >= 2];
+  }
+  const corpora = [...new Set(items.map(it => it.corpus))];
+  const DEFAULT = {name: '', corpus: corpora, verdict: 'all', min: 0, speed: 'all', sort: 'slowest', dir: 'desc'};
+
+  // The view, read from the hash, whatever it holds that makes sense.
+  const read = () => {
+    const p = new URLSearchParams(location.hash.slice(1)), v = {...DEFAULT};
+    if (p.has('name')) v.name = p.get('name');
+    if (p.has('corpus')) v.corpus = p.get('corpus').split(',').filter(c => corpora.includes(c));
+    if (VERDICTS[p.get('verdict')]) v.verdict = p.get('verdict');
+    if (+p.get('min') > 0) v.min = +p.get('min');
+    if (SPEEDS[p.get('speed')]) v.speed = p.get('speed');
+    if (COLS.some(c => c.id === p.get('sort'))) v.sort = p.get('sort');
+    if (['asc', 'desc'].includes(p.get('dir'))) v.dir = p.get('dir');
+    return v;
+  };
+  const write = v => {
+    const p = new URLSearchParams();
+    for (const [k, d] of Object.entries(DEFAULT)) {
+      const x = k === 'corpus' ? v.corpus.join(',') : String(v[k]);
+      if (x !== (k === 'corpus' ? d.join(',') : String(d))) p.set(k, x);
+    }
+    const hash = p.toString();
+    history.replaceState(null, '', hash ? `#${hash}` : location.pathname + location.search);
+  };
+  let view = read();
+
+  // The controls.
+  const name = document.getElementById('f-name'), verdict = document.getElementById('f-verdict');
+  const min = document.getElementById('f-min'), speed = document.getElementById('f-speed');
+  const chips = document.getElementById('f-corpus');
+  for (const [sel, opts] of [[verdict, VERDICTS], [speed, SPEEDS]])
+    for (const [id, [label]] of Object.entries(opts)) html('option', null, label, sel).value = id;
+  const boxes = corpora.map(c => {
+    const l = html('label', null, null, chips), box = html('input', null, null, l);
+    box.type = 'checkbox'; box.value = c;
+    l.append(`${c} (${items.filter(it => it.corpus === c).length})`);
+    return box;
+  });
+  const sync = () => {
+    name.value = view.name; verdict.value = view.verdict; speed.value = view.speed;
+    min.value = view.min || ''; boxes.forEach(b => { b.checked = view.corpus.includes(b.value); });
+  };
+
+  // The table: a row per query, made once, and reordered.
+  const table = document.getElementById('table');
+  const headRow = html('tr', null, null, table.tHead);
+  const ths = COLS.map(c => {
+    const th = html('th', c.text ? 'left' : null, null, headRow), b = html('button', null, c.label, th);
+    b.type = 'button';
+    if (c.title) b.title = c.title;
+    b.addEventListener('click', () => {
+      view = {...view, dir: view.sort === c.id ? (view.dir === 'asc' ? 'desc' : 'asc') : c.text ? 'asc' : 'desc',
+              sort: c.id};
+      update();
+    });
+    return th;
+  });
+  for (const it of items) {
+    const tr = it.tr = document.createElement('tr');
+    for (const c of COLS) {
+      const x = c.get(it), td = html('td', null, null, tr);
+      if (c.text) td.className = c.id === 'path' ? 'left path' : 'left';
+      if (c.id === 'verdicts' && it.differ) td.classList.add('differ');
+      if (c.speed) {
+        td.textContent = fmtSpeedup(x);
+        if (big(it, SPEED_KEYS[c.id]) && x >= 2) td.className = 'faster';
+        if (big(it, SPEED_KEYS[c.id]) && x <= 0.5) td.className = 'slower';
+      } else td.textContent = c.show ? c.show(x) : x;
+    }
+  }
+  const body = table.tBodies[0], count = document.getElementById('count');
+  const update = () => {
+    write(view);
+    const terms = view.name.toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = items.filter(it =>
+      view.corpus.includes(it.corpus) && terms.every(t => it.lower.includes(t)) && it.slowest >= view.min &&
+      VERDICTS[view.verdict][1](it) && SPEEDS[view.speed][1](it));
+    const col = COLS.find(c => c.id === view.sort), sign = view.dir === 'asc' ? 1 : -1;
+    // The sort is stable, and the items are in the order of their paths, so ties stay in that order.
+    shown.sort((a, b) => {
+      const x = col.get(a), y = col.get(b);
+      return sign * (col.text ? x.localeCompare(y) : x - y || 0);
+    });
+    const frag = document.createDocumentFragment();
+    for (const it of shown) frag.appendChild(it.tr);
+    body.replaceChildren(frag);
+    ths.forEach((th, i) => {
+      if (COLS[i].id === view.sort) th.setAttribute('aria-sort', view.dir === 'asc' ? 'ascending' : 'descending');
+      else th.removeAttribute('aria-sort');
+    });
+    const total = k => shown.reduce((a, it) => a + it.r[k], 0).toFixed(1);
+    count.textContent = `${shown.length} of ${items.length} queries shown; in all, ` +
+      KEYS.map(k => `${TOOLS[k].name} ${total(k)} s`).join(', ') + '.';
+  };
+
+  let timer;
+  name.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { view = {...view, name: name.value}; update(); }, 120);
+  });
+  verdict.addEventListener('change', () => { view = {...view, verdict: verdict.value}; update(); });
+  speed.addEventListener('change', () => { view = {...view, speed: speed.value}; update(); });
+  min.addEventListener('input', () => { view = {...view, min: Math.max(0, +min.value || 0)}; update(); });
+  for (const b of boxes)
+    b.addEventListener('change', () => {
+      view = {...view, corpus: boxes.filter(x => x.checked).map(x => x.value)};
+      update();
+    });
+  document.getElementById('f-reset').addEventListener('click', () => { view = {...DEFAULT}; sync(); update(); });
+  addEventListener('hashchange', () => { view = read(); sync(); update(); });
+  sync();
+  update();
 }
 </script>
 </body>

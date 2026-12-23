@@ -2,8 +2,11 @@
 //! and how they are made and printed.
 
 use std::fmt;
+use std::hash::Hash;
 
+use elsa::FrozenIndexSet;
 use fixpoint_data_structures::{Idx, newtype_index};
+use rustc_hash::FxBuildHasher;
 
 use super::Arena;
 use crate::symbol::Symbol;
@@ -33,6 +36,35 @@ newtype_index! {
 newtype_index! {
     /// A list of domains, the parameters of a [`Binder`], hash-consed in an [`Arena`] like sorts.
     pub struct DomainList;
+}
+
+/// Hash-consed lists, numbered in the order they are first interned. Interning takes `&self` and the lists never
+/// move, so a list borrowed from the table stays valid while others are interned.
+pub(crate) struct ListInterner<T>(FrozenIndexSet<Box<[T]>, FxBuildHasher>);
+
+impl<T: Clone + Eq + Hash> ListInterner<T> {
+    /// The number of `list`, interning it if it is new.
+    pub(crate) fn intern(&self, list: &[T]) -> usize {
+        self.0.insert_full(list.into()).0
+    }
+
+    /// The list numbered `index`.
+    pub(crate) fn get(&self, index: usize) -> &[T] {
+        &self.0[index]
+    }
+}
+
+impl<T: Eq + Hash> Default for ListInterner<T> {
+    fn default() -> Self {
+        ListInterner(FrozenIndexSet::default())
+    }
+}
+
+impl<T: fmt::Debug + Eq + Hash> fmt::Debug for ListInterner<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lists = (0..).map_while(|i| self.0.get_index(i));
+        f.debug_list().entries(lists).finish()
+    }
 }
 
 impl DomainList {
@@ -92,7 +124,7 @@ impl<T: std::ops::Deref> Binder<T> {
 impl<T: Substitute> Binder<T> {
     /// Returns what the parameters are bound over with parameter `i` replaced by `args[i]`. There must be one
     /// argument per parameter.
-    pub fn instantiate(self, arena: &mut Arena, args: &[Sort]) -> T {
+    pub fn instantiate(self, arena: &Arena, args: &[Sort]) -> T {
         let params = arena.domains(self.params).len();
         assert_eq!(
             params,
@@ -110,17 +142,17 @@ impl<T: Substitute> Binder<T> {
 pub trait Substitute {
     /// Returns `self` with the parameters of the binder being instantiated replaced by `args`, inside binders of
     /// `depth` parameters in all.
-    fn substitute_at(self, arena: &mut Arena, depth: u32, args: &[Sort]) -> Self;
+    fn substitute_at(self, arena: &Arena, depth: u32, args: &[Sort]) -> Self;
 }
 
 impl Substitute for Sort {
-    fn substitute_at(self, arena: &mut Arena, depth: u32, args: &[Sort]) -> Sort {
+    fn substitute_at(self, arena: &Arena, depth: u32, args: &[Sort]) -> Sort {
         arena.substitute_at(self, depth, args)
     }
 }
 
 impl Substitute for Box<[Sort]> {
-    fn substitute_at(self, arena: &mut Arena, depth: u32, args: &[Sort]) -> Box<[Sort]> {
+    fn substitute_at(self, arena: &Arena, depth: u32, args: &[Sort]) -> Box<[Sort]> {
         let sorts = self
             .iter()
             .map(|&sort| arena.substitute_at(sort, depth, args));
@@ -425,19 +457,19 @@ impl Arena {
     }
 
     /// The sort of `kind`.
-    pub fn mk(&mut self, kind: SortKind) -> Sort {
-        Sort::new(self.sort_kinds.insert_full(kind).0)
+    pub fn mk(&self, kind: SortKind) -> Sort {
+        Sort::new(self.sort_kinds.borrow_mut().insert_full(kind).0)
     }
 
     /// What `sort` is. An inference variable stays one even if it is bound: see
     /// [`ItemCx::resolve`](crate::check::ItemCx::resolve).
     pub fn sort_kind(&self, sort: Sort) -> SortKind {
-        self.sort_kinds[sort.index()]
+        self.sort_kinds.borrow()[sort.index()]
     }
 
     /// The polymorphic sort over parameters of the domains `params` whose body is `body`; `body` itself if there are
     /// none.
-    pub fn forall(&mut self, params: &[Domain], body: Sort) -> Sort {
+    pub fn forall(&self, params: &[Domain], body: Sort) -> Sort {
         if params.is_empty() {
             return body;
         }
@@ -462,7 +494,7 @@ impl Arena {
     /// Returns `sort` with the parameters of the binder being instantiated replaced by `args`, inside polymorphic
     /// sorts of `depth` parameters in all between `sort` and the binder: the parameter `depth + i` by `args[i]`.
     /// Parameters past the end of `args` stay. The `args` mention no parameters, so they are the same at any depth.
-    fn substitute_at(&mut self, sort: Sort, depth: u32, args: &[Sort]) -> Sort {
+    fn substitute_at(&self, sort: Sort, depth: u32, args: &[Sort]) -> Sort {
         match self.sort_kind(sort) {
             SortKind::Param(i) if i >= depth => {
                 args.get((i - depth) as usize).copied().unwrap_or(sort)
@@ -494,7 +526,7 @@ impl Arena {
     }
 
     /// Returns `sort` with the sorts inside, as [`Arena::children`] lists them, replaced by `children`.
-    pub(crate) fn with_children(&mut self, sort: Sort, children: &[Sort]) -> Sort {
+    pub(crate) fn with_children(&self, sort: Sort, children: &[Sort]) -> Sort {
         match self.sort_kind(sort) {
             SortKind::App { ctor, .. } => self.mk_app(ctor, children),
             SortKind::Func { .. } => {
@@ -513,7 +545,7 @@ impl Arena {
 
     /// The domains of `list`.
     pub fn domains(&self, list: DomainList) -> &[Domain] {
-        &self.domain_lists[list.index()]
+        self.domain_lists.get(list.index())
     }
 
     /// The number of domains in `list`: of parameters, in a binder.
@@ -522,12 +554,12 @@ impl Arena {
     }
 
     /// The list of `domains`.
-    pub(crate) fn mk_domains(&mut self, domains: &[Domain]) -> DomainList {
-        DomainList::new(self.domain_lists.insert_full(domains.into()).0)
+    pub(crate) fn mk_domains(&self, domains: &[Domain]) -> DomainList {
+        DomainList::new(self.domain_lists.intern(domains))
     }
 
     /// The function sort from `args` to `ret`, curried; `ret` itself if there are no `args`.
-    pub fn func(&mut self, args: &[Sort], ret: Sort) -> Sort {
+    pub fn func(&self, args: &[Sort], ret: Sort) -> Sort {
         args.iter()
             .rev()
             .fold(ret, |ret, &arg| self.mk(SortKind::Func { arg, ret }))
@@ -535,11 +567,11 @@ impl Arena {
 
     /// The sorts of `args`.
     pub fn args(&self, args: SortList) -> &[Sort] {
-        &self.sort_lists[args.index()]
+        self.sort_lists.get(args.index())
     }
 
     /// `ctor` applied to `args`; `Err` with a message if it takes another number of arguments.
-    pub fn app(&mut self, ctor: SortCtor, args: &[Sort]) -> Result<Sort, String> {
+    pub fn app(&self, ctor: SortCtor, args: &[Sort]) -> Result<Sort, String> {
         let arity = self.sort_ctor(ctor).kind.arity();
         if arity as usize != args.len() {
             let name = self.sort_ctor(ctor).name;
@@ -553,8 +585,8 @@ impl Arena {
     }
 
     /// `ctor` applied to `args`, unchecked.
-    pub(crate) fn mk_app(&mut self, ctor: SortCtor, args: &[Sort]) -> Sort {
-        let args = SortList::new(self.sort_lists.insert_full(args.into()).0);
+    pub(crate) fn mk_app(&self, ctor: SortCtor, args: &[Sort]) -> Sort {
+        let args = SortList::new(self.sort_lists.intern(args));
         self.mk(SortKind::App { ctor, args })
     }
 

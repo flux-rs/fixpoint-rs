@@ -17,6 +17,7 @@ anyhow = "1"
 xflags = "0.3.2"
 clap = { version = "4", features = ["derive"] }
 indexmap = "2"
+elsa = { version = "1.11", features = ["indexmap"] }
 rustc-hash = "2"
 ena = "0.14.4"
 thiserror = "2"

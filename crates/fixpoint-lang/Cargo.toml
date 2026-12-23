@@ -14,6 +14,7 @@ fixpoint-data-structures.workspace = true
 fixpoint-smt.workspace = true
 fixpoint-core.workspace = true
 ena.workspace = true
+elsa.workspace = true
 indexmap.workspace = true
 rustc-hash.workspace = true
 

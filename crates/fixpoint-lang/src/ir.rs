@@ -53,6 +53,7 @@ pub use sort::{
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
 pub use theory::{Indexed, TheoryFun};
 
+use std::cell::RefCell;
 use std::fmt;
 
 use fixpoint_core as core;
@@ -62,6 +63,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::symbol::{Symbol, sym};
 use crate::syntax::{Quantifier, Span};
+use sort::ListInterner;
 
 newtype_index! {
     /// An expression of an [`Arena`]. Using an id with an arena other than the one that made it is a bug.
@@ -311,12 +313,13 @@ struct Node {
 /// The tables of a task that are referred to by handles: sorts, declarations and expressions. See the module docs.
 #[derive(Debug)]
 pub struct Arena {
-    /// The sorts: [`Sort`] `n` is the `n`th.
-    sort_kinds: IndexSet<SortKind, FxBuildHasher>,
-    /// The lists of sorts: [`SortList`] `n` is the `n`th.
-    sort_lists: IndexSet<Box<[Sort]>, FxBuildHasher>,
+    /// The sorts, hash-consed: [`Sort`] `n` is the `n`th. Interned through `&self`, as rustc's interners are, so
+    /// that a shared arena can make sorts ([`Arena::mk`]).
+    sort_kinds: RefCell<IndexSet<SortKind, FxBuildHasher>>,
+    /// The lists of sorts, hash-consed: [`SortList`] `n` is the `n`th.
+    sort_lists: ListInterner<Sort>,
     /// The lists of domains, hash-consed: [`DomainList`] `n` is the `n`th.
-    domain_lists: IndexSet<Box<[Domain]>, FxBuildHasher>,
+    domain_lists: ListInterner<Domain>,
     /// The sort constructors.
     sort_ctors: IndexVec<SortCtor, SortCtorDecl>,
     /// The globals.
@@ -351,9 +354,9 @@ impl Arena {
     /// An arena with the sorts `Int`, `Bool` and `Real` only.
     pub fn new() -> Arena {
         let mut arena = Arena {
-            sort_kinds: IndexSet::default(),
-            sort_lists: IndexSet::default(),
-            domain_lists: IndexSet::default(),
+            sort_kinds: RefCell::default(),
+            sort_lists: ListInterner::default(),
+            domain_lists: ListInterner::default(),
             sort_ctors: IndexVec::new(),
             globals: IndexVec::new(),
             datatypes: FxHashMap::default(),

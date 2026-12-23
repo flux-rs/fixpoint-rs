@@ -214,7 +214,7 @@ impl TheoryFun {
 
     /// Returns its sort, made in `arena`. The parameters of the bitvector functions are of the domain `BitVec`: only a
     /// `(_ BitVec n)` instantiates them.
-    pub fn sort(self, arena: &mut Arena) -> Sort {
+    pub fn sort(self, arena: &Arena) -> Sort {
         use TheoryFun::*;
         let int = Sort::INT;
         let bool = Sort::BOOL;

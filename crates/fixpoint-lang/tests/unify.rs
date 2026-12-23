@@ -45,7 +45,7 @@ fn fruits() -> Fruits {
 
 #[test]
 fn sorts_are_hash_consed() {
-    let Fruits { mut cx, vec, .. } = fruits();
+    let Fruits { cx, vec, .. } = fruits();
     let a = cx.app(vec, &[Sort::INT]).unwrap();
     let b = cx.app(vec, &[Sort::INT]).unwrap();
     assert_eq!(a, b);
@@ -191,7 +191,7 @@ fn int_and_real_dont_mix() {
 #[test]
 fn arity() {
     let Fruits { mut cx, vec, .. } = fruits();
-    let mut cx = cx.item_cx();
+    let cx = cx.item_cx();
     assert_eq!(
         cx.app(vec, &[]).unwrap_err(),
         "`Vec` takes 1 sort argument, found 0"
@@ -232,12 +232,12 @@ fn qual_poly_constant() {
     let f = cx.func(&[p], Sort::INT);
     let q_args = vec![cx.fresh_var()];
     let b = cx.forall(&[Domain::Any], p);
-    let b = cx.as_binder(b).instantiate(&mut cx, &q_args);
+    let b = cx.as_binder(b).instantiate(&cx, &q_args);
     let f = cx.forall(&[Domain::Any], f);
-    let f = cx.as_binder(f).instantiate(&mut cx, &q_args);
+    let f = cx.as_binder(f).instantiate(&cx, &q_args);
     let gt_args = vec![cx.fresh_var()];
     let gt = cx.forall(&[Domain::Any], gt);
-    let gt = cx.as_binder(gt).instantiate(&mut cx, &gt_args);
+    let gt = cx.as_binder(gt).instantiate(&cx, &gt_args);
     assert_eq!(cx.display_sort(gt).to_string(), "(func (?1 ?1) Bool)");
     unify(&mut cx, b, gt).unwrap();
     assert_eq!(show(&mut cx, f), "(func ((func (?1 ?1) Bool)) Int)");
@@ -255,9 +255,9 @@ fn instances_are_independent() {
     let body = cx.func(&[p], vp);
     let poly = cx.forall(&[Domain::Any], body);
     let args = vec![cx.fresh_var()];
-    let a = cx.as_binder(poly).instantiate(&mut cx, &args);
+    let a = cx.as_binder(poly).instantiate(&cx, &args);
     let args = vec![cx.fresh_var()];
-    let b = cx.as_binder(poly).instantiate(&mut cx, &args);
+    let b = cx.as_binder(poly).instantiate(&cx, &args);
     assert_eq!(cx.display_sort(a).to_string(), "(func (?0) (Vec ?0))");
     assert_eq!(cx.display_sort(b).to_string(), "(func (?1) (Vec ?1))");
     for (sort, arg) in [(a, Sort::INT), (b, Sort::BOOL)] {
@@ -268,19 +268,19 @@ fn instances_are_independent() {
     }
     let vr = cx.app(vec, &[Sort::REAL]).unwrap();
     let expected = cx.func(&[Sort::REAL], vr);
-    let sort = cx.as_binder(poly).instantiate(&mut cx, &[Sort::REAL]);
+    let sort = cx.as_binder(poly).instantiate(&cx, &[Sort::REAL]);
     assert_eq!(sort, expected);
 }
 
 /// Instantiating replaces all parameters at once: those in the arguments stay.
 #[test]
 fn instantiation_is_simultaneous() {
-    let Fruits { mut cx, vec, .. } = fruits();
+    let Fruits { cx, vec, .. } = fruits();
     let [p0, p1] = [0, 1].map(|n| cx.mk(SortKind::Param(n)));
     let body = cx.func(&[p0], p1);
     let poly = cx.forall(&[Domain::Any; 2], body);
     let vp1 = cx.app(vec, &[p1]).unwrap();
-    let sort = cx.as_binder(poly).instantiate(&mut cx, &[vp1, Sort::INT]);
+    let sort = cx.as_binder(poly).instantiate(&cx, &[vp1, Sort::INT]);
     assert_eq!(cx.display_sort(sort).to_string(), "(func ((Vec B)) Int)");
 }
 

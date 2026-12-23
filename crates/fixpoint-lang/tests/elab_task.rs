@@ -627,7 +627,7 @@ fn holes() {
 fn inferred_qualifier_params() {
     let src = "(declare-datatype Pair (par (A B) ((mk (fst A) (snd B)))))\n\
                (qualif Fst ((v ?a) (y ?b)) (= v (fst y)))";
-    let mut task = elaborate(src).unwrap();
+    let task = elaborate(src).unwrap();
     let SortKind::App { ctor, .. } = task
         .arena
         .sort_kind(task.qualifiers[0].params[1].binder.sort)
@@ -694,8 +694,8 @@ fn declared_sorts() {
 #[test]
 fn ordered_qualifier_params() {
     let src = "(declare-ord-sort T 0)\n(declare-sort U 0)\n(qualif Lt ((x ?a) (y ?a)) (< x y))";
-    let mut task = elaborate(src).unwrap();
-    let mut sort = |name: &str| {
+    let task = elaborate(src).unwrap();
+    let sort = |name: &str| {
         let ctor = (task.arena.sort_ctors())
             .find(|(_, d)| d.name.as_str() == name)
             .unwrap()

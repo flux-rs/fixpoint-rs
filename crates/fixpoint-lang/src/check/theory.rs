@@ -11,7 +11,7 @@ impl Context {
         self.sort_ctor_names.insert(sym::Array, SortCtor::ARRAY);
         self.sort_ctor_names.insert(sym::Set, SortCtor::SET);
         for f in TheoryFun::ALL {
-            let sort = f.sort(&mut self.arena);
+            let sort = f.sort(&self.arena);
             let name = Symbol::intern(f.name());
             let kind = GlobalKind::Theory(f);
             self.add_global(Global { name, sort, kind })

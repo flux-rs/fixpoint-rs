@@ -157,8 +157,9 @@
 //! - `:higher-order-qualifiers`: whether qualifier parameters range over function-sorted arguments too (F1); by
 //!   default, `false`. It replaces LF's `--allowhoqs`; LF's `--allowho` has no equivalent, since higher-order
 //!   values are always allowed (L6).
-//! - `:prune-dead`: whether what can't matter to the concrete heads is pruned (`true`, the default): the heads of
-//!   kvars that don't flow into a concrete head, and the subtrees with no head left to check (C4).
+//! - `:prune-dead`: whether what can't matter to the concrete heads is pruned (`true`, the default): the heads that
+//!   assume a bot kvar (one no head derives from facts), the heads of top kvars (those that don't flow into a
+//!   concrete head), and the subtrees with no head left to check (C4).
 //!
 //! # Keywords
 //!

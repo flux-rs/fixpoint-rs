@@ -661,17 +661,23 @@ since `solve` makes them hold. A head the solver answers `unknown` for fails.
 Return the set of heads that matter: concrete heads that aren't trivially true, and kvar heads that can reach one.
 Kvars with no remaining heads are solved to `false`.
 
-**Done** (`Live`, in `live.rs`). A concrete head is live unless the client says it is trivially true
-(`Lang::is_true`); a kvar is live if a live head assumes it, and a head of a live kvar is live; a node is live if a
-live head is under it. `Dep::retain` then forgets the dead heads and the guards at dead nodes, so the partition, the
+**Done** (`Live`, in `live.rs`). *Bot* kvars can be solved to `false`: those left unmarked by propagation from the
+heads whose hypotheses apply no kvar, which marks a kvar once one of its heads has hypotheses that apply only marked
+kvars. *Top* kvars can be solved to `true`: those that don't reach a concrete head that isn't trivially true
+(`Lang::is_true`) through heads that assume no bot kvar. The live kvars are the others; the live heads are those
+that assume no bot kvar and are concrete and not trivially true, or heads of live kvars; a node is live if a live
+head is under it. `Dep::retain` then forgets the dead heads and the guards at dead nodes, so the partition, the
 scopes, the cubes and the worklist see only what is live. A dead kvar is neither cut nor acyclic: nothing asks for
-its solution. `check` skips the dead nodes. It is a cone-of-influence reduction; `:prune-dead false` turns it
-off. On LH's Base it is the difference between 7 minutes and seconds: the kvars with the largest eliminated
-solutions are all dead. Solving to `false` the kvars no fact derives is still to do; it would make the heads under
-them dead too.
+its solution, and no bot or top kvar is applied on the path to a live head, so none is encoded. `check` skips the
+dead nodes. `:prune-dead false` turns it off.
 
-*Accept:* unit tests, including a kvar that appears only in heads and one that appears only in guards; the suite's
-verdicts don't change with it off.
+Top kvars are a cone-of-influence reduction: on LH's Base they are the difference between 7 minutes and seconds,
+since the kvars with the largest eliminated solutions are all top. Bot kvars can prove more than predicate
+abstraction: a cut kvar on a cycle with no base case is `false`, which its candidates may not express
+(`pos/scrape02` is proved this way).
+
+*Accept:* unit tests, including a kvar that appears only in heads, one that appears only in guards, and a cycle
+with no base case; no file of the suite proved without it is lost with it.
 
 ### Z1. Solutions of eliminated kvars — M
 *Depends on: C2, C3.*

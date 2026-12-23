@@ -55,7 +55,6 @@ const NOT_PROVED_YET: &[(&str, &str)] = &[
     ("pos/hof_qual.smt2", "function sorts (L6)"),
     ("pos/scrape00.smt2", "scraping (F5)"),
     ("pos/scrape01.smt2", "scraping (F5)"),
-    ("pos/scrape02.smt2", "scraping (F5)"),
     ("pos/wild_lits00.smt2", "wildcard qualifiers (F6)"),
     ("pos/wild_lits01.smt2", "wildcard qualifiers (F6)"),
 ];
@@ -98,9 +97,11 @@ fn corpus() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Pruning what can't matter to the concrete heads (`:prune-dead`, C4) changes no verdict of the suite.
+/// Pruning what can't matter to the concrete heads (`:prune-dead`, C4) loses no proof of the suite: a file proved
+/// safe without it is proved safe with it. Pruning may prove more, since a bot kvar is solved to `false`, which
+/// predicate abstraction may not find.
 #[test]
-fn prune_dead_keeps_verdicts() {
+fn prune_dead_loses_no_proof() {
     let mut wrong = Vec::new();
     for (path, src) in common::corpus() {
         if expected(&src).is_none() {
@@ -111,7 +112,7 @@ fn prune_dead_keeps_verdicts() {
         let pruned = verdict(&task, Dialect::Z3);
         task.options.prune_dead = false;
         let whole = verdict(&task, Dialect::Z3);
-        if pruned != whole {
+        if whole == Ok(true) && pruned != Ok(true) {
             wrong.push(format!(
                 "{}: pruned {pruned:?}, whole {whole:?}",
                 path.display()
@@ -119,6 +120,39 @@ fn prune_dead_keeps_verdicts() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `$k` is defined only from itself, so it is `false`, and the last head holds. Without qualifiers, predicate
+/// abstraction solves `$k` to `true` instead, and doesn't prove it: only pruning the heads that assume an
+/// underivable kvar does.
+#[test]
+fn underivable_kvar() {
+    let src = "(var $k (Int))
+(constraint (forall ((x Int)) (and
+  (=> ($k x) ($k (+ x 1)))
+  (=> ($k x) ((> x 0))))))";
+    let mut task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
+    for dialect in [Dialect::Z3, Dialect::Cvc5] {
+        assert_eq!(verdict(&task, dialect), Ok(true));
+    }
+    task.options.prune_dead = false;
+    assert_eq!(verdict(&task, Dialect::Z3), Ok(false));
+}
+
+/// `$k` is defined only from itself, so it is bot: it can be solved to `false`, and the last head holds. Without
+/// qualifiers, predicate abstraction solves `$k` to `true` instead, and doesn't prove it.
+#[test]
+fn bot_kvar() {
+    let src = "(var $k (Int))
+(constraint (forall ((x Int)) (and
+  (=> ($k x) ($k (+ x 1)))
+  (=> ($k x) ((> x 0))))))";
+    let mut task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
+    for dialect in [Dialect::Z3, Dialect::Cvc5] {
+        assert_eq!(verdict(&task, dialect), Ok(true));
+    }
+    task.options.prune_dead = false;
+    assert_eq!(verdict(&task, Dialect::Z3), Ok(false));
 }
 
 /// Each `distinct` item is an assertion of its own, so `distinct` constants of different sorts are well-sorted, and

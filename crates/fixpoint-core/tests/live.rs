@@ -84,24 +84,57 @@ fn only_in_heads() {
     assert_eq!(live(1, &heads), (vec![1], vec![]));
 }
 
-/// A kvar assumed by a concrete head is live, even with no heads of its own.
+/// A kvar assumed by a concrete head is live, if a head with no hypotheses keeps it from being bot.
 #[test]
 fn only_in_guards() {
+    let heads = [(vec![], Head::KVar(0)), (vec![0], Head::Conc("p"))];
+    assert_eq!(live(1, &heads), (vec![0, 1], vec![0]));
+}
+
+/// A kvar with no heads is bot, so a head that assumes it holds, and is dead.
+#[test]
+fn no_heads() {
     let heads = [(vec![0], Head::Conc("p"))];
-    assert_eq!(live(1, &heads), (vec![0], vec![0]));
+    assert_eq!(live(1, &heads), (vec![], vec![]));
+}
+
+/// A kvar whose only head assumes itself is bot. With a head that assumes nothing, it isn't, and both its heads are
+/// live.
+#[test]
+fn cycle_without_base() {
+    let heads = [(vec![0], Head::KVar(0)), (vec![0], Head::Conc("p"))];
+    assert_eq!(live(1, &heads), (vec![], vec![]));
+    let heads = [
+        (vec![0], Head::KVar(0)),
+        (vec![], Head::KVar(0)),
+        (vec![0], Head::Conc("p")),
+    ];
+    assert_eq!(live(1, &heads), (vec![0, 1, 2], vec![0]));
+}
+
+/// A head that assumes a bot kvar keeps its kvar bot: `k1` is bot, so `k0` is too, though `k2` isn't.
+#[test]
+fn every_hypothesis() {
+    let heads = [
+        (vec![], Head::KVar(2)),
+        (vec![1, 2], Head::KVar(0)),
+        (vec![0], Head::Conc("p")),
+    ];
+    assert_eq!(live(3, &heads), (vec![], vec![]));
 }
 
 /// `k2` flows into `k1`, and `k1` into a concrete head; `k3` flows only into `k4`, which nothing assumes.
 #[test]
 fn chains() {
     let heads = [
+        (vec![], Head::KVar(2)),
         (vec![2], Head::KVar(1)),
         (vec![1], Head::KVar(0)),
         (vec![0], Head::Conc("p")),
         (vec![3], Head::KVar(4)),
         (vec![], Head::KVar(3)),
     ];
-    assert_eq!(live(5, &heads), (vec![0, 1, 2], vec![0, 1, 2]));
+    assert_eq!(live(5, &heads), (vec![0, 1, 2, 3], vec![0, 1, 2]));
 }
 
 /// A trivially true concrete head needs nothing, so the kvars it assumes are dead.
@@ -174,36 +207,70 @@ fn cases() -> impl Strategy<Value = (usize, Vec<HeadSpec>)> {
     (1..6usize).prop_flat_map(|n| (Just(n), heads(n)))
 }
 
-/// Whether `k` flows, through kvars, into a concrete head that isn't trivially true.
-fn reaches(c: &Constraint<S>, dep: &Dep, k: KVarId, seen: &mut Vec<KVarId>) -> bool {
+/// The kvars that aren't bot, by iterating until nothing changes: the kvars of the heads whose hypotheses apply
+/// only kvars found so far.
+fn not_bot(c: &Constraint<S>, dep: &Dep) -> Vec<KVarId> {
+    let mut found = Vec::new();
+    loop {
+        let before = found.len();
+        for h in c.heads() {
+            if let Pred::KVar(app) = &c.head(h).pred
+                && assumes_no_bot(dep, h, &found)
+                && !found.contains(&app.kvar)
+            {
+                found.push(app.kvar);
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// Whether the hypotheses of `h` apply only kvars in `not_bot`.
+fn assumes_no_bot(dep: &Dep, h: HeadId, not_bot: &[KVarId]) -> bool {
+    dep.hyps(h).iter().all(|k| not_bot.contains(k))
+}
+
+/// Whether `k` isn't top: whether it flows, through heads that assume no bot kvar, into such a concrete head that
+/// isn't trivially true.
+fn not_top(
+    c: &Constraint<S>,
+    dep: &Dep,
+    not_bot: &[KVarId],
+    k: KVarId,
+    seen: &mut Vec<KVarId>,
+) -> bool {
     if seen.contains(&k) {
         return false;
     }
     seen.push(k);
     c.heads()
-        .filter(|&h| dep.hyps(h).contains(&k))
+        .filter(|&h| dep.hyps(h).contains(&k) && assumes_no_bot(dep, h, not_bot))
         .any(|h| match &c.head(h).pred {
             Pred::Expr(e) => *e != "true",
-            Pred::KVar(app) => reaches(c, dep, app.kvar, seen),
+            Pred::KVar(app) => not_top(c, dep, not_bot, app.kvar, seen),
         })
 }
 
 proptest! {
-    /// A kvar is live exactly when it flows into a concrete head that isn't trivially true, and a head is live
-    /// exactly when it is such a head or a head of a live kvar.
+    /// A kvar is live exactly when it is neither bot nor top, and a head is live exactly when it assumes no bot
+    /// kvar and is a concrete head that isn't trivially true or a head of a live kvar.
     #[test]
-    fn live_is_what_reaches_a_concrete_head((n, heads) in cases()) {
+    fn live_is_neither_bot_nor_top((n, heads) in cases()) {
         let (c, _) = constraint(n, &heads);
         let dep = Dep::new(&c);
         let live = Live::new(&S, &c, &dep);
+        let not_bot = not_bot(&c, &dep);
         for k in c.kvars() {
-            prop_assert_eq!(live.kvar(k), reaches(&c, &dep, k, &mut Vec::new()));
+            prop_assert_eq!(live.kvar(k), not_top(&c, &dep, &not_bot, k, &mut Vec::new()));
         }
         for h in c.heads() {
-            let expected = match &c.head(h).pred {
-                Pred::Expr(e) => *e != "true",
-                Pred::KVar(app) => live.kvar(app.kvar),
-            };
+            let expected = assumes_no_bot(&dep, h, &not_bot)
+                && match &c.head(h).pred {
+                    Pred::Expr(e) => *e != "true",
+                    Pred::KVar(app) => live.kvar(app.kvar),
+                };
             prop_assert_eq!(live.head(h), expected);
         }
     }

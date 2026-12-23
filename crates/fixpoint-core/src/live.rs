@@ -1,13 +1,19 @@
 //! The heads, kvars and nodes of a constraint that matter to its concrete heads (PLAN C4).
 //!
-//! A concrete head is live unless it is trivially true ([`Lang::is_true`]). A kvar is live if it is applied in the
-//! hypotheses of a live head, and a head of a live kvar is live. A node is live if a live head is under it. The
-//! solution of a kvar that isn't live can't change whether a concrete head holds, so it needn't be found, and a
-//! node that isn't live has no head to check. Pruning the rest is a cone-of-influence reduction.
+//! Some kvars can be solved without predicate abstraction or elimination, and their heads then hold:
 //!
-//! A kvar that isn't live is never applied on the path to a live head: it would be live otherwise.
+//! - **Bot kvars** can be solved to `false`: those no fact derives. Propagation from the heads whose hypotheses
+//!   apply no kvar marks the others: a kvar is marked once a head whose hypotheses apply only marked kvars has it as
+//!   its kvar. Concrete guards count as satisfiable. A head whose hypotheses apply a bot kvar holds.
+//! - **Top kvars** can be solved to `true`: those that don't reach a concrete head that isn't trivially true
+//!   ([`Lang::is_true`]), through heads whose hypotheses apply no bot kvar. Their heads hold.
+//!
+//! The *live* kvars are the others, and the live heads those that remain: the concrete heads that aren't trivially
+//! true and the heads of live kvars, whose hypotheses apply no bot kvar. A node is live if a live head is under it;
+//! the others have no head to check. The hypotheses of a live head apply only live kvars, so no bot or top kvar is
+//! ever applied where it matters, and none needs to be encoded.
 
-use fixpoint_data_structures::BitSet;
+use fixpoint_data_structures::{BitSet, IndexVec};
 
 use crate::{Constraint, CstrId, Dep, HeadId, KVarId, Lang, Pred};
 
@@ -20,14 +26,15 @@ pub struct Live {
 }
 
 impl Live {
-    /// The live parts of `cstr`, whose dependencies are `dep`.
+    /// The live parts of `cstr`, whose dependencies are `dep`: what isn't bot or top.
     pub fn new<L: Lang>(lang: &L, cstr: &Constraint<L>, dep: &Dep) -> Live {
+        let bot = bot_kvars(cstr, dep);
         let mut live = Live::empty(cstr);
         for h in cstr.heads() {
             if let Pred::Expr(e) = &cstr.head(h).pred
                 && !lang.is_true(e)
             {
-                live.mark_head(h, dep);
+                live.mark_head(h, dep, &bot);
             }
         }
         for h in cstr.heads() {
@@ -55,20 +62,20 @@ impl Live {
         }
     }
 
-    /// Marks `h` live, and the kvars of its hypotheses.
-    fn mark_head(&mut self, h: HeadId, dep: &Dep) {
-        if self.heads.insert(h) {
+    /// Marks `h` live, unless its hypotheses apply a bot kvar, and the kvars of its hypotheses: those aren't top.
+    fn mark_head(&mut self, h: HeadId, dep: &Dep, bot: &BitSet<KVarId>) {
+        if !dep.hyps(h).iter().any(|&k| bot.contains(k)) && self.heads.insert(h) {
             for &k in dep.hyps(h) {
-                self.mark_kvar(k, dep);
+                self.mark_kvar(k, dep, bot);
             }
         }
     }
 
     /// Marks `k` live, and its heads.
-    fn mark_kvar(&mut self, k: KVarId, dep: &Dep) {
+    fn mark_kvar(&mut self, k: KVarId, dep: &Dep, bot: &BitSet<KVarId>) {
         if self.kvars.insert(k) {
             for &h in dep.heads(k) {
-                self.mark_head(h, dep);
+                self.mark_head(h, dep, bot);
             }
         }
     }
@@ -95,5 +102,65 @@ impl Live {
     /// Whether the node `node` is live: whether a live head is under it.
     pub fn node(&self, node: CstrId) -> bool {
         self.nodes.contains(node)
+    }
+}
+
+/// The bot kvars of `cstr`, whose dependencies are `dep`: those not marked by propagation from the heads whose
+/// hypotheses apply no kvar.
+fn bot_kvars<L: Lang>(cstr: &Constraint<L>, dep: &Dep) -> BitSet<KVarId> {
+    let mut assumers = IndexVec::from_elem_n(Vec::new(), cstr.kvars().len());
+    for h in cstr.heads() {
+        for &k in dep.hyps(h) {
+            assumers[k].push(h);
+        }
+    }
+    let mut propagation = Propagation {
+        cstr,
+        assumers,
+        unmarked_hyps: cstr.heads().map(|h| dep.hyps(h).len()).collect(),
+        marked: BitSet::new_empty(cstr.kvars().len()),
+    };
+    for h in cstr.heads() {
+        if propagation.unmarked_hyps[h] == 0 {
+            propagation.mark_head(h);
+        }
+    }
+    let mut bot = BitSet::new_empty(cstr.kvars().len());
+    for k in cstr.kvars().filter(|&k| !propagation.marked.contains(k)) {
+        bot.insert(k);
+    }
+    bot
+}
+
+/// The state of the propagation that finds the kvars that aren't bot: a kvar is marked once a head whose hypotheses
+/// apply only marked kvars has it as its kvar.
+struct Propagation<'a, L: Lang> {
+    cstr: &'a Constraint<L>,
+    /// The heads whose hypotheses apply each kvar, while it is unmarked.
+    assumers: IndexVec<KVarId, Vec<HeadId>>,
+    /// How many unmarked kvars the hypotheses of each head apply.
+    unmarked_hyps: IndexVec<HeadId, usize>,
+    marked: BitSet<KVarId>,
+}
+
+impl<L: Lang> Propagation<'_, L> {
+    /// Marks the kvar of `h`, whose hypotheses apply only marked kvars, if it has one.
+    fn mark_head(&mut self, h: HeadId) {
+        if let Pred::KVar(app) = &self.cstr.head(h).pred {
+            self.mark_kvar(app.kvar);
+        }
+    }
+
+    /// Marks `k`, and the kvars of the heads whose hypotheses then apply only marked kvars.
+    fn mark_kvar(&mut self, k: KVarId) {
+        if !self.marked.insert(k) {
+            return;
+        }
+        for h in std::mem::take(&mut self.assumers[k]) {
+            self.unmarked_hyps[h] -= 1;
+            if self.unmarked_hyps[h] == 0 {
+                self.mark_head(h);
+            }
+        }
     }
 }

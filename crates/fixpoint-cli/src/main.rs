@@ -42,8 +42,9 @@ struct Args {
     /// Whether qualifiers range over function-sorted arguments.
     #[arg(long, value_name = "true|false", value_parser = task_option(":higher-order-qualifiers"))]
     higher_order_qualifiers: Option<TaskOption>,
-    /// Whether what can't matter to the concrete heads is pruned: the heads of kvars that don't flow into a concrete
-    /// head, and the subtrees with no head left to check.
+    /// Whether what can't matter to the concrete heads is pruned: the heads that assume a bot kvar (one no head
+    /// derives from facts), the heads of top kvars (those that don't flow into a concrete head), and the subtrees with
+    /// no head left to check.
     #[arg(long, value_name = "true|false", value_parser = task_option(":prune-dead"))]
     prune_dead: Option<TaskOption>,
     /// A file that gets every command sent to the solver, and its answers.

@@ -1,3 +1,7 @@
 /target
 /solvers
 __pycache__/
+# The generated corpora, which tests/corpus/gen.py makes
+/tests/corpus/flux/
+/tests/corpus/tock/
+/tests/corpus/lh/

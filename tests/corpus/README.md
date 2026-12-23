@@ -1,7 +1,8 @@
 # Generated corpus
 
 Queries that flux and liquid-haskell generate, each in two syntaxes, so liquid-fixpoint and fixpoint-rs can be
-compared on them. A directory per source holds each query's forms side by side; the extension says which is which:
+compared on them. They aren't tracked (see `.gitignore`): `gen.py` makes them, as described below. A directory per
+source holds each query's forms side by side; the extension says which is which:
 
 | File | Syntax | For |
 |---|---|---|
@@ -17,9 +18,9 @@ Every system has gzip, and both tools read a query from stdin:
     gzip -dc lh/pos/Map0.lf.smt2.gz | fixpoint --stdin        # liquid-fixpoint
 
 liquid-fixpoint reads only its Horn syntax from stdin, so a `.fq` or `.bfq` goes through a file:
-`gzip -dc lh/pos/Map0.bfq.gz > Map0.bfq && fixpoint <flags> Map0.bfq`, with the flags of the `.fq`'s first line. Four of the
-gzipped files are bigger than 1 MiB, the largest new file jj takes by default:
-`jj config set --repo snapshot.max-new-file-size 6MiB` lets it take them.
+`gzip -dc lh/pos/Map0.bfq.gz > Map0.bfq && fixpoint <flags> Map0.bfq`, with the flags of the `.fq`'s first line.
+
+As last generated:
 
 | Directory | Source | Queries |
 |---|---|---|

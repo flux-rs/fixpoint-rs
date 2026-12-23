@@ -98,6 +98,29 @@ fn corpus() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Pruning what can't matter to the concrete heads (`:prune-dead`, C4) changes no verdict of the suite.
+#[test]
+fn prune_dead_keeps_verdicts() {
+    let mut wrong = Vec::new();
+    for (path, src) in common::corpus() {
+        if expected(&src).is_none() {
+            continue;
+        }
+        let mut task = Context::new().elaborate(&parse(&src).unwrap()).unwrap();
+        task.options.prune_dead = true;
+        let pruned = verdict(&task, Dialect::Z3);
+        task.options.prune_dead = false;
+        let whole = verdict(&task, Dialect::Z3);
+        if pruned != whole {
+            wrong.push(format!(
+                "{}: pruned {pruned:?}, whole {whole:?}",
+                path.display()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Each `distinct` item is an assertion of its own, so `distinct` constants of different sorts are well-sorted, and
 /// constants of different items may be equal.
 #[test]

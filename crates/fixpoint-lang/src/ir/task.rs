@@ -44,6 +44,9 @@ pub struct Options {
     pub scrape: Scrape,
     /// Whether qualifier parameters range over function-sorted arguments too (F1). By default, `false`.
     pub higher_order_qualifiers: bool,
+    /// Whether what can't matter to the concrete heads is pruned, neither solved nor checked (C4). By default,
+    /// `true`.
+    pub prune_dead: bool,
 }
 
 impl Options {
@@ -55,6 +58,7 @@ impl Options {
             TaskOption::Padding(syntax::Padding::Scope) => self.padding = Padding::Scope,
             TaskOption::Scrape(s) => self.scrape = s,
             TaskOption::HigherOrderQualifiers(b) => self.higher_order_qualifiers = b,
+            TaskOption::PruneDead(b) => self.prune_dead = b,
         }
     }
 
@@ -64,6 +68,7 @@ impl Options {
             eliminate_non_cut: self.eliminate_non_cut,
             padding: self.padding,
             higher_order_qualifiers: self.higher_order_qualifiers,
+            prune_dead: self.prune_dead,
         }
     }
 }
@@ -75,6 +80,7 @@ impl Default for Options {
             padding: Padding::Scope,
             scrape: Scrape::None,
             higher_order_qualifiers: false,
+            prune_dead: true,
         }
     }
 }

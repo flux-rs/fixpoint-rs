@@ -6,7 +6,7 @@ use fixpoint_data_structures::Idx;
 
 use super::*;
 use crate::test_lang::{Q, S};
-use crate::{Binder, Builder, KVarApp, KVarDecl};
+use crate::{Binder, Builder, KVarApp, KVarDecl, Live};
 
 fn kvar(b: &mut Builder<S>, sorts: &[&'static str], self_args: usize, cut: bool) -> KVarId {
     b.declare_kvar(KVarDecl {
@@ -41,7 +41,7 @@ fn candidates(
     let k = kvar(&mut b, sorts, self_args, true);
     let root = b.head(Pred::Expr("true"), "").unwrap();
     let c = b.finish(root).unwrap();
-    let partition = Partition::new(&c, &Dep::new(&c), true);
+    let partition = Partition::new(&c, &Dep::new(&c), &Live::all(&c), true);
     let assignment = Assignment::new(&S, &c, &partition, quals, higher_order);
     assignment
         .candidates(k)
@@ -128,7 +128,7 @@ fn iterate_script(
     mut script: impl FnMut(usize, usize) -> Vec<usize>,
 ) -> (Result<(), String>, Vec<usize>) {
     let dep = Dep::new(cstr);
-    let partition = Partition::new(cstr, &dep, true);
+    let partition = Partition::new(cstr, &dep, &Live::all(cstr), true);
     let mut visits = Vec::new();
     let result = iterate(cstr, &dep, &partition, assignment, |h, _| {
         let visit = visits.iter().filter(|&&v| v == h.index()).count();
@@ -182,7 +182,7 @@ fn run<F: FnMut(usize, usize) -> Vec<usize>>(
     KVarId,
 ) {
     let (cstr, c, d) = example();
-    let partition = Partition::new(&cstr, &Dep::new(&cstr), true);
+    let partition = Partition::new(&cstr, &Dep::new(&cstr), &Live::all(&cstr), true);
     let quals = [Q(vec!["Int"]), Q(vec!["Int"])];
     let mut assignment = Assignment::new(&S, &cstr, &partition, &quals, false);
     let (result, visits) = iterate_script(&cstr, &mut assignment, script);
@@ -242,7 +242,7 @@ fn false_to_true() {
     let h = b.head(app(k, &["x"]), "").unwrap();
     let root = forall(&mut b, "x", h);
     let cstr = b.finish(root).unwrap();
-    let partition = Partition::new(&cstr, &Dep::new(&cstr), true);
+    let partition = Partition::new(&cstr, &Dep::new(&cstr), &Live::all(&cstr), true);
     let mut assignment = Assignment::new(&S, &cstr, &partition, &[Q(vec!["Int"])], false);
     assert!(matches!(
         assignment.alive(k).collect::<Vec<_>>()[..],

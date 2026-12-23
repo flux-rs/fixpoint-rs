@@ -65,7 +65,7 @@ c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. c | guards → c
 - `Constraint<L: Lang>` owns flat vectors indexed by `CstrId`, `BinderId`, `KVarId`, `HeadId`. Nodes store their
   parent, depth and pre/post-order numbers, so ancestor tests are O(1) and paths need no allocation.
 - It is **immutable once built**. Passes return side tables indexed by id (sets, assignments, solutions), not
-  modified copies. "Eliminated" and "sliced away" are bitsets.
+  modified copies. "Eliminated" and "live" (C4) are bitsets.
 - Construction goes through a builder. `finish` rejects a node with two parents, a node the root doesn't reach, an
   undeclared kvar, wrong kvar arity, and two `forall`s that bind the same variable.
 - **The variables of the `forall`s are distinct.** A variable then identifies its binder wherever it is used, with
@@ -361,7 +361,7 @@ Separately, cvc5 expands a shared arithmetic sum into a tree internally, whateve
 ## 1.9 Pipeline
 
 ```
-parse → elaborate → Constraint → slice → partition → zap (acyclic) → fix (cut) → check concrete heads → Outcome
+parse → elaborate → Constraint → prune dead → partition → zap (acyclic) → fix (cut) → check concrete heads → Outcome
         (fixpoint-lang)            └────────────── fixpoint-core::driver ─────────────────┘
 ```
 
@@ -655,14 +655,23 @@ since `solve` makes them hold. A head the solver answers `unknown` for fails.
 *Refs:* paper `Dep`, `Partition`; LF `Graph/Deps.hs`.
 *Accept:* unit tests; a property test that removing the cut set always leaves an acyclic graph.
 
-### C4. Slicing — S
+### C4. Pruning what is dead — S
 *Depends on: C3.*
 
 Return the set of heads that matter: concrete heads that aren't trivially true, and kvar heads that can reach one.
 Kvars with no remaining heads are solved to `false`.
 
-*Refs:* LF `slice` in `Graph/Deps.hs`.
-*Accept:* unit tests, including a kvar that appears only in heads and one that appears only in guards.
+**Done** (`Live`, in `live.rs`). A concrete head is live unless the client says it is trivially true
+(`Lang::is_true`); a kvar is live if a live head assumes it, and a head of a live kvar is live; a node is live if a
+live head is under it. `Dep::retain` then forgets the dead heads and the guards at dead nodes, so the partition, the
+scopes, the cubes and the worklist see only what is live. A dead kvar is neither cut nor acyclic: nothing asks for
+its solution. `check` skips the dead nodes. It is a cone-of-influence reduction; `:prune-dead false` turns it
+off. On LH's Base it is the difference between 7 minutes and seconds: the kvars with the largest eliminated
+solutions are all dead. Solving to `false` the kvars no fact derives is still to do; it would make the heads under
+them dead too.
+
+*Accept:* unit tests, including a kvar that appears only in heads and one that appears only in guards; the suite's
+verdicts don't change with it off.
 
 ### Z1. Solutions of eliminated kvars — M
 *Depends on: C2, C3.*
@@ -808,8 +817,8 @@ elimination on or off, and limits; F5 adds scraping. `Outcome` has statistics an
 A solver and its `SmtContext` serve one call (1.4, lifetime).
 
 **Partly done** as `core::verify(lang, cstr, quals, config, solver, encoder) -> Outcome`, with `Config` holding the
-padding, elimination and higher-order qualifiers, and `Outcome` the assignment of the cut kvars and the failing
-heads. The caller still sets the solver up (`ArenaEncoder::new` and its assertions). Missing: slicing (C4), limits,
+padding, elimination, higher-order qualifiers and pruning (C4), and `Outcome` the assignment of the cut kvars and the
+failing heads. The caller still sets the solver up (`ArenaEncoder::new` and its assertions). Missing: limits,
 statistics, and the solutions of eliminated kvars in the outcome.
 
 *Accept:* small constraints mixing cut and eliminated kvars, in particular a cut kvar whose readers see it only through
@@ -856,6 +865,7 @@ Options use SMT-LIB's command syntax, with our own options and typed values, one
 - `(set-option :padding explicit|scope)`, by default `scope` (1.5).
 - `(set-option :scrape none|head|both)`, by default `none` (F5).
 - `(set-option :higher-order-qualifiers true|false)`, by default `false` (F1).
+- `(set-option :prune-dead true|false)`, by default `true` (C4).
 
 Elaboration records them in `Task::options` (`ir::Options`), with the defaults for the options not set.
 
@@ -956,7 +966,7 @@ them before handing the solver to the core. **Done** with L5.
 - Elimination of the kvars that aren't cut is on by default (`:eliminate-non-cut`); off, every kvar is solved by
   predicate abstraction.
 - **The CLI is done**, with clap: `--solver z3|cvc5`, `--solver-path`, `--timeout` (seconds),
-  `--eliminate-non-cut`, `--padding`, `--higher-order-qualifiers` (values as in `set-option`, parsed by
+  `--eliminate-non-cut`, `--padding`, `--higher-order-qualifiers`, `--prune-dead` (values as in `set-option`, parsed by
   `TaskOption::parse`) and `--transcript`. `--api` runs the solver through its library API instead, if the CLI
   is built with the feature `z3-api` or `cvc5-api` (the bindings of S4, S5); it conflicts with `--solver-path` and
   `--transcript`. It prints `safe`, or `unsafe` and the failing heads by tag. Tested in

@@ -185,6 +185,9 @@ pub enum TaskOption {
     /// `:higher-order-qualifiers true|false`: whether qualifier parameters range over function-sorted arguments
     /// too (F1). By default, `false`.
     HigherOrderQualifiers(bool),
+    /// `:prune-dead true|false`: whether what can't matter to the concrete heads is pruned, neither solved nor
+    /// checked (C4). By default, `true`.
+    PruneDead(bool),
 }
 
 /// Which binders of an eliminated kvar's solution are shared with a use (PLAN 1.5).
@@ -209,7 +212,7 @@ pub enum Scrape {
 
 impl TaskOption {
     /// Every option with every value, to parse them.
-    const ALL: [TaskOption; 9] = [
+    const ALL: [TaskOption; 11] = [
         TaskOption::EliminateNonCut(true),
         TaskOption::EliminateNonCut(false),
         TaskOption::Padding(Padding::Explicit),
@@ -219,6 +222,8 @@ impl TaskOption {
         TaskOption::Scrape(Scrape::Both),
         TaskOption::HigherOrderQualifiers(true),
         TaskOption::HigherOrderQualifiers(false),
+        TaskOption::PruneDead(true),
+        TaskOption::PruneDead(false),
     ];
 
     /// Returns the option `name` set to `value`, such as `:padding` and `scope`. If there is no such option, or
@@ -242,16 +247,19 @@ impl TaskOption {
             TaskOption::Padding(_) => ":padding",
             TaskOption::Scrape(_) => ":scrape",
             TaskOption::HigherOrderQualifiers(_) => ":higher-order-qualifiers",
+            TaskOption::PruneDead(_) => ":prune-dead",
         }
     }
 
     /// The option's value as written, such as `scope`.
     pub fn value(self) -> &'static str {
         match self {
-            TaskOption::EliminateNonCut(true) | TaskOption::HigherOrderQualifiers(true) => "true",
-            TaskOption::EliminateNonCut(false) | TaskOption::HigherOrderQualifiers(false) => {
-                "false"
-            }
+            TaskOption::EliminateNonCut(true)
+            | TaskOption::HigherOrderQualifiers(true)
+            | TaskOption::PruneDead(true) => "true",
+            TaskOption::EliminateNonCut(false)
+            | TaskOption::HigherOrderQualifiers(false)
+            | TaskOption::PruneDead(false) => "false",
             TaskOption::Padding(Padding::Explicit) => "explicit",
             TaskOption::Padding(Padding::Scope) => "scope",
             TaskOption::Scrape(Scrape::None) => "none",

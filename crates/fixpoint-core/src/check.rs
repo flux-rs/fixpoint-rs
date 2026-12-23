@@ -3,7 +3,7 @@
 use fixpoint_smt::{SatResult, SmtContext, Solver};
 
 use crate::encode::{Encoder, Hyps};
-use crate::{AcyclicSolutions, Assignment, Constraint, CstrId, HeadId, Lang, NodeKind, Pred};
+use crate::{AcyclicSolutions, Assignment, Constraint, CstrId, HeadId, Lang, Live, NodeKind, Pred};
 
 /// What is left to do in the walk of [`check`].
 enum Step {
@@ -13,16 +13,18 @@ enum Step {
     Pop,
 }
 
-/// Checks the concrete heads of `cstr` in `solver`, with each cut kvar solved as `assignment` says, whose
+/// Checks the live concrete heads of `cstr` in `solver`, with each cut kvar solved as `assignment` says, whose
 /// candidates are made from `quals`, and each eliminated kvar by its solution in `solutions`. Returns the heads
 /// that don't hold, in tree order. A head the solver can't decide doesn't hold. Heads of kvars aren't checked:
-/// [`solve`](crate::solve) makes them hold.
+/// [`solve`](crate::solve) makes them hold. Nodes that aren't live, as `live` says, are skipped: a concrete head
+/// that isn't live is trivially true.
 ///
 /// Each binder gets one SMT constant, and each implication a solver scope, so siblings share the assertions above
 /// them. `solver` must have what `encoder` needs declared and the axioms asserted, with no scope open.
 pub fn check<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     cstr: &Constraint<L>,
     quals: &[L::Qual],
+    live: &Live,
     assignment: &Assignment<L>,
     solutions: &AcyclicSolutions<'_, L>,
     solver: &mut S,
@@ -33,7 +35,8 @@ pub fn check<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     let mut stack = vec![Step::Visit(cstr.root())];
     while let Some(step) = stack.pop() {
         let node = match step {
-            Step::Visit(node) => node,
+            Step::Visit(node) if live.node(node) => node,
+            Step::Visit(_) => continue,
             Step::Pop => {
                 solver.pop()?;
                 continue;

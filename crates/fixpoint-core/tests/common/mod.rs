@@ -26,6 +26,11 @@ impl Lang for S {
     fn is_func_sort(&self, s: &&'static str) -> bool {
         s.starts_with("func")
     }
+
+    /// The expression `true` is trivially true.
+    fn is_true(&self, e: &&'static str) -> bool {
+        *e == "true"
+    }
 }
 
 /// A qualifier with parameters of these sorts. A sort `@n` is the sort parameter `n`, which matches any sort, the

@@ -5,7 +5,7 @@
 
 use fixpoint_data_structures::IndexVec;
 
-use crate::{Constraint, GuardId, HeadId, KVarId, Lang, NodeKind, Pred};
+use crate::{Constraint, GuardId, HeadId, KVarId, Lang, Live, NodeKind, Pred};
 
 /// The kvar dependencies of a [`Constraint`]: where each kvar is used, and which kvars flow into which.
 #[derive(Debug)]
@@ -74,25 +74,30 @@ impl Dep {
             }
         }
 
-        let mut succs = IndexVec::from_elem_n(Vec::new(), nkvars);
-        for h in cstr.heads() {
-            if let Pred::KVar(app) = &cstr.head(h).pred {
-                for &k in &hyps[h] {
-                    succs[k].push(app.kvar);
-                }
-            }
-        }
-        for k in succs.indices() {
-            let s: &mut Vec<KVarId> = &mut succs[k];
-            s.sort_unstable();
-            s.dedup();
-        }
+        let succs = succs(cstr, &hyps);
         Dep {
             heads,
             guards: kvar_guards,
             hyps,
             succs,
         }
+    }
+
+    /// Keeps only the live heads and the guards at live nodes, as `live` says, and the dependencies through them.
+    /// A head that isn't live keeps no hypotheses, and a kvar that isn't live then occurs nowhere.
+    pub fn retain<L: Lang>(&mut self, cstr: &Constraint<L>, live: &Live) {
+        for heads in self.heads.iter_mut() {
+            heads.retain(|&h| live.head(h));
+        }
+        for guards in self.guards.iter_mut() {
+            guards.retain(|g| live.node(g.node));
+        }
+        for h in cstr.heads() {
+            if !live.head(h) {
+                self.hyps[h].clear();
+            }
+        }
+        self.succs = succs(cstr, &self.hyps);
     }
 
     /// The heads where `k` occurs, in tree order.
@@ -120,6 +125,26 @@ impl Dep {
     pub fn flows_into(&self, from: KVarId, to: KVarId) -> bool {
         self.succs[from].binary_search(&to).is_ok()
     }
+}
+
+/// The kvars each kvar flows into, ascending, given the kvars in the hypotheses of each head.
+fn succs<L: Lang>(
+    cstr: &Constraint<L>,
+    hyps: &IndexVec<HeadId, Vec<KVarId>>,
+) -> IndexVec<KVarId, Vec<KVarId>> {
+    let mut succs = IndexVec::from_elem_n(Vec::new(), cstr.kvars().len());
+    for h in cstr.heads() {
+        if let Pred::KVar(app) = &cstr.head(h).pred {
+            for &k in &hyps[h] {
+                succs[k].push(app.kvar);
+            }
+        }
+    }
+    for s in succs.iter_mut() {
+        s.sort_unstable();
+        s.dedup();
+    }
+    succs
 }
 
 /// The kvars appearing in `guards`, with their positions.

@@ -4,7 +4,7 @@
 
 mod common;
 
-use fixpoint_core::{Builder, Constraint, Dep, KVarApp, KVarDecl, KVarId, Partition, Pred};
+use fixpoint_core::{Builder, Constraint, Dep, KVarApp, KVarDecl, KVarId, Live, Partition, Pred};
 use fixpoint_data_structures::Idx;
 use proptest::prelude::*;
 
@@ -55,7 +55,7 @@ fn partition(
     eliminate: bool,
 ) -> (Vec<usize>, Vec<usize>) {
     let c = constraint(n, cuts, heads);
-    let p = Partition::new(&c, &Dep::new(&c), eliminate);
+    let p = Partition::new(&c, &Dep::new(&c), &Live::all(&c), eliminate);
     let cut = p.cut().map(KVarId::index).collect();
     let acyclic = p.acyclic().iter().map(|k| k.index()).collect();
     (cut, acyclic)
@@ -138,7 +138,7 @@ proptest! {
     fn cut_set_breaks_every_cycle((n, cuts, heads) in cases()) {
         let c = constraint(n, &cuts, &heads);
         let dep = Dep::new(&c);
-        let p = Partition::new(&c, &dep, true);
+        let p = Partition::new(&c, &dep, &Live::all(&c), true);
         let mut position = vec![None; n];
         for (i, k) in p.acyclic().iter().enumerate() {
             prop_assert!(!p.is_cut(*k));

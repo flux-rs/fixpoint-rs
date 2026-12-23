@@ -5,7 +5,7 @@
 mod common;
 
 use fixpoint_core::{
-    AcyclicSolutions, Candidate, Constraint, CstrId, Dep, KVarId, Lang, NodeKind, Padding,
+    AcyclicSolutions, Candidate, Constraint, CstrId, Dep, KVarId, Lang, Live, NodeKind, Padding,
     Partition, Pred, Qualifier, Scope, candidates,
 };
 use fixpoint_data_structures::Idx;
@@ -104,7 +104,7 @@ fn check_dep(c: &Constraint<Arena>) {
             assert!(matches!(c.guard(g), Pred::KVar(app) if app.kvar == k));
         }
     }
-    let p = Partition::new(c, &dep, true);
+    let p = Partition::new(c, &dep, &Live::all(c), true);
     assert_eq!(p.cut().count() + p.acyclic().len(), c.kvars().len());
 }
 
@@ -150,7 +150,7 @@ fn check_scope(task: &Task) {
 /// The solution of the acyclic kvar `k` has a cube for each of its heads, which binds only variables bound on the
 /// head's path, and none of the solution's free variables.
 fn check_solution(c: &Constraint<Arena>, dep: &Dep, scope: &Scope, k: KVarId) {
-    let partition = Partition::new(c, dep, true);
+    let partition = Partition::new(c, dep, &Live::all(c), true);
     let solutions = AcyclicSolutions::new(c, dep, &partition, scope);
     let Some(solution) = solutions.solution(k) else {
         assert!(partition.is_cut(k));
@@ -918,12 +918,14 @@ fn options() {
     let src = "(set-option :eliminate-non-cut false)
 (set-option :padding scope)
 (set-option :scrape head)
-(set-option :higher-order-qualifiers true)";
+(set-option :higher-order-qualifiers true)
+(set-option :prune-dead false)";
     let expected = Options {
         eliminate_non_cut: false,
         padding: Padding::Scope,
         scrape: Scrape::Head,
         higher_order_qualifiers: true,
+        prune_dead: false,
     };
     assert_eq!(elaborate(src).unwrap().options, expected);
 }

@@ -106,6 +106,10 @@ fn items() {
             "(set-option :higher-order-qualifiers true)",
             "(set-option :higher-order-qualifiers true)",
         ),
+        (
+            "(set-option :prune-dead false)",
+            "(set-option :prune-dead false)",
+        ),
         ("(constraint ((> x 0)))", "(constraint ((> x 0)))"),
     ];
     for (src, printed) in cases {

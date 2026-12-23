@@ -1,12 +1,13 @@
-//! The pipeline from a constraint to an outcome (PLAN 1.9, D1): partition the kvars, eliminate the acyclic ones,
-//! solve the cut ones by predicate abstraction, and check the concrete heads. Slicing (C4) isn't done yet.
+//! The pipeline from a constraint to an outcome (PLAN 1.9, D1): prune what can't matter to the concrete heads
+//! (C4), partition the kvars, eliminate the acyclic ones, solve the cut ones by predicate abstraction, and check the
+//! concrete heads.
 
 use fixpoint_smt::Solver;
 
 use crate::encode::Encoder;
 use crate::{
-    AcyclicSolutions, Assignment, Constraint, Dep, HeadId, Lang, Padding, Partition, Scope, check,
-    solve,
+    AcyclicSolutions, Assignment, Constraint, Dep, HeadId, Lang, Live, Padding, Partition, Scope,
+    check, solve,
 };
 
 /// How to solve a constraint.
@@ -18,6 +19,8 @@ pub struct Config {
     pub padding: Padding,
     /// Whether qualifier parameters range over function-sorted arguments too.
     pub higher_order_qualifiers: bool,
+    /// Whether the heads, kvars and nodes that aren't live ([`Live`]) are pruned: neither solved nor checked.
+    pub prune_dead: bool,
 }
 
 impl Default for Config {
@@ -26,6 +29,7 @@ impl Default for Config {
             eliminate_non_cut: true,
             padding: Padding::Scope,
             higher_order_qualifiers: false,
+            prune_dead: true,
         }
     }
 }
@@ -46,6 +50,15 @@ impl<L: Lang> Outcome<L> {
     }
 }
 
+/// The live parts of `cstr`, whose dependencies are `dep`: all of it, unless `config` prunes what is dead.
+fn live<L: Lang>(lang: &L, cstr: &Constraint<L>, dep: &Dep, config: &Config) -> Live {
+    if config.prune_dead {
+        Live::new(lang, cstr, dep)
+    } else {
+        Live::all(cstr)
+    }
+}
+
 /// Solves the kvars of `cstr` as `config` says, with candidates made from `quals`, and checks its concrete heads,
 /// in `solver`.
 ///
@@ -58,8 +71,10 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     solver: &mut S,
     encoder: &mut T,
 ) -> Result<Outcome<L>, T::Error> {
-    let dep = Dep::new(cstr);
-    let partition = Partition::new(cstr, &dep, config.eliminate_non_cut);
+    let mut dep = Dep::new(cstr);
+    let live = live(lang, cstr, &dep, config);
+    dep.retain(cstr, &live);
+    let partition = Partition::new(cstr, &dep, &live, config.eliminate_non_cut);
     let scope = Scope::new(lang, cstr, &dep, config.padding);
     let solutions = AcyclicSolutions::new(cstr, &dep, &partition, &scope);
     let assignment = solve(
@@ -73,6 +88,6 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
         solver,
         encoder,
     )?;
-    let failed = check(cstr, quals, &assignment, &solutions, solver, encoder)?;
+    let failed = check(cstr, quals, &live, &assignment, &solutions, solver, encoder)?;
     Ok(Outcome { assignment, failed })
 }

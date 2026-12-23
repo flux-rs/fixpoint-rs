@@ -95,6 +95,15 @@ impl core::Lang for Arena {
         let (_, body) = self.split_forall(*s);
         matches!(self.sort_kind(body), SortKind::Func { .. })
     }
+
+    /// `true`, and a conjunction of trivially true predicates (none included), are trivially true.
+    fn is_true(&self, e: &ExprId) -> bool {
+        match self.kind(*e) {
+            NodeKind::Lit(Lit::Bool(b)) => b,
+            NodeKind::And => self.operands(*e).iter().all(|a| self.is_true(a)),
+            _ => false,
+        }
+    }
 }
 
 /// A qualifier, as [`fixpoint_core`] sees it. Matching its parameters binds its sort parameters `@(n)`.

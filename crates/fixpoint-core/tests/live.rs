@@ -1,0 +1,210 @@
+//! Tests of the live heads, kvars and nodes of a constraint, and of the dependencies and partition restricted to
+//! them.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use fixpoint_core::{
+    Builder, Constraint, CstrId, Dep, HeadId, KVarApp, KVarDecl, KVarId, Live, Partition, Pred,
+};
+use fixpoint_data_structures::Idx;
+use proptest::prelude::*;
+
+use common::S;
+
+/// The head of a [`HeadSpec`]: a kvar, by number, or a concrete predicate.
+#[derive(Clone, Copy, Debug)]
+enum Head {
+    KVar(usize),
+    Conc(&'static str),
+}
+
+/// A head, in tree order: the kvars applied in its hypotheses, and the head itself.
+type HeadSpec = (Vec<usize>, Head);
+
+/// The constraint with kvars `0..n`, and one implication per head of `heads` under a root `and`. Returns it, with
+/// the implication of each head.
+fn constraint(n: usize, heads: &[HeadSpec]) -> (Constraint<S>, Vec<CstrId>) {
+    let mut b = Builder::<S>::new();
+    let kvars: Vec<_> = (0..n)
+        .map(|_| {
+            b.declare_kvar(KVarDecl {
+                name: "k",
+                sorts: vec![],
+                self_args: 0,
+                cut: false,
+            })
+        })
+        .collect();
+    let app = |k: usize| {
+        Pred::KVar(KVarApp {
+            kvar: kvars[k],
+            args: vec![],
+            inst: (),
+        })
+    };
+    let mut implications = Vec::new();
+    for (hyps, head) in heads {
+        let pred = match *head {
+            Head::KVar(k) => app(k),
+            Head::Conc(p) => Pred::Expr(p),
+        };
+        let node = b.head(pred, "").unwrap();
+        implications.push(
+            b.implies(hyps.iter().map(|&k| app(k)).collect(), node)
+                .unwrap(),
+        );
+    }
+    let root = b.and(implications.clone()).unwrap();
+    (b.finish(root).unwrap(), implications)
+}
+
+/// The live heads, by position in `heads`, and the live kvars, by number.
+fn live(n: usize, heads: &[HeadSpec]) -> (Vec<usize>, Vec<usize>) {
+    let (c, _) = constraint(n, heads);
+    let live = Live::new(&S, &c, &Dep::new(&c));
+    let hs = c
+        .heads()
+        .filter(|&h| live.head(h))
+        .map(HeadId::index)
+        .collect();
+    let ks = c
+        .kvars()
+        .filter(|&k| live.kvar(k))
+        .map(KVarId::index)
+        .collect();
+    (hs, ks)
+}
+
+/// A kvar that is never assumed can't matter to a concrete head, so its heads are dead.
+#[test]
+fn only_in_heads() {
+    let heads = [(vec![], Head::KVar(0)), (vec![], Head::Conc("p"))];
+    assert_eq!(live(1, &heads), (vec![1], vec![]));
+}
+
+/// A kvar assumed by a concrete head is live, even with no heads of its own.
+#[test]
+fn only_in_guards() {
+    let heads = [(vec![0], Head::Conc("p"))];
+    assert_eq!(live(1, &heads), (vec![0], vec![0]));
+}
+
+/// `k2` flows into `k1`, and `k1` into a concrete head; `k3` flows only into `k4`, which nothing assumes.
+#[test]
+fn chains() {
+    let heads = [
+        (vec![2], Head::KVar(1)),
+        (vec![1], Head::KVar(0)),
+        (vec![0], Head::Conc("p")),
+        (vec![3], Head::KVar(4)),
+        (vec![], Head::KVar(3)),
+    ];
+    assert_eq!(live(5, &heads), (vec![0, 1, 2], vec![0, 1, 2]));
+}
+
+/// A trivially true concrete head needs nothing, so the kvars it assumes are dead.
+#[test]
+fn trivially_true_head() {
+    let heads = [(vec![0], Head::Conc("true")), (vec![], Head::KVar(0))];
+    assert_eq!(live(1, &heads), (vec![], vec![]));
+}
+
+/// A node is live if a live head is under it: the root, and the implications of the live heads.
+#[test]
+fn nodes() {
+    let heads = [(vec![], Head::KVar(0)), (vec![], Head::Conc("p"))];
+    let (c, implications) = constraint(1, &heads);
+    let live = Live::new(&S, &c, &Dep::new(&c));
+    assert!(live.node(c.root()));
+    assert!(!live.node(implications[0]));
+    assert!(live.node(implications[1]));
+}
+
+/// Without pruning, everything is live.
+#[test]
+fn all() {
+    let heads = [(vec![], Head::KVar(0)), (vec![0], Head::Conc("true"))];
+    let (c, implications) = constraint(1, &heads);
+    let live = Live::all(&c);
+    assert!(c.heads().all(|h| live.head(h)) && c.kvars().all(|k| live.kvar(k)));
+    assert!(implications.iter().all(|&n| live.node(n)));
+}
+
+/// Restricted to the live heads, the dependencies forget the dead ones, and the partition leaves out the dead
+/// kvars. `k0` is live, but it is also assumed above a head of `k1`, which is dead: that guard goes, and `k0` no
+/// longer flows into `k1`.
+#[test]
+fn retain() {
+    let heads = [
+        (vec![], Head::KVar(0)),
+        (vec![0], Head::Conc("p")),
+        (vec![0], Head::KVar(1)),
+    ];
+    let (c, implications) = constraint(2, &heads);
+    let mut dep = Dep::new(&c);
+    let [k0, k1] = [KVarId::new(0), KVarId::new(1)];
+    assert_eq!((dep.guards(k0).len(), dep.succs(k0)), (2, &[k1][..]));
+    let live = Live::new(&S, &c, &dep);
+    dep.retain(&c, &live);
+    assert_eq!(dep.heads(k0), &[HeadId::new(0)]);
+    assert!(dep.heads(k1).is_empty());
+    let guards: Vec<_> = dep.guards(k0).iter().map(|g| g.node).collect();
+    assert_eq!(guards, [implications[1]]);
+    assert_eq!(dep.succs(k0), &[] as &[KVarId]);
+    let p = Partition::new(&c, &dep, &live, true);
+    assert_eq!((p.cut().count(), p.acyclic()), (0, &[k0][..]));
+}
+
+/// Up to 5 heads over the kvars `0..n`, each with up to 2 hypotheses, concrete about a third of the time, and then
+/// trivially true about a third of the time.
+fn heads(n: usize) -> impl Strategy<Value = Vec<HeadSpec>> {
+    let head = prop_oneof![
+        (0..n).prop_map(Head::KVar),
+        (0..n).prop_map(Head::KVar),
+        Just(Head::Conc("p")),
+        Just(Head::Conc("p")),
+        Just(Head::Conc("true")),
+    ];
+    prop::collection::vec((prop::collection::vec(0..n, 0..3), head), 0..6)
+}
+
+fn cases() -> impl Strategy<Value = (usize, Vec<HeadSpec>)> {
+    (1..6usize).prop_flat_map(|n| (Just(n), heads(n)))
+}
+
+/// Whether `k` flows, through kvars, into a concrete head that isn't trivially true.
+fn reaches(c: &Constraint<S>, dep: &Dep, k: KVarId, seen: &mut Vec<KVarId>) -> bool {
+    if seen.contains(&k) {
+        return false;
+    }
+    seen.push(k);
+    c.heads()
+        .filter(|&h| dep.hyps(h).contains(&k))
+        .any(|h| match &c.head(h).pred {
+            Pred::Expr(e) => *e != "true",
+            Pred::KVar(app) => reaches(c, dep, app.kvar, seen),
+        })
+}
+
+proptest! {
+    /// A kvar is live exactly when it flows into a concrete head that isn't trivially true, and a head is live
+    /// exactly when it is such a head or a head of a live kvar.
+    #[test]
+    fn live_is_what_reaches_a_concrete_head((n, heads) in cases()) {
+        let (c, _) = constraint(n, &heads);
+        let dep = Dep::new(&c);
+        let live = Live::new(&S, &c, &dep);
+        for k in c.kvars() {
+            prop_assert_eq!(live.kvar(k), reaches(&c, &dep, k, &mut Vec::new()));
+        }
+        for h in c.heads() {
+            let expected = match &c.head(h).pred {
+                Pred::Expr(e) => *e != "true",
+                Pred::KVar(app) => live.kvar(app.kvar),
+            };
+            prop_assert_eq!(live.head(h), expected);
+        }
+    }
+}

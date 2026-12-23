@@ -61,9 +61,10 @@ build in `flux-dist/sysroot/`, and each corpus's queries in `<corpus>/dump/`. Th
    lists. The LH query is kept as `.fq` and `.bfq`, as LH wrote it, and fq2horn converts it, in one run, to the Horn
    syntax, as `.lf.smt2` (see `fq2horn.hs` for how; a query that needs PLE is left out), and from the query in
    memory, with the same rewrites, to ours, as `.smt2`, where the sort variables of qualifiers are holes, not sort
-   parameters. Both ways give the same `.smt2`, as `fq2horn --smt --infer` on the `.lf.smt2` would. A form either
-   doesn't know is an error, so no file is half-converted. The LH files are gzipped, without a time stamp, so the
-   same query gives the same bytes.
+   parameters. Only the query in memory has the type variables that each kvar's applications instantiate, LF's
+   `$k[@a:=int]`, which are the kvar's sort parameters in ours: LF's Horn reader drops such substitutions, so
+   `fq2horn --smt --infer` on the `.lf.smt2` gives a kvar none. A form either doesn't know is an error, so no file is
+   half-converted. The LH files are gzipped, without a time stamp, so the same query gives the same bytes.
 
 At the end it prints each clone's commit and the queries that fq2horn can't convert. Its docstring
 lists the environment variables, for timeouts, memory and parallelism.

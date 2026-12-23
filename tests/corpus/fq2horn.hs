@@ -3,8 +3,9 @@ LF's `.smt2` syntax, the one flux writes; and rewrites a Horn query, flux's or L
 
 Usage: fq2horn FILE.fq            writes the Horn query to stdout
        fq2horn FILE.fq LF OUT     writes the Horn query to LF, and in our syntax to OUT, from the query in memory,
-                                  with the sort variables of qualifiers as holes, as `--smt --infer` would from LF; if
-                                  it can't be written in ours, LF is written and the exit code is 4
+                                  with the sort variables of qualifiers as holes, as `--smt --infer` would from LF,
+                                  and with the kvars' sort parameters, which LF lacks; if it can't be written in ours,
+                                  LF is written and the exit code is 4
        fq2horn --flags FILE.fq    prints, one per line, the LF flags of the options LH solved FILE with
        fq2horn --smt IN OUT [DIRECTIVE] [--infer]
                                   writes the Horn query IN in our syntax to OUT, with `;@ DIRECTIVE` first if given;

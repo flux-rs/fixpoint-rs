@@ -10,7 +10,7 @@ use fixpoint_core::{
 };
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{Arena, Domain, Options, Sort, SortKind, Task, VarId};
+use fixpoint_lang::ir::{Arena, Domain, Options, ParamKind, Sort, SortKind, Task, VarId};
 use fixpoint_lang::syntax::{Scrape, parse};
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
@@ -640,6 +640,42 @@ fn inferred_qualifier_params() {
         |i: usize, sort: Sort| q.match_sort(&task.arena, i, sort, &[], &mut q.empty_subst());
     assert!(matches(1, int_bool));
     assert!(!matches(1, Sort::INT));
+}
+
+/// A hole that the body applies, as `size`'s argument `(B A)`, makes a sort parameter that is a sort constructor,
+/// and the qualifier matches curried, as unification is: `(A B)` matches `(list Int)`, `(Either Int Bool)` at
+/// `A := (Either Int)`, and `(M Int)` of a kvar's sort constructor parameter `M`, but not `Int`.
+#[test]
+fn higher_kinded_qualifier_params() {
+    let src = "(declare-datatype list (par (A) ((nil) (cons (head A) (tail (list A))))))\n\
+               (declare-sort Either 2)\n\
+               (declare-const size (par ((B 1) A) (func ((B A)) Int)))\n\
+               (qualif Size ((v Int) (xs ?a) (ys ?a)) (= v (+ (size xs) (size ys))))";
+    let task = elaborate(src).unwrap();
+    let q = &task.qualifiers[0];
+    let xs = task.arena.display_sort(q.params[1].binder.sort).to_string();
+    assert_eq!(xs, "(A B)");
+    let ctor = |name: &str| {
+        let found = task
+            .arena
+            .sort_ctors()
+            .find(|(_, d)| d.name.as_str() == name);
+        found.unwrap().0
+    };
+    let list_int = task.arena.app(ctor("list"), &[Sort::INT]).unwrap();
+    let either = (task.arena.app(ctor("Either"), &[Sort::INT, Sort::BOOL])).unwrap();
+    let m_int = (task.arena).apply(task.arena.mk(SortKind::Param(0)), &[Sort::INT]);
+    let matches = |sort: Sort, kvar_params: &[ParamKind]| {
+        q.match_sort(&task.arena, 1, sort, kvar_params, &mut q.empty_subst())
+    };
+    assert!(matches(list_int, &[]));
+    assert!(matches(either, &[]));
+    assert!(matches(m_int, &[ParamKind::Ctor(1)]));
+    assert!(!matches(Sort::INT, &[]));
+    let mut su = q.empty_subst();
+    assert!(q.match_sort(&task.arena, 1, list_int, &[], &mut su));
+    assert!(!q.match_sort(&task.arena, 2, either, &[], &mut su));
+    assert!(q.match_sort(&task.arena, 2, list_int, &[], &mut su));
 }
 
 /// A sort parameter bounded by a domain matches the sorts in that domain only.

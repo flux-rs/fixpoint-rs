@@ -448,9 +448,9 @@ impl Arena {
     /// Checks whether `pat`, which may mention the sort parameters of a qualifier, matches `sort`, the sort of a
     /// kvar's parameter, given the bindings in `su`, binding each parameter `n` to a sort in `domains[n]` only. The
     /// kvar's sort parameter `i` in `sort` is one of the sorts in the domain of `kvar_params[i]`, so `n` may be bound
-    /// to it if all of them are in `domains[n]`. A kvar's parameter that is a sort constructor is in a sort only
-    /// applied, and a parameter of the qualifier matches the application whole. If it matches, adds the bindings
-    /// it needs to `su`.
+    /// to it if all of them are in `domains[n]`. A parameter of the qualifier that is a sort constructor is in `pat`
+    /// applied, and the application matches curried, as unification is ([`Arena::match_apply`]). If it matches,
+    /// adds the bindings it needs to `su`.
     pub(crate) fn match_sort(
         &self,
         pat: Sort,
@@ -485,8 +485,48 @@ impl Arena {
             (SortKind::Func { arg: pa, ret: pr }, SortKind::Func { arg: sa, ret: sr }) => {
                 matches(pa, sa, su) && matches(pr, sr, su)
             }
+            (SortKind::Apply { head, args }, _) => {
+                self.match_apply(head, args, sort, domains, kvar_params, su)
+            }
             // Inference variables are resolved by elaboration, so none is left in a qualifier or a kvar.
             _ => false,
+        }
+    }
+
+    /// [`Arena::match_sort`] of the pattern `head` applied to `pats` against `sort`, curried: `sort` is an
+    /// application to at least as many arguments, `head` matches its head applied to all of them but the last
+    /// `pats.len()`, and `pats` match those last ones pairwise. So `(M a)` matches `(Either Int Bool)` with
+    /// `M := (Either Int)` and `a := Bool`.
+    fn match_apply(
+        &self,
+        head: Sort,
+        pats: SortList,
+        sort: Sort,
+        domains: &[Domain],
+        kvar_params: &[ParamKind],
+        su: &mut SortSubst,
+    ) -> bool {
+        let matches = |p, s, su: &mut SortSubst| self.match_sort(p, s, domains, kvar_params, su);
+        let pats = self.args(pats);
+        let Some((h, args)) = self.spine(sort) else {
+            return false;
+        };
+        let Some(k) = args.len().checked_sub(pats.len()) else {
+            return false;
+        };
+        let mut last = pats.iter().zip(&args[k..]);
+        matches(head, self.apply(h, &args[..k]), su) && last.all(|(&p, &s)| matches(p, s, su))
+    }
+
+    /// The head and arguments of `sort` if it is an application: of a sort constructor, whose head is the
+    /// constructor alone, or of a variable, parameter or placeholder.
+    pub(crate) fn spine(&self, sort: Sort) -> Option<(Sort, Vec<Sort>)> {
+        match self.sort_kind(sort) {
+            SortKind::App { ctor, args } => {
+                Some((self.mk_app(ctor, &[]), self.args(args).to_vec()))
+            }
+            SortKind::Apply { head, args } => Some((head, self.args(args).to_vec())),
+            _ => None,
         }
     }
 

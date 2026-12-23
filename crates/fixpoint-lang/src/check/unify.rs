@@ -271,18 +271,6 @@ impl ItemCx<'_> {
         args.try_for_each(|(&x, &y)| self.unify_pair([x, y]))
     }
 
-    /// The head and arguments of `sort` if it is an application: of a sort constructor, whose head is the
-    /// constructor alone, or of a variable, parameter or placeholder.
-    fn spine(&self, sort: Sort) -> Option<(Sort, Vec<Sort>)> {
-        match self.sort_kind(sort) {
-            SortKind::App { ctor, args } => {
-                Some((self.mk_app(ctor, &[]), self.args(args).to_vec()))
-            }
-            SortKind::Apply { head, args } => Some((head, self.args(args).to_vec())),
-            _ => None,
-        }
-    }
-
     /// Whether `a` and `b` apply the same constructor to as many arguments, or are both functions.
     fn same_head(&self, a: SortKind, b: SortKind) -> bool {
         match [a, b] {
@@ -331,25 +319,52 @@ impl ItemCx<'_> {
     /// parameter, whose domain is the class's.
     pub(crate) fn generalize(&mut self, sorts: &[Sort]) {
         for &sort in sorts {
-            self.generalize_sort(sort);
+            self.generalize_sort(sort, 0);
         }
     }
 
-    /// [`ItemCx::generalize`] of one sort.
-    fn generalize_sort(&mut self, sort: Sort) {
+    /// [`ItemCx::generalize`] of one sort, at a position that takes `arity` sorts: none where a sort is expected,
+    /// what a sort constructor's parameter takes as its argument, and `n` more as the head of an application to `n`.
+    /// A variable there becomes a parameter of that kind.
+    fn generalize_sort(&mut self, sort: Sort, arity: u32) {
         let sort = self.probe(sort);
-        let SortKind::Infer(var) = self.sort_kind(sort) else {
-            for child in self.children(sort) {
-                self.generalize_sort(child);
+        match self.sort_kind(sort) {
+            SortKind::Infer(var) => self.generalize_var(var, arity),
+            SortKind::App { ctor, args } => {
+                let params = self.ctor_params(ctor);
+                for (arg, param) in self.args(args).to_vec().into_iter().zip(params) {
+                    self.generalize_sort(arg, param.arity());
+                }
             }
-            return;
-        };
+            SortKind::Apply { head, args } => {
+                let args = self.args(args).to_vec();
+                let n = u32::try_from(args.len()).expect("fewer than 2^32 arguments");
+                self.generalize_sort(head, arity + n);
+                for arg in args {
+                    self.generalize_sort(arg, 0);
+                }
+            }
+            _ => {
+                for child in self.children(sort) {
+                    self.generalize_sort(child, 0);
+                }
+            }
+        }
+    }
+
+    /// Makes the class of `var`, unbound, a sort parameter of the item that takes `arity` sorts.
+    fn generalize_var(&mut self, var: InferVar, arity: u32) {
         let VarValue::Unknown { domain, .. } = self.vars.probe_value(var) else {
             unreachable!("a probed variable is unbound")
         };
+        let kind = if arity == 0 {
+            ParamKind::Sort(domain)
+        } else {
+            ParamKind::Ctor(arity)
+        };
         let n = u32::try_from(self.sort_params.len()).expect("fewer than 2^32 sort parameters");
         let param = self.mk(SortKind::Param(n));
-        self.sort_params.push(ParamKind::Sort(domain));
+        self.sort_params.push(kind);
         self.vars
             .unify_var_value(var, VarValue::Known(param))
             .expect("an unbound class takes any sort");

@@ -54,6 +54,13 @@
   kvar's own sort parameters aren't declared. A sort that LF applies to different numbers of arguments, as LH does
   its abstract refinements, `Pred`, and the sorts it uses unapplied, is one sort per number of arguments: `Pred$2`
   for `Pred` applied to two.
+- LH marks a type variable `a` that a class constraint makes numeric with a binder `a` of sort `num`, or `frac` if
+  fractional, which LF looks up by name to let `a` unify with `int`, and LH makes every binder in scope a kvar's
+  parameter. In the generated corpus such an `a` is `Int`, or `Real` (`numericSorts` in `tests/corpus/Lf2Smt.hs`),
+  and its marks are dropped: the constants, binders and kvar parameters of sort `num` or `frac`, and their arguments
+  in the kvars' applications. Nothing else mentions a mark, so no qualifier instance that takes one could be proved.
+- LH declares a datatype's constructors, selectors and testers as constants too, which the datatype declares here: the
+  generated corpus leaves those constants out.
 - `_` is reserved, as in SMT-LIB, so a variable named `_` is named `_$`.
 - A `forall` of a constraint binds its variable only, and its guard is an implication of its own:
   `(forall ((x Int)) (=> p c))` for LF's `(forall ((x Int) p) c)`, and `(forall ((x Int)) c)` where `p` is `(true)`.

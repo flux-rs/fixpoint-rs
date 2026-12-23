@@ -158,9 +158,8 @@ itemsToSmt infer items0 = do
 -- a type variable `a` of a `Num` class with a constant `a` of sort `num`, or `frac` for a `Fractional` one, which LF
 -- looks up by name to let `a` unify with `int`, or `real`, as LH's specs need: `fromInteger :: x:Integer -> {v:a |
 -- v = x}` equates an `a` with an integer. LF encodes `a` as `Int`, so its values are the integers: here they are
--- `Int`'s. The marking constants stay, as the kvars whose environments have them take them as arguments. A kvar's own
--- sort parameters stay too, in its declaration: each application instantiates them, at `Int` where it is at such a
--- type variable.
+-- `Int`'s. The marking constants then mean nothing, and `pruned` drops them. A kvar's own sort parameters stay, in
+-- its declaration: each application instantiates them, at `Int` where it is at such a type variable.
 numericSorts :: [Item] -> [Item]
 numericSorts items
   | HM.null marks = items
@@ -363,25 +362,47 @@ showCstr depth c = case c of
 isFunctionSort :: F.Sort -> Bool
 isFunctionSort = isJust . F.functionSort
 
--- | The items without the parameters of kvars whose sort is a function sort, except self parameters, and without their
--- arguments in the kvars' applications, as LF's `sanitizeWfC` and `dropDeadSubsts` drop them without `--allowho`.
+-- | The items without what ours has no use for:
+--
+-- * the parameters of kvars whose sort is a function sort, except self parameters, and their arguments in the
+--   kvars' applications, as LF's `sanitizeWfC` and `dropDeadSubsts` drop them without `--allowho`;
+-- * LH's marks of numeric type variables, constants of sort `num` or `frac` (see `numericSorts`), and the binders and
+--   kvar parameters of those sorts, which are the marks again, as LH makes every binder in scope a kvar's parameter:
+--   nothing else mentions them, so no qualifier instance that takes one can be proved;
+-- * the constants named like a datatype's constructor, selector or tester, which LH declares as constants too, and
+--   which the datatype declares here.
 pruned :: [Item] -> Conv [Item]
-pruned items
-  | allowHo items = pure items
-  | otherwise     = pure (prune <$> items)
+pruned items = mapM prune [ it | it <- items, keptItem it ]
   where
+    ho = allowHo items
+    dropped t = isMark t || (not ho && isFunctionSort t)
     masks = HM.fromList [ (H.hvName k, mask k) | IVar _ k <- items ]
-    mask k = [ i < H.hvSelf k || not (isFunctionSort t) | (i, t) <- zip [0 ..] (H.hvArgs k) ]
+    mask k = [ i < H.hvSelf k || not (dropped t) | (i, t) <- zip [0 ..] (H.hvArgs k) ]
     kept k xs = maybe xs (\m -> [ x | (True, x) <- zip m xs ]) (HM.lookup k masks)
-    prune (IVar as k) = IVar as k { H.hvArgs = kept (H.hvName k) (H.hvArgs k) }
-    prune (ICstr c) = ICstr (pruneCstr c)
-    prune it = it
-    pruneCstr (H.CAnd cs) = H.CAnd (pruneCstr <$> cs)
-    pruneCstr (H.All (H.Bind x t p m) c) = H.All (H.Bind x t (prunePred p) m) (pruneCstr c)
-    pruneCstr (H.Head p m) = H.Head (prunePred p) m
+    dataNames = S.fromList (concat [ ctorNames c | IData d <- items, c <- F.ddCtors d ])
+    keptItem (ICon x t) = not (isMark t || S.member x dataNames)
+    keptItem (IDis x t) = not (isMark t || S.member x dataNames)
+    keptItem _ = True
+    prune (IVar as k) = pure (IVar as k { H.hvArgs = kept (H.hvName k) (H.hvArgs k) })
+    prune (ICstr c) = ICstr <$> pruneCstr c
+    prune it = pure it
+    pruneCstr (H.CAnd cs) = H.CAnd <$> mapM pruneCstr cs
+    pruneCstr (H.All (H.Bind x t p m) c)
+      | not (isMark t) = H.All (H.Bind x t (prunePred p) m) <$> pruneCstr c
+      | isTrue p = pruneCstr c
+      | otherwise = unsupported ("a fact about `" ++ F.symbolString x ++ "`, of sort " ++ F.showpp t)
+    pruneCstr (H.Head p m) = pure (H.Head (prunePred p) m)
     prunePred (H.Var k es) = H.Var k (kept k es)
     prunePred (H.PAnd ps) = H.PAnd (prunePred <$> ps)
     prunePred p = p
+
+-- | Whether LF's sort is that of LH's marks of numeric type variables.
+isMark :: F.Sort -> Bool
+isMark t = t == F.FNum || t == F.FFrac
+
+-- | The names that a datatype's constructor declares: its own, its selectors' and its tester's, `is$C`.
+ctorNames :: F.DataCtor -> [F.Symbol]
+ctorNames (F.DCtor c fs) = F.val c : F.symbol ("is$" ++ F.symbolString (F.val c)) : (F.val . F.dfName <$> fs)
 
 --------------------------------------------------------------------------------------------------------------------
 -- Sort declarations

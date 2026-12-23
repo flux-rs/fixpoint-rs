@@ -76,11 +76,6 @@ impl<T> Binder<T> {
         self.value
     }
 
-    /// Borrows what the parameters are bound over.
-    pub fn as_ref(&self) -> Binder<&T> {
-        self.rebind(&self.value)
-    }
-
     /// Binds the same parameters over `value`.
     pub fn rebind<U>(&self, value: U) -> Binder<U> {
         Binder::bind_with_vars(value, self.params)
@@ -113,8 +108,8 @@ impl<T: Substitute> Binder<T> {
 
 /// What has sorts whose parameters [`Binder::instantiate`] can replace.
 pub trait Substitute {
-    /// Returns `self` with the parameters replaced as [`Arena::substitute`] has it, inside binders of `depth`
-    /// parameters in all.
+    /// Returns `self` with the parameters of the binder being instantiated replaced by `args`, inside binders of
+    /// `depth` parameters in all.
     fn substitute_at(self, arena: &mut Arena, depth: u32, args: &[Sort]) -> Self;
 }
 
@@ -151,6 +146,10 @@ pub enum SortKind {
     Param(u32),
     /// An inference variable, which unification may bind.
     Infer(InferVar),
+    /// A placeholder for a parameter of a polymorphic sort, which unification instantiates its binder with to unify
+    /// two polymorphic sorts. It is rigid, as a parameter is, and an inference variable may stand for it only if the
+    /// variable is of its universe or a later one. No sort of the IR has one.
+    Placeholder(Placeholder),
     /// A sort constructor applied to its arguments, none for a sort such as an opaque `Obj`.
     App {
         /// The sort constructor.
@@ -167,8 +166,33 @@ pub enum SortKind {
     },
     /// A polymorphic sort `(par (T..) ..)`, whose binder has at least one parameter, over its body. It is the sort of a
     /// name only, never inside another sort: of a constant, a `forall`'s variable or a kvar's parameter. Each use of
-    /// the name is at an instance of it, except as an argument of a kvar at the same sort, which passes it whole.
+    /// the name is at an instance of it, except where a polymorphic sort is expected, as by a kvar's parameter: there
+    /// it is passed whole. No parameter or inference variable stands for one: no domain has it.
     Forall(Binder<Sort>),
+}
+
+/// A universe: placeholders and the inference variables made in it or after. An inference variable may stand only
+/// for sorts whose placeholders are of its universe or earlier ones, those it was made within.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UniverseIndex(u32);
+
+impl UniverseIndex {
+    /// The universe of an item, with no placeholders.
+    pub const ROOT: UniverseIndex = UniverseIndex(0);
+
+    /// The universe after this one.
+    pub(crate) fn next_universe(self) -> UniverseIndex {
+        UniverseIndex(self.0 + 1)
+    }
+}
+
+/// A placeholder ([`SortKind::Placeholder`]): the parameter `index` of a binder, in the universe `universe`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Placeholder {
+    /// The universe it was made in.
+    pub universe: UniverseIndex,
+    /// The parameter it stands for.
+    pub index: u32,
 }
 
 /// An inference variable of the elaboration of an item ([`ItemCx`](crate::check::ItemCx)), the key of its union-find.
@@ -287,7 +311,7 @@ impl Domain {
     /// Returns what a sort in the domain is, for errors.
     pub(crate) fn noun(self) -> &'static str {
         match self {
-            Domain::Any => "a sort",
+            Domain::Any => "a sort that isn't polymorphic",
             Domain::Numeric => "a number",
             Domain::Ord => "a number or an ordered sort",
             Domain::BitVec => "a bitvector",
@@ -325,8 +349,12 @@ impl SortSubst {
 }
 
 impl Arena {
-    /// Whether `sort` is in `domain`.
+    /// Whether `sort` is in `domain`. A polymorphic sort is in none: a parameter and an inference variable stand for
+    /// sorts that aren't polymorphic.
     pub(crate) fn in_domain(&self, sort: Sort, domain: Domain) -> bool {
+        if self.is_polymorphic(sort) {
+            return false;
+        }
         match domain {
             Domain::Any => true,
             Domain::Numeric => sort == Sort::INT || sort == Sort::REAL,
@@ -407,21 +435,19 @@ impl Arena {
         self.sort_kinds[sort.index()]
     }
 
-    /// The polymorphic sort over `params` parameters of any domain whose body is `body`; `body` itself if `params` is
-    /// 0.
-    pub fn forall(&mut self, params: u32, body: Sort) -> Sort {
-        match params {
-            0 => body,
-            _ => {
-                let params = self.mk_domains(&vec![Domain::Any; params as usize]);
-                self.mk(SortKind::Forall(Binder::bind_with_vars(body, params)))
-            }
+    /// The polymorphic sort over parameters of the domains `params` whose body is `body`; `body` itself if there are
+    /// none.
+    pub fn forall(&mut self, params: &[Domain], body: Sort) -> Sort {
+        if params.is_empty() {
+            return body;
         }
+        let params = self.mk_domains(params);
+        self.mk(SortKind::Forall(Binder::bind_with_vars(body, params)))
     }
 
     /// Returns the binder of the polymorphic sort `sort`, or `sort` under a binder of no parameters if it isn't
     /// polymorphic.
-    pub fn scheme(&self, sort: Sort) -> Binder<Sort> {
+    pub fn as_binder(&self, sort: Sort) -> Binder<Sort> {
         match self.sort_kind(sort) {
             SortKind::Forall(b) => b,
             _ => Binder::dummy(sort),
@@ -433,16 +459,9 @@ impl Arena {
         matches!(self.sort_kind(sort), SortKind::Forall(_))
     }
 
-    /// Returns `sort` with the parameters of the binder around it replaced by `args`: the parameter `i` by
-    /// `args[i]`, numbered past their own parameters inside the polymorphic sorts of `sort`. Parameters past the end
-    /// of `args` stay. The `args` mention no parameters, so they are the same at any depth. To instantiate a binder,
-    /// use [`Binder::instantiate`], which checks that there is one argument per parameter.
-    pub fn substitute(&mut self, sort: Sort, args: &[Sort]) -> Sort {
-        self.substitute_at(sort, 0, args)
-    }
-
-    /// [`Arena::substitute`] of `sort`, inside polymorphic sorts of `depth` parameters in all, between it and the
-    /// binder being instantiated.
+    /// Returns `sort` with the parameters of the binder being instantiated replaced by `args`, inside polymorphic
+    /// sorts of `depth` parameters in all between `sort` and the binder: the parameter `depth + i` by `args[i]`.
+    /// Parameters past the end of `args` stay. The `args` mention no parameters, so they are the same at any depth.
     fn substitute_at(&mut self, sort: Sort, depth: u32, args: &[Sort]) -> Sort {
         match self.sort_kind(sort) {
             SortKind::Param(i) if i >= depth => {
@@ -558,7 +577,7 @@ impl Arena {
     /// [resolve](crate::check::ItemCx::resolve) it first to see what they stand for. Parts shared within the sort
     /// are written each time they occur. Sort parameters get names from `A` on, by level: those of the binders
     /// around `sort`, such as a qualifier's or a kvar's, first, then those of the polymorphic sorts in it, outermost
-    /// first.
+    /// first. A placeholder is written as the parameter it stands for, by its index.
     pub fn display_sort(&self, sort: Sort) -> impl fmt::Display + '_ {
         fmt::from_fn(move |f| {
             let names = Names {
@@ -590,7 +609,8 @@ impl Arena {
             | SortKind::Real
             | SortKind::String
             | SortKind::BitVec(_)
-            | SortKind::Infer(_) => 0,
+            | SortKind::Infer(_)
+            | SortKind::Placeholder(_) => 0,
         }
     }
 
@@ -604,6 +624,7 @@ impl Arena {
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
             SortKind::Param(n) => write!(f, "{}", param_name(names.level(n))),
             SortKind::Infer(InferVar(n)) => write!(f, "?{n}"),
+            SortKind::Placeholder(p) => write!(f, "{}", param_name(p.index)),
             SortKind::App { ctor, args } => self.fmt_app(f, ctor, args, names),
             SortKind::Func { arg, ret } => {
                 f.write_str("(func (")?;

@@ -27,7 +27,7 @@ impl S {
 impl Lang for S {
     type Var = &'static str;
     type KVar = &'static str;
-    type Scheme = &'static str;
+    type Sort = &'static str;
     type Inst = ();
     type Expr = &'static str;
     type Tag = &'static str;

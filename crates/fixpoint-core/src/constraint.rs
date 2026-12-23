@@ -116,7 +116,7 @@ pub struct Binder<L: Lang> {
     /// The variable.
     pub var: L::Var,
     /// Its sort.
-    pub sort: L::Scheme,
+    pub sort: L::Sort,
 }
 
 /// The declaration of a kvar.
@@ -477,7 +477,7 @@ pub trait Printer<L: Lang> {
         write!(f, "{k:?}")
     }
     /// Prints a sort.
-    fn scheme(&self, s: &L::Scheme, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn sort(&self, s: &L::Sort, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{s:?}")
     }
     /// Prints an expression.
@@ -521,7 +521,7 @@ impl<L: Lang, P: Printer<L>> fmt::Display for Display<'_, L, P> {
                 f.write_str("(forall ((")?;
                 p.var(&b.var, f)?;
                 f.write_str(" ")?;
-                p.scheme(&b.sort, f)?;
+                p.sort(&b.sort, f)?;
                 write!(f, ")) {})", sub(*body))
             }
             NodeKind::Implies { guards, body } => {

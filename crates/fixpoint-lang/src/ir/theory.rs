@@ -2,7 +2,7 @@
 //! [`Context`](crate::check::Context) declares all of them before any item of a task. The theories' sorts are built
 //! in: every [`Arena`] has the sort constructors `Array` and `Set`, and `String` and `(_ BitVec n)` are sort kinds.
 
-use super::{Arena, Sort, SortCtor, SortKind};
+use super::{Arena, Domain, Sort, SortCtor, SortKind};
 
 /// A function of a theory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -212,71 +212,50 @@ impl TheoryFun {
         }
     }
 
-    /// Returns whether its sort parameters are bounded to bitvectors: only a `(_ BitVec n)` instantiates them.
-    pub fn over_bitvectors(self) -> bool {
-        matches!(
-            self,
-            TheoryFun::BvNot
-                | TheoryFun::BvNeg
-                | TheoryFun::BvAnd
-                | TheoryFun::BvOr
-                | TheoryFun::BvXor
-                | TheoryFun::BvAdd
-                | TheoryFun::BvSub
-                | TheoryFun::BvMul
-                | TheoryFun::BvUdiv
-                | TheoryFun::BvUrem
-                | TheoryFun::BvSdiv
-                | TheoryFun::BvSrem
-                | TheoryFun::BvSmod
-                | TheoryFun::BvShl
-                | TheoryFun::BvLshr
-                | TheoryFun::BvAshr
-                | TheoryFun::BvUlt
-                | TheoryFun::BvUle
-                | TheoryFun::BvUgt
-                | TheoryFun::BvUge
-                | TheoryFun::BvSlt
-                | TheoryFun::BvSle
-                | TheoryFun::BvSgt
-                | TheoryFun::BvSge
-                | TheoryFun::UbvToInt
-        )
-    }
-
-    /// Returns its sort, made in `arena`.
-    pub fn scheme(self, arena: &mut Arena) -> Sort {
+    /// Returns its sort, made in `arena`. The parameters of the bitvector functions are of the domain `BitVec`: only a
+    /// `(_ BitVec n)` instantiates them.
+    pub fn sort(self, arena: &mut Arena) -> Sort {
         use TheoryFun::*;
-        let (int, bool, string) = (Sort::INT, Sort::BOOL, Sort::STRING);
+        let int = Sort::INT;
+        let bool = Sort::BOOL;
+        let string = Sort::STRING;
+        let none: &[Domain] = &[];
+        let one: &[Domain] = &[Domain::Any];
+        let two: &[Domain] = &[Domain::Any, Domain::Any];
+        let bitvec: &[Domain] = &[Domain::BitVec];
         let a = arena.mk(SortKind::Param(0));
         let b = arena.mk(SortKind::Param(1));
         let array = arena.mk_app(SortCtor::ARRAY, &[a, b]);
         let set = arena.mk_app(SortCtor::SET, &[a]);
-        let (params, args, ret): (u32, &[Sort], Sort) = match self {
-            Select => (2, &[array, a], b),
-            Store => (2, &[array, a, b], array),
-            Const => (2, &[b], array),
+        let (params, args, ret): (&[Domain], &[Sort], Sort) = match self {
+            Select => (two, &[array, a], b),
+            Store => (two, &[array, a, b], array),
+            Const => (two, &[b], array),
 
-            SetEmpty => (1, &[], set),
-            SetSingleton => (1, &[a], set),
-            SetUnion | SetInter | SetMinus => (1, &[set, set], set),
-            SetMember => (1, &[a, set], bool),
-            SetSubset => (1, &[set, set], bool),
+            SetEmpty => (one, &[], set),
+            SetSingleton => (one, &[a], set),
+            SetUnion | SetInter | SetMinus => (one, &[set, set], set),
+            SetMember => (one, &[a, set], bool),
+            SetSubset => (one, &[set, set], bool),
 
-            StrLen | StrToInt => (0, &[string], int),
-            StrFromInt => (0, &[int], string),
-            StrConcat => (0, &[string, string], string),
-            StrAt => (0, &[string, int], string),
-            StrSubstr => (0, &[string, int, int], string),
-            StrPrefixOf | StrSuffixOf | StrContains | StrLt | StrLe => (0, &[string, string], bool),
-            StrIndexOf => (0, &[string, string, int], int),
-            StrReplace => (0, &[string, string, string], string),
+            StrLen | StrToInt => (none, &[string], int),
+            StrFromInt => (none, &[int], string),
+            StrConcat => (none, &[string, string], string),
+            StrAt => (none, &[string, int], string),
+            StrSubstr => (none, &[string, int, int], string),
+            StrPrefixOf | StrSuffixOf | StrContains | StrLt | StrLe => {
+                (none, &[string, string], bool)
+            }
+            StrIndexOf => (none, &[string, string, int], int),
+            StrReplace => (none, &[string, string, string], string),
 
-            BvNot | BvNeg => (1, &[a], a),
+            BvNot | BvNeg => (bitvec, &[a], a),
             BvAnd | BvOr | BvXor | BvAdd | BvSub | BvMul | BvUdiv | BvUrem | BvSdiv | BvSrem
-            | BvSmod | BvShl | BvLshr | BvAshr => (1, &[a, a], a),
-            BvUlt | BvUle | BvUgt | BvUge | BvSlt | BvSle | BvSgt | BvSge => (1, &[a, a], bool),
-            UbvToInt => (1, &[a], int),
+            | BvSmod | BvShl | BvLshr | BvAshr => (bitvec, &[a, a], a),
+            BvUlt | BvUle | BvUgt | BvUge | BvSlt | BvSle | BvSgt | BvSge => {
+                (bitvec, &[a, a], bool)
+            }
+            UbvToInt => (bitvec, &[a], int),
         };
         let sort = arena.func(args, ret);
         arena.forall(params, sort)

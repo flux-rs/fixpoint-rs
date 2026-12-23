@@ -36,7 +36,7 @@ pub use constraint::{
 pub use dep::Dep;
 pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
-pub use encode::{Encoder, Env, Scheme};
+pub use encode::{ConstSort, Encoder, Env};
 pub use fix::{Assignment, CandId, solve};
 pub use partition::Partition;
 pub use qual::{Candidate, QualId, Qualifier, Subst, candidates};
@@ -54,7 +54,7 @@ pub trait Lang {
     /// ([`Lang::is_func_param`], [`Qualifier::match_param`]).
     type KVar: Debug;
     /// The sort of a binder, possibly polymorphic: over sort parameters, which each use of the binder instantiates.
-    type Scheme: Debug;
+    type Sort: Debug;
     /// The instance of a kvar application: what the sort parameters of its kvar, if it has any, are instantiated
     /// at. The core passes it on to the client, with the application's arguments, and compares the instances of a
     /// kvar's applications to decide whether it can be eliminated.

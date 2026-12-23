@@ -223,7 +223,7 @@ fn polymorphic_local() {
 }
 
 /// A kvar's parameter may be polymorphic: its argument is a `forall`'s variable or a constant of the same sort,
-/// passed whole, and no qualifier parameter matches it.
+/// up to the names of its parameters, which match by position, passed whole; and no qualifier parameter matches it.
 #[test]
 fn polymorphic_kvar_param() {
     let decls = "(var $k ((par (A) (func (A) A)) Int))
@@ -245,19 +245,26 @@ fn polymorphic_kvar_param() {
     let q = &task.qualifiers[0];
     assert!(!q.match_param(&task.arena, 0, &k, 0, &mut q.empty_subst()));
     assert!(q.match_param(&task.arena, 0, &k, 1, &mut q.empty_subst()));
-    // The same sort up to the names of its parameters.
     let src = "(declare-sort P 2)
                (var $k ((par (A B) (func (B) (P A B)))))
-               (constraint (forall ((g (par (A B) (func (A) (P B A))))) ($k g)))";
+               (constraint (forall ((g (par (C D) (func (D) (P C D))))) ($k g)))";
     elaborate(src).unwrap();
     let src = "(declare-sort P 2)
                (var $k ((par (A B) (func (B) (P A B)))))
-               (constraint (forall ((g (par (A B) (func (A) (P A A))))) ($k g)))";
-    assert!(
-        elaborate(src).is_err_and(|e| e.contains("expected a variable of the polymorphic sort"))
+               (constraint (forall ((g (par (B A) (func (B) (P A B))))) ($k g)))";
+    assert_eq!(
+        error(src),
+        "3:77: cannot unify `(par (A B) (func (A) (P B A)))` with `(par (A B) (func (B) (P A B)))`: `A` and `B` differ"
     );
-    let msg = "expected a variable of the polymorphic sort `(par (A) (func (A) A))`";
-    for arg in ["g", "(g 1)", "x"] {
+    let cases = [
+        (
+            "g",
+            "cannot unify `(par (A) (func (A) Int))` with `(par (A) (func (A) A))`: `Int` and `A` differ",
+        ),
+        ("(g 1)", "cannot unify `Int` with `(par (A) (func (A) A))`"),
+        ("x", "cannot unify `Int` with `(par (A) (func (A) A))`"),
+    ];
+    for (arg, msg) in cases {
         let src = format!(
             "(var $k ((par (A) (func (A) A))))
              (constraint (forall ((x Int)) (forall ((g (par (A) (func (A) Int)))) ($k {arg}))))"
@@ -309,10 +316,12 @@ fn kvar_sort_params() {
 }
 
 /// An argument passed whole is at the kvar's polymorphic parameter's sort for an instance of the kvar's sort
-/// parameters that mentions none of the polymorphic sort's own: `T` can't stand for `A`.
+/// parameters that mentions none of the polymorphic sort's own: `T` can't stand for `A`, which would escape its
+/// `par`.
 #[test]
 fn kvar_sort_params_escape() {
-    let msg = "expected a variable of the polymorphic sort `(par (B) (func (B) A))`";
+    let msg = "cannot unify `(par (A) (func (A) A))` with `(par (A) (func (A) ?0))`: `?0` can't stand for `A`, \
+               a parameter of the polymorphic sort";
     let src = "(var $k (par (T) ((par (A) (func (A) T)))))
                (constraint (forall ((g (par (A) (func (A) A)))) ($k g)))";
     assert_eq!(error(src), format!("2:69: {msg}"));

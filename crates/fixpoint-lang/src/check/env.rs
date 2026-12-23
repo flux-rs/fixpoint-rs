@@ -5,7 +5,7 @@ use std::collections::hash_map::Entry;
 
 use super::Context;
 use crate::ir::{
-    DataCtor, Field, Global, GlobalId, GlobalKind, Sort, SortCtor, SortCtorKind, SortKind,
+    DataCtor, Domain, Field, Global, GlobalId, GlobalKind, Sort, SortCtor, SortCtorKind, SortKind,
 };
 use crate::symbol::Symbol;
 
@@ -93,7 +93,7 @@ impl Context {
         sort: Sort,
         kind: GlobalKind,
     ) -> Result<(), Symbol> {
-        let sort = self.forall(params, sort);
+        let sort = self.forall(&vec![Domain::Any; params as usize], sort);
         self.add_global(Global { name, sort, kind })?;
         Ok(())
     }

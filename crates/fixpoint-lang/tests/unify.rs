@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use fixpoint_lang::check::{Context, ItemCx};
-use fixpoint_lang::ir::{Sort, SortCtor, SortCtorKind, SortKind};
+use fixpoint_lang::ir::{Domain, Sort, SortCtor, SortCtorKind, SortKind};
 use fixpoint_lang::symbol::Symbol;
 use fixpoint_lang::syntax::Span;
 
@@ -230,13 +230,14 @@ fn qual_poly_constant() {
     let p = cx.mk(SortKind::Param(0));
     let gt = cx.func(&[p, p], Sort::BOOL);
     let f = cx.func(&[p], Sort::INT);
-    let q_args = cx.fresh_vars(1);
-    let b = cx.substitute(p, &q_args);
-    let f = cx.forall(1, f);
-    let f = cx.scheme(f).instantiate(&mut cx, &q_args);
-    let gt_args = cx.fresh_vars(1);
-    let gt = cx.forall(1, gt);
-    let gt = cx.scheme(gt).instantiate(&mut cx, &gt_args);
+    let q_args = vec![cx.fresh_var()];
+    let b = cx.forall(&[Domain::Any], p);
+    let b = cx.as_binder(b).instantiate(&mut cx, &q_args);
+    let f = cx.forall(&[Domain::Any], f);
+    let f = cx.as_binder(f).instantiate(&mut cx, &q_args);
+    let gt_args = vec![cx.fresh_var()];
+    let gt = cx.forall(&[Domain::Any], gt);
+    let gt = cx.as_binder(gt).instantiate(&mut cx, &gt_args);
     assert_eq!(cx.display_sort(gt).to_string(), "(func (?1 ?1) Bool)");
     unify(&mut cx, b, gt).unwrap();
     assert_eq!(show(&mut cx, f), "(func ((func (?1 ?1) Bool)) Int)");
@@ -244,7 +245,7 @@ fn qual_poly_constant() {
     assert_eq!(show(&mut cx, f), "(func ((func (Int Int) Bool)) Int)");
 }
 
-/// Each instance of a scheme gets its own variables.
+/// Each instance of a polymorphic sort gets its own variables.
 #[test]
 fn instances_are_independent() {
     let Fruits { mut cx, vec, .. } = fruits();
@@ -252,11 +253,11 @@ fn instances_are_independent() {
     let p = cx.mk(SortKind::Param(0));
     let vp = cx.app(vec, &[p]).unwrap();
     let body = cx.func(&[p], vp);
-    let scheme = cx.forall(1, body);
-    let args = cx.fresh_vars(1);
-    let a = cx.scheme(scheme).instantiate(&mut cx, &args);
-    let args = cx.fresh_vars(1);
-    let b = cx.scheme(scheme).instantiate(&mut cx, &args);
+    let poly = cx.forall(&[Domain::Any], body);
+    let args = vec![cx.fresh_var()];
+    let a = cx.as_binder(poly).instantiate(&mut cx, &args);
+    let args = vec![cx.fresh_var()];
+    let b = cx.as_binder(poly).instantiate(&mut cx, &args);
     assert_eq!(cx.display_sort(a).to_string(), "(func (?0) (Vec ?0))");
     assert_eq!(cx.display_sort(b).to_string(), "(func (?1) (Vec ?1))");
     for (sort, arg) in [(a, Sort::INT), (b, Sort::BOOL)] {
@@ -267,23 +268,20 @@ fn instances_are_independent() {
     }
     let vr = cx.app(vec, &[Sort::REAL]).unwrap();
     let expected = cx.func(&[Sort::REAL], vr);
-    let sort = cx.scheme(scheme).instantiate(&mut cx, &[Sort::REAL]);
+    let sort = cx.as_binder(poly).instantiate(&mut cx, &[Sort::REAL]);
     assert_eq!(sort, expected);
 }
 
-/// Instantiating replaces all parameters at once: those in the arguments stay. Substituting fewer arguments
-/// than there are parameters leaves the others.
+/// Instantiating replaces all parameters at once: those in the arguments stay.
 #[test]
 fn instantiation_is_simultaneous() {
     let Fruits { mut cx, vec, .. } = fruits();
     let [p0, p1] = [0, 1].map(|n| cx.mk(SortKind::Param(n)));
     let body = cx.func(&[p0], p1);
-    let scheme = cx.forall(2, body);
+    let poly = cx.forall(&[Domain::Any; 2], body);
     let vp1 = cx.app(vec, &[p1]).unwrap();
-    let sort = cx.scheme(scheme).instantiate(&mut cx, &[vp1, Sort::INT]);
+    let sort = cx.as_binder(poly).instantiate(&mut cx, &[vp1, Sort::INT]);
     assert_eq!(cx.display_sort(sort).to_string(), "(func ((Vec B)) Int)");
-    let sort = cx.substitute(body, &[Sort::BOOL]);
-    assert_eq!(cx.display_sort(sort).to_string(), "(func (Bool) B)");
 }
 
 /// Joining a chain of variables from its end makes one class, with one name, which one binding binds.
@@ -291,7 +289,7 @@ fn instantiation_is_simultaneous() {
 fn reversed_variable_chains() {
     let mut cx = Context::new();
     let mut cx = cx.item_cx();
-    let vars = cx.fresh_vars(4);
+    let vars: Vec<Sort> = (0..4).map(|_| cx.fresh_var()).collect();
     for pair in vars.windows(2).rev() {
         unify(&mut cx, pair[0], pair[1]).unwrap();
     }
@@ -323,5 +321,48 @@ fn numeric_variables() {
     assert_eq!(
         unify(&mut cx, vx, vb).unwrap_err(),
         "cannot unify `(Vec ?2)` with `(Vec Bool)`: `Bool` is not a number"
+    );
+}
+
+/// Polymorphic sorts unify if their parameters match by position and their bodies unify, with each parameter one
+/// placeholder: `(par (A) (func (A) ?0))` binds `?0` to `Int` against `(par (A) (func (A) Int))`, but can't take
+/// `A` itself, which would escape its `par`.
+#[test]
+fn polymorphic_sorts() {
+    let Fruits { mut cx, vec, .. } = fruits();
+    let mut cx = cx.item_cx();
+    let [p0, p1] = [0, 1].map(|n| cx.mk(SortKind::Param(n)));
+    let x = cx.fresh_var();
+    let open = cx.func(&[p0], x);
+    let open = cx.forall(&[Domain::Any], open);
+    let to_int = cx.func(&[p0], Sort::INT);
+    let to_int = cx.forall(&[Domain::Any], to_int);
+    unify(&mut cx, open, to_int).unwrap();
+    assert_eq!(cx.resolve(x), Sort::INT);
+    let y = cx.fresh_var();
+    let open = cx.func(&[p0], y);
+    let open = cx.forall(&[Domain::Any], open);
+    let vp0 = cx.app(vec, &[p0]).unwrap();
+    let to_vec = cx.func(&[p0], vp0);
+    let to_vec = cx.forall(&[Domain::Any], to_vec);
+    assert_eq!(
+        unify(&mut cx, open, to_vec).unwrap_err(),
+        "cannot unify `(par (A) (func (A) ?1))` with `(par (A) (func (A) (Vec A)))`: `?1` can't stand for `A`, \
+         a parameter of the polymorphic sort"
+    );
+    let ab = cx.func(&[p0], p1);
+    let ab = cx.forall(&[Domain::Any; 2], ab);
+    let ba = cx.func(&[p1], p0);
+    let ba = cx.forall(&[Domain::Any; 2], ba);
+    assert_eq!(
+        unify(&mut cx, ab, ba).unwrap_err(),
+        "cannot unify `(par (A B) (func (A) B))` with `(par (A B) (func (B) A))`: `A` and `B` differ"
+    );
+    let id = cx.func(&[p0], p0);
+    let id = cx.forall(&[Domain::Any], id);
+    let z = cx.fresh_var();
+    assert_eq!(
+        unify(&mut cx, z, id).unwrap_err(),
+        "expected a sort that isn't polymorphic, found `(par (A) (func (A) A))`"
     );
 }

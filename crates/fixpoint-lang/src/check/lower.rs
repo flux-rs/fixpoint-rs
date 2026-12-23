@@ -12,7 +12,7 @@ use std::ops::Range;
 use fixpoint_data_structures::Idx;
 
 use super::{Context, ItemCx};
-use crate::ir::{Sort, SortKind};
+use crate::ir::{Domain, Sort, SortKind};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Error, NodeId, Result, Span};
 
@@ -34,13 +34,14 @@ impl Context {
 
     /// The sort of a constant or of a kvar's parameter written `sort`, inside a `par` of `outer` parameters, the
     /// sort parameters of the kvar, none for a constant: polymorphic if it is `(par (T..) body)`.
-    pub fn lower_scheme(&mut self, sort: &syntax::Sort, outer: u32) -> Result<Sort> {
+    pub fn lower_poly_sort(&mut self, sort: &syntax::Sort, outer: u32) -> Result<Sort> {
         let syntax::SortKind::Forall { params, body } = &sort.kind else {
             return self.lower_sort(sort, outer);
         };
-        let params = u32::try_from(params.len()).expect("fewer than 2^32 sort parameters");
-        let body = self.lower_sort(body, params.saturating_add(outer))?;
-        Ok(self.forall(params, body))
+        let params = vec![Domain::Any; params.len()];
+        let inner = u32::try_from(params.len()).expect("fewer than 2^32 sort parameters");
+        let body = self.lower_sort(body, inner.saturating_add(outer))?;
+        Ok(self.forall(&params, body))
     }
 
     /// Runs `lower` in an item with no expressions and `params` sort parameters: an error if it
@@ -61,7 +62,7 @@ impl Context {
 impl ItemCx<'_> {
     /// The sort written `sort` in the item, which may mention the item's sort parameters and holes. A name must be
     /// a declared sort constructor, applied to as many arguments as it takes, and a polymorphic sort is an error
-    /// (see [`Context::lower_scheme`]).
+    /// (see [`Context::lower_poly_sort`]).
     pub(crate) fn lower_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         match &sort.kind {
             syntax::SortKind::Func { args, ret } => {
@@ -92,7 +93,7 @@ impl ItemCx<'_> {
     /// The sort of a constraint's `forall`'s variable written `sort`: polymorphic if it is `(par (T..) body)`.
     pub(crate) fn lower_binder_sort(&mut self, sort: &syntax::Sort) -> Result<Sort> {
         match sort.kind {
-            syntax::SortKind::Forall { .. } => self.cx.lower_scheme(sort, 0),
+            syntax::SortKind::Forall { .. } => self.cx.lower_poly_sort(sort, 0),
             _ => self.lower_sort(sort),
         }
     }

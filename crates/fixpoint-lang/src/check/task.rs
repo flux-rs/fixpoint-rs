@@ -191,7 +191,7 @@ impl Context {
 
     /// Declares the constant `c`, a global of `kind`.
     fn declare_constant(&mut self, c: &syntax::ConstDecl, kind: GlobalKind) -> Result<()> {
-        let sort = self.lower_scheme(&c.sort, 0)?;
+        let sort = self.lower_poly_sort(&c.sort, 0)?;
         self.declare_global(c.name, sort, kind)
     }
 
@@ -220,7 +220,10 @@ impl Context {
     /// elaborated ([`Context::finish_kvar_insts`]).
     fn declare_kvar(&mut self, k: &syntax::KVarDecl) -> Result<()> {
         let params = u32::try_from(k.sort_params.len()).expect("fewer than 2^32 sort parameters");
-        let sorts = k.sorts.iter().map(|sort| self.lower_scheme(sort, params));
+        let sorts = k
+            .sorts
+            .iter()
+            .map(|sort| self.lower_poly_sort(sort, params));
         let sorts: Box<[Sort]> = sorts.collect::<Result<_>>()?;
         let name = k.name.name;
         let Entry::Vacant(entry) = self.kvar_names.entry(name) else {

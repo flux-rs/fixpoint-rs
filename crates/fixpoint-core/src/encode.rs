@@ -26,7 +26,7 @@ pub trait Encoder<L: Lang, C: SmtContext> {
 
     /// Describes the sort `s` of a binder, over the sort parameters it has, for the backend to declare or quantify
     /// the binder's constant.
-    fn scheme(&mut self, s: &L::Scheme, cx: &mut C) -> Result<Scheme<C>, Self::Error>;
+    fn sort(&mut self, s: &L::Sort, cx: &mut C) -> Result<ConstSort<C>, Self::Error>;
 
     /// Encodes the expression `e`, such as a guard, a concrete head or an argument of a kvar. Its variables get
     /// their terms from `env`, at their instances. An argument of a kvar at a polymorphic sort is a value
@@ -48,7 +48,7 @@ pub trait Encoder<L: Lang, C: SmtContext> {
 }
 
 /// The sort of a binder's constant: a sort over `params` sort parameters, none if it is ground.
-pub struct Scheme<C: SmtContext> {
+pub struct ConstSort<C: SmtContext> {
     /// The number of sort parameters.
     pub params: u32,
     /// The sort, over the parameters `FieldSort::Param(n)` for `n < params`.
@@ -127,10 +127,10 @@ impl<L: Lang, C: SmtContext> fmt::Debug for Env<L, C> {
 /// Encodes the hypotheses of a constraint: its binders, and its guards, with each cut kvar solved by an assignment
 /// and each eliminated kvar by its solution.
 ///
-/// Each binder gets one constant for the whole solve, declared in the backend the first time it is needed, at the
-/// scheme of its sort; the backend declares each instance it is used at. The variables of a constraint are distinct,
-/// so a constant stays bound in the environment once declared, and a use of the variable outside the binder's scope
-/// can't happen.
+/// Each binder gets one constant for the whole solve, declared in the backend the first time it is needed, at the sort
+/// the encoder gives it ([`Encoder::sort`]); the backend declares each instance it is used at. The variables of a
+/// constraint are distinct, so a constant stays bound in the environment once declared, and a use of the variable
+/// outside the binder's scope can't happen.
 ///
 /// An eliminated kvar is expanded where it is used, as LF does (`applyKVar` in `Solver/Solution.hs`): the
 /// disjunction of its cubes, each under `exists` for its binders that aren't shared. While a cube is encoded, its
@@ -166,8 +166,8 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
         cx: &mut C,
     ) -> Result<(), T::Error> {
         if !self.env.is_bound(&b.var) {
-            let scheme = encoder.scheme(&b.sort, cx)?;
-            let c = cx.declare_const(encoder.hint(&b.var), scheme.params, scheme.sort)?;
+            let sort = encoder.sort(&b.sort, cx)?;
+            let c = cx.declare_const(encoder.hint(&b.var), sort.params, sort.sort)?;
             self.env.bind(b.var.clone(), c);
         }
         Ok(())
@@ -227,12 +227,12 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
         cx: &mut C,
     ) -> Result<C::Term, T::Error> {
         let mut hints = Vec::new();
-        let mut schemes = Vec::new();
+        let mut sorts = Vec::new();
         for b in &cube.exists {
             hints.push(encoder.hint(&b.var).to_string());
-            schemes.push(encoder.scheme(&b.sort, cx)?);
+            sorts.push(encoder.sort(&b.sort, cx)?);
         }
-        let vars: Vec<(&str, u32, FieldSort<C>)> = (hints.iter().zip(schemes))
+        let vars: Vec<(&str, u32, FieldSort<C>)> = (hints.iter().zip(sorts))
             .map(|(h, s)| (h.as_str(), s.params, s.sort))
             .collect();
         cx.quant(Quantifier::Exists, &vars, |cx, cs| {

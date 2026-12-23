@@ -5,21 +5,16 @@
 //!
 //! A kvar with sort parameters is instantiated at each application, with fresh inference variables, which its
 //! arguments bind: they are at the sorts of the kvar's parameters at that instance. An argument of a kvar at a
-//! polymorphic sort is passed whole: it is a `forall`'s variable or a constant of that sort, up to the names of its
-//! parameters, not at an instance.
+//! polymorphic sort is passed whole, as any variable checked at a polymorphic sort is ([`super::infer`]).
 
 use std::collections::hash_map::Entry;
 
-use super::elab::{NodeSort, Var};
-use super::scope::Lookup;
 use super::{Context, ItemCx, KVarInstances};
 use fixpoint_core as core;
 
-use crate::ir::{Arena, Domain, FreeVar, GlobalKind, Sort, SortKind};
+use crate::ir::{Arena, Domain, FreeVar, Sort};
 use crate::symbol::Symbol;
-use crate::syntax::{
-    self, Constraint, ConstraintKind, Error, Expr, ExprKind, Ident, KVarApp, Result,
-};
+use crate::syntax::{self, Constraint, ConstraintKind, Error, Ident, KVarApp, Result};
 
 impl ItemCx<'_> {
     /// Elaborates the constraint item `c`.
@@ -122,58 +117,12 @@ impl ItemCx<'_> {
             let msg = format!("`${}` takes {arity} arguments, found {found}", app.kvar);
             return Err(Error::new(app.span, msg));
         }
-        let declared = sig.as_deref().skip_binder().to_vec();
         let (sorts, inst) = self.instantiate_binder_with_fresh_vars(sig);
-        for ((e, &sort), &declared) in app.args.iter().zip(&sorts).zip(&declared) {
-            match self.sort_kind(sort) {
-                SortKind::Forall(_) => self.check_whole(e, sort, declared)?,
-                _ => self.check_expect(e, sort)?,
-            }
+        for (e, &sort) in app.args.iter().zip(&sorts) {
+            self.check_expect(e, sort)?;
         }
         self.kvar_insts.push_back((inst, app.span));
         Ok(())
-    }
-
-    /// The check step for `e`, an argument of a kvar at the polymorphic sort `sort`, the sort `declared` of the
-    /// kvar's parameter at the application's instance: a `forall`'s variable or a constant of `sort`, up to the
-    /// names of its parameters, passed whole.
-    fn check_whole(&mut self, e: &Expr, sort: Sort, declared: Sort) -> Result<()> {
-        let var = match e.kind {
-            ExprKind::Var(x) => self.whole_var(x, sort),
-            _ => None,
-        };
-        let Some(var) = var else {
-            let sort = self.display_sort(declared);
-            let msg = format!("expected a variable of the polymorphic sort `{sort}`");
-            return Err(Error::new(e.span, msg));
-        };
-        self.node_vars.insert(e.id, var);
-        let span = e.span;
-        let sort = self.scheme(sort).skip_binder();
-        self.node_sorts.insert(e.id, NodeSort { sort, span });
-        Ok(())
-    }
-
-    /// The variable `x` passed whole at `sort`, if it is a `forall`'s variable or a constant whose sort unifies
-    /// with `sort` ([`ItemCx::unify_schemes`]).
-    fn whole_var(&mut self, x: Symbol, sort: Sort) -> Option<Var> {
-        let inst = Vec::new();
-        match self.scope.lookup(x) {
-            Some(Lookup::Free(var, s)) => {
-                self.unify_schemes(s, sort).ok()?;
-                Some(Var::Free { var, inst })
-            }
-            Some(_) => None,
-            None => {
-                let global = self.global_id(x)?;
-                let g = *self.global(global);
-                if g.kind != GlobalKind::Constant {
-                    return None;
-                }
-                self.unify_schemes(g.sort, sort).ok()?;
-                Some(Var::Global { global, inst })
-            }
-        }
     }
 
     /// The build step for a kvar application.

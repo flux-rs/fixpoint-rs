@@ -27,7 +27,7 @@ fn context() -> Context {
     let mut cx = Context::new();
     for (name, src) in GLOBALS {
         let sort = parse_one(src, |p, e| p.sort(e)).unwrap();
-        let sort = cx.lower_scheme(&sort, 0).unwrap();
+        let sort = cx.lower_poly_sort(&sort, 0).unwrap();
         let name = Symbol::intern(name);
         let kind = GlobalKind::Constant;
         cx.add_global(Global { name, sort, kind }).unwrap();

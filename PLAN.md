@@ -100,7 +100,7 @@ trait Encoder<L: Lang, C: SmtContext> {
     /// A name for the SMT constant of `v`, for readable transcripts.
     fn hint(&self, v: &L::Var) -> &str;
     /// The sort of a binder, over its sort parameters, for the backend to declare or quantify its constant.
-    fn scheme(&mut self, s: &L::Scheme, cx: &mut C) -> Result<Scheme<C>, Self::Error>;
+    fn sort(&mut self, s: &L::Sort, cx: &mut C) -> Result<ConstSort<C>, Self::Error>;
     /// A guard, a concrete head or a kvar argument; its variables get their terms from `env`, at their instances.
     fn expr(&mut self, e: &L::Expr, env: &Env<L, C>, cx: &mut C) -> Result<C::Term, Self::Error>;
     /// The body of `q`, with its parameters bound to `args` and its sort parameters to what `su` binds.
@@ -134,16 +134,20 @@ constant of a function sort, polymorphic or not, is one value shared by all its 
 constant of another sort is a value of the uninterpreted sort too, and its instance at `S` is an uninterpreted
 function of it, one per encoded sort `S`. `quant` takes its variables' sorts over sort parameters too, gives the body
 constants, used through `instance` and `value`, and binds each once. So the `exists` of a cube quantifies its
-binders, polymorphic or not, at their schemes. Every backend implements this. In z3 and cvc5, a function sort and the
+binders, polymorphic or not, at their sorts. Every backend implements this. In z3 and cvc5, a function sort and the
 sort of polymorphic values are one sort `Fn`, a function sort with the id of its argument and result sorts, and a
 function term carries that id, so a function taken out of an array or a datatype can't be applied. cvc5 binds a
 quantifier's variables as bound variables, not constants. The `TermArena` interns a function sort as its own sort,
 printed as `Fn`, and wraps a function term with its sort.
 
 In fixpoint-lang the variable of a constraint's `forall` and a kvar's parameter may be polymorphic, written `(par (T..)
-..)`. Each use of the variable is at an instance, inferred as a global's is, except as an argument of a kvar at a
-polymorphic sort: that argument is a `forall`'s variable or a constant of the same sort, up to the names of its
-parameters, passed whole. No qualifier parameter matches a polymorphic kvar parameter. Every local binder (a
+..)`. Each use of the variable is at an instance, inferred as a global's is, except where a polymorphic sort is
+expected, as by a kvar's parameter: a `forall`'s variable or a constant is passed whole there, at its own sort, which
+unifies with the expected one. Two polymorphic sorts unify if their binders have the same parameters, by position,
+and their bodies unify with the parameters instantiated with the same placeholders, as rustc does: the placeholders
+are made in a new universe, and an inference variable, which has the universe it was made in, stands only for sorts
+whose placeholders are of its universe or earlier. No parameter or inference variable stands for a polymorphic
+sort, so no qualifier parameter matches a polymorphic kvar parameter. Every local binder (a
 quantifier's, an axiom's, a `let`, a `lam`, the parameters of definitions and qualifiers) is ground: its sort's
 parameters would nest in those of the enclosing qualifier, which sorts can't express. So a kvar's parameters are the
 only place a polymorphic sort nests.
@@ -154,8 +158,8 @@ parameters, which the arena keeps by the kvar's name. Sort parameters are de Bru
 binder, so in a polymorphic parameter `(par (A) (func (A) T))` the sort's own `A` is the parameter 0 and `T` is 1;
 a `SortKind::Forall` is a `Binder` too. Each application instantiates them with fresh
 inference variables, which its arguments bind, and the `KVarApp` records the instance (`Lang::Inst`). An argument
-passed whole unifies with the parameter's polymorphic sort by pairing the parameters of both, and an inference
-variable can't be bound to a sort that mentions them, so `T` never stands for `A`. Once the constraint is
+passed whole unifies with the parameter's polymorphic sort, whose placeholders are of a universe after that of the
+kvar's instance, so `T` never stands for `A`. Once the constraint is
 elaborated, each sort parameter gets the smallest domain (`Numeric`, `Ord`, `BitVec` or `Any`) of the sorts the
 applications instantiate it at: a qualifier's sort parameter matches it if its own domain contains that one, so
 qualifier matching runs once per kvar, against the declared sorts, and a candidate is encoded at each application's
@@ -589,16 +593,15 @@ The `bv*` operations keep their names. `ubv_to_int` takes its width from its arg
 **Elaboration.** A theory sort that takes sorts is a sort constructor, `SortCtorKind::Array` or `Set`, which every
 arena has at a fixed handle (`SortCtor::ARRAY`, `SET`); one that takes none or takes numbers is a sort kind,
 `SortKind::String` or `BitVec(n)`. The theory functions are predeclared from a table in the lang (`TheoryFun`), which
-builds each one's scheme in the arena. Bitvectors:
+builds each one's sort in the arena. Bitvectors:
 
 - `(_ BitVec n)` is a sort of its own, `SortKind::BitVec(n)`: no width appears as a sort argument.
 - An unbound inference variable has a class: any sort, numeric (`Int` or `Real`, as now) or bitvector (any
   `BitVec(n)`). Joining numeric with bitvector fails.
-- The theory table says which functions have their parameters bounded to bitvectors; instantiating one makes a
-  bitvector variable. (A user's polymorphic sort can't bound a parameter, so `SortKind::Forall` doesn't say.) So the same-width
-  operations are ordinary globals: `bvadd : ∀ a: bitvector. (a a) → a`, `bvult : ∀ a: bitvector.
-  (a a) → Bool`, `ubv_to_int : ∀ a: bitvector. (a) → Int`. A rigid sort parameter is not a bitvector, as it is not a
-  number.
+- The binder of a theory function's sort has the domain `BitVec` for parameters bounded to bitvectors, and instantiating
+  a binder makes each variable of its parameter's domain. (A user's polymorphic sort can't bound a parameter.) So the
+  same-width operations are ordinary globals: `bvadd : ∀ a: bitvector. (a a) → a`, `bvult : ∀ a: bitvector. (a a) →
+  Bool`, `ubv_to_int : ∀ a: bitvector. (a) → Int`. A rigid sort parameter is not a bitvector, as it is not a number.
 - Indexed operators get their sort from their indices: `(_ int_to_bv n)` is `Int → BitVec(n)`, and the rotations
   keep the width. They are always applied, and in the IR a `NodeKind::Indexed` is the head of a call. `extract`,
   `zero_extend`, `sign_extend` and `repeat` need the width of their operand to be known where they are applied (an

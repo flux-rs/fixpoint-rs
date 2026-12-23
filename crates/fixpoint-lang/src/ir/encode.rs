@@ -203,9 +203,9 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         let arena = self.arena;
         for (g, global) in arena.globals() {
             if global.kind == GlobalKind::Constant {
-                let scheme = arena.scheme(global.sort);
-                let params = arena.param_count(scheme.bound_vars());
-                let sort = self.field_sort(scheme.skip_binder(), &[])?;
+                let binder = arena.as_binder(global.sort);
+                let params = arena.param_count(binder.bound_vars());
+                let sort = self.field_sort(binder.skip_binder(), &[])?;
                 let c = cx.declare_const(global.name.as_str(), params, sort)?;
                 self.consts.insert(g, c);
             }
@@ -273,6 +273,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 unreachable!("a polymorphic sort is the sort of a name, never inside one")
             }
             SortKind::Infer(_) => unreachable!("elaboration resolves inference variables"),
+            SortKind::Placeholder(_) => unreachable!("only unification makes placeholders"),
             SortKind::Param(n) => match inst.get(n as usize) {
                 Some(&s) => s,
                 None => return Err(EncodeError::UnboundSortParam(n)),
@@ -327,6 +328,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             SortKind::String => FieldSort::String,
             SortKind::Param(n) => FieldSort::Param(n),
             SortKind::Infer(_) => unreachable!("elaboration resolves inference variables"),
+            SortKind::Placeholder(_) => unreachable!("only unification makes placeholders"),
             SortKind::Forall(_) => {
                 unreachable!("a polymorphic sort is the sort of a name, never inside one")
             }
@@ -412,7 +414,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         let span = Some(arena.span(e));
         Ok(match arena.kind(e) {
             NodeKind::Bound(n) => scope.locals[scope.locals.len() - 1 - n as usize],
-            NodeKind::Var { var, inst } => self.var(var, inst, scope, cx)?,
+            NodeKind::Var { var, inst } => self.var(e, var, inst, scope, cx)?,
             NodeKind::Global { global, inst } => self.global(e, global, inst, &[], scope, cx)?,
             NodeKind::Lit(lit) => {
                 let lit = match lit {
@@ -528,10 +530,11 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         })
     }
 
-    /// The variable `var` at the instance `inst` of its sort, as the environment gives it: its value if it is
-    /// polymorphic and `inst` is empty, passed whole.
+    /// The variable `var` of the node `e`, at the instance `inst` of its sort, as the environment gives it: its value
+    /// if `e` is of a polymorphic sort, passed whole.
     fn var(
         &mut self,
+        e: ExprId,
         var: VarId,
         inst: Slice<Sort>,
         scope: &mut Scope<'_, C>,
@@ -541,7 +544,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         let Some(env) = scope.env else {
             return Err(EncodeError::UnboundVar(var));
         };
-        let t = if self.arena.is_polymorphic(self.arena.var(var).sort) && sorts.is_empty() {
+        let t = if self.arena.is_polymorphic(self.arena.sort(e)) {
             env.value(&var, cx)?
         } else {
             env.get(&var, &sorts, cx)?
@@ -593,7 +596,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             // A constant applied to fewer arguments than it takes is a function.
             GlobalKind::Constant => args.len(),
             _ => arena
-                .uncurry(arena.scheme(g.sort).skip_binder(), usize::MAX)
+                .uncurry(arena.as_binder(g.sort).skip_binder(), usize::MAX)
                 .0
                 .len(),
         };
@@ -602,7 +605,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         }
         Ok(match g.kind {
             // Passed whole, as an argument of a kvar.
-            GlobalKind::Constant if arena.is_polymorphic(g.sort) && sorts.is_empty() => {
+            GlobalKind::Constant if arena.is_polymorphic(arena.sort(e)) => {
                 cx.value(self.consts[&global])?
             }
             GlobalKind::Constant => {
@@ -768,11 +771,11 @@ impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {
         self.arena.var(*v).name.as_str()
     }
 
-    fn scheme(&mut self, s: &Sort, _cx: &mut C) -> Result<core::Scheme<C>, EncodeError> {
-        let scheme = self.arena.scheme(*s);
-        Ok(core::Scheme {
-            params: self.arena.param_count(scheme.bound_vars()),
-            sort: self.field_sort(scheme.skip_binder(), &[])?,
+    fn sort(&mut self, s: &Sort, _cx: &mut C) -> Result<core::ConstSort<C>, EncodeError> {
+        let binder = self.arena.as_binder(*s);
+        Ok(core::ConstSort {
+            params: self.arena.param_count(binder.bound_vars()),
+            sort: self.field_sort(binder.skip_binder(), &[])?,
         })
     }
 
@@ -930,7 +933,8 @@ impl Arena {
             | SortKind::String
             | SortKind::BitVec(_)
             | SortKind::Param(_)
-            | SortKind::Infer(_) => {}
+            | SortKind::Infer(_)
+            | SortKind::Placeholder(_) => {}
         }
     }
 }

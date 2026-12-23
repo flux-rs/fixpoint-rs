@@ -36,8 +36,8 @@ fn lower(cx: &mut Context, src: &str) -> Result<String, String> {
     Ok(cx.display_sort(sort).to_string())
 }
 
-fn scheme(cx: &mut Context, src: &str) -> Sort {
-    cx.lower_scheme(&parse(src), 0).unwrap()
+fn poly_sort(cx: &mut Context, src: &str) -> Sort {
+    cx.lower_poly_sort(&parse(src), 0).unwrap()
 }
 
 fn declare(cx: &mut Context, name: &str, kind: SortCtorKind) -> SortCtor {
@@ -52,8 +52,8 @@ fn global(cx: &Context, name: &str) -> Global {
 /// The global `name`, its sort instantiated with fresh variables.
 fn instance(cx: &mut ItemCx, name: &str) -> Sort {
     let global = global(cx, name);
-    let scheme = cx.scheme(global.sort);
-    cx.instantiate_binder_with_fresh_vars(scheme).0
+    let binder = cx.as_binder(global.sort);
+    cx.instantiate_binder_with_fresh_vars(binder).0
 }
 
 /// A context with the datatype `Vec`, the opaque sorts `a##a29r`, of no argument, and `list` and `Main.List`, of
@@ -130,10 +130,10 @@ fn lowering_errors() {
 }
 
 #[test]
-fn lowers_schemes() {
+fn lowers_poly_sorts() {
     let mut cx = context();
-    let s = scheme(&mut cx, "(par (A B) (func (A (Vec B)) B))");
-    let b = cx.scheme(s);
+    let s = poly_sort(&mut cx, "(par (A B) (func (A (Vec B)) B))");
+    let b = cx.as_binder(s);
     assert_eq!(cx.param_count(b.bound_vars()), 2);
     assert_eq!(
         cx.display_sort(b.skip_binder()).to_string(),
@@ -143,12 +143,12 @@ fn lowers_schemes() {
         cx.display_sort(s).to_string(),
         "(par (A B) (func (A (Vec B)) B))"
     );
-    let s = scheme(&mut cx, "(par (A) (Vec A))");
-    let b = cx.scheme(s);
+    let s = poly_sort(&mut cx, "(par (A) (Vec A))");
+    let b = cx.as_binder(s);
     assert_eq!(cx.param_count(b.bound_vars()), 1);
     assert_eq!(cx.display_sort(b.skip_binder()).to_string(), "(Vec A)");
     assert_eq!(cx.display_sort(s).to_string(), "(par (A) (Vec A))");
-    let s = scheme(&mut cx, "(Vec int)");
+    let s = poly_sort(&mut cx, "(Vec int)");
     assert!(!cx.is_polymorphic(s));
 }
 
@@ -156,7 +156,7 @@ fn lowers_schemes() {
 fn constants() {
     let mut cx = context();
     let name = Symbol::intern("gt");
-    let sort = scheme(&mut cx, "(par (A) (func (A A) bool))");
+    let sort = poly_sort(&mut cx, "(par (A) (func (A A) bool))");
     let gt = Global {
         name,
         sort,
@@ -264,7 +264,7 @@ fn datatypes() {
     ];
     for (name, sort, kind) in cases {
         let global = global(&cx, name);
-        let b = cx.scheme(global.sort);
+        let b = cx.as_binder(global.sort);
         assert_eq!(cx.param_count(b.bound_vars()), 1, "{name}");
         assert_eq!(cx.display_sort(b.skip_binder()).to_string(), sort, "{name}");
         assert_eq!(global.kind, kind, "{name}");

@@ -47,8 +47,8 @@ mod theory;
 pub use encode::{ArenaEncoder, EncodeError};
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
 pub use sort::{
-    Binder, Domain, DomainList, InferVar, Sort, SortCtor, SortCtorDecl, SortCtorKind, SortKind,
-    SortList, SortSubst, Substitute,
+    Binder, Domain, DomainList, InferVar, Placeholder, Sort, SortCtor, SortCtorDecl, SortCtorKind,
+    SortKind, SortList, SortSubst, Substitute, UniverseIndex,
 };
 pub use task::{Axiom, DefineFun, Options, QualParam, Qualifier, Task};
 pub use theory::{Indexed, TheoryFun};
@@ -80,7 +80,7 @@ newtype_index! {
 impl core::Lang for Arena {
     type Var = VarId;
     type KVar = Symbol;
-    type Scheme = Sort;
+    type Sort = Sort;
     type Inst = Box<[Sort]>;
     type Expr = ExprId;
     type Tag = Option<Box<str>>;
@@ -95,7 +95,7 @@ impl core::Lang for Arena {
 
     fn is_func_param(&self, kvar: &Symbol, i: usize) -> bool {
         let sort = self.kvar_sig(*kvar).as_deref().skip_binder()[i];
-        let body = self.scheme(sort).skip_binder();
+        let body = self.as_binder(sort).skip_binder();
         matches!(self.sort_kind(body), SortKind::Func { .. })
     }
 
@@ -138,8 +138,8 @@ impl core::Qualifier<Arena> for Qualifier {
 impl Qualifier {
     /// Checks whether parameter `i` can take an argument of sort `s`, the sort of a kvar's parameter whose sort
     /// parameters are in `kvar_domains`, given what earlier parameters bound in `su`. If it can, records what it
-    /// binds in `su`. A polymorphic `s` matches no qualifier parameter: a qualifier's sort parameters stand for
-    /// sorts, not for sorts over parameters of their own.
+    /// binds in `su`. A polymorphic `s` matches no qualifier parameter: no domain has it, so no sort parameter stands
+    /// for it.
     pub fn match_sort(
         &self,
         arena: &Arena,
@@ -149,8 +149,7 @@ impl Qualifier {
         su: &mut SortSubst,
     ) -> bool {
         let param = self.params[i].binder.sort;
-        let polymorphic = matches!(arena.sort_kind(s), SortKind::Forall(_));
-        !polymorphic && arena.match_sort(param, s, &self.sort_params, kvar_domains, su)
+        arena.match_sort(param, s, &self.sort_params, kvar_domains, su)
     }
 }
 
@@ -162,7 +161,7 @@ impl core::Printer<Arena> for Arena {
     fn kvar(&self, k: &Symbol, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{k}")
     }
-    fn scheme(&self, s: &Sort, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn sort(&self, s: &Sort, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.display_sort(*s))
     }
     fn expr(&self, e: &ExprId, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -192,7 +191,8 @@ pub struct FreeVar {
     /// Its name, as written; only a hint, since uses are [`VarId`]s.
     pub name: Symbol,
     /// Its sort: polymorphic ([`SortKind::Forall`]) if written `(par (T..) ..)`. Each use is at an
-    /// instance of it, except as an argument of a kvar at the same sort, which passes it whole.
+    /// instance of it, except where a polymorphic sort is expected, as by a kvar's parameter: there it is passed
+    /// whole.
     pub sort: Sort,
 }
 
@@ -444,7 +444,7 @@ impl Arena {
     /// Sets the domains of the sort parameters of the declared kvar `kvar` to `params`.
     pub(crate) fn set_kvar_params(&mut self, kvar: Symbol, params: DomainList) {
         let sig = self.kvars.get_mut(&kvar).expect("the kvar is declared");
-        *sig = Binder::bind_with_vars(sig.as_ref().skip_binder().clone(), params);
+        *sig = Binder::bind_with_vars(sig.clone().skip_binder(), params);
     }
 
     /// Sets the sort of the free variable `var` to `sort`: its sort resolved, once elaboration has inferred it.

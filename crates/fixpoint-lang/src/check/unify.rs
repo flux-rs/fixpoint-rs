@@ -13,11 +13,16 @@
 //! sort parameter bounds the parameter by the class's domain instead: the qualifier records it, and is
 //! instantiated only at sorts in it. A qualifier's holes are inference variables, and those left unbound once its
 //! body is checked become sort parameters of their classes' domains ([`ItemCx::generalize`]).
+//!
+//! Two polymorphic sorts unify if their binders have the same parameters and their bodies unify, instantiated with
+//! the same placeholders, made in a new universe, as rustc does. Each variable has the universe it was made in, and
+//! stands only for sorts whose placeholders are of its universe or earlier: so no variable from outside a
+//! polymorphic sort stands for one of its parameters, which would let the parameter escape its binder.
 
 use ena::unify::{UnifyKey, UnifyValue};
 
 use super::ItemCx;
-use crate::ir::{Binder, Domain, InferVar, Sort, SortKind, Substitute};
+use crate::ir::{Binder, Domain, InferVar, Placeholder, Sort, SortKind, Substitute, UniverseIndex};
 use crate::syntax::{Error, Result, Span};
 
 /// Why a step of unification failed.
@@ -27,6 +32,8 @@ pub enum Failure {
     Mismatch([Sort; 2]),
     /// The variable occurs in the sort.
     Occurs([Sort; 2]),
+    /// The variable would stand for the placeholder, of a later universe.
+    Escapes([Sort; 2]),
     /// A variable of this domain meets this sort, which isn't in it.
     NotIn(Domain, Sort),
     /// Two variables of these domains, which have no sort in common.
@@ -40,6 +47,8 @@ pub enum VarValue {
     Unknown {
         /// The sorts that may bind it.
         domain: Domain,
+        /// The universe of the class: the earliest of its variables'.
+        universe: UniverseIndex,
     },
     /// Bound to this sort.
     Known(Sort),
@@ -64,13 +73,26 @@ impl UnifyKey for InferVar {
 impl UnifyValue for VarValue {
     type Error = Failure;
 
-    /// Joins the values of two classes, as flux does: two unbound classes give one whose domain is their meet, and two
-    /// bound classes must be bound to the same sort. An unbound class is bound only by [`ItemCx::unify`], which
-    /// checks that the sort is in the class's domain first, since that needs the arena.
+    /// Joins the values of two classes, as flux does: two unbound classes give one whose domain is their meet, in the
+    /// earlier of their universes, and two bound classes must be bound to the same sort. An unbound class is bound
+    /// only by [`ItemCx::unify`], which checks that the sort is in the class's domain first, since that needs the
+    /// arena.
     fn unify_values(a: &VarValue, b: &VarValue) -> Result<VarValue, Failure> {
         match (*a, *b) {
-            (VarValue::Unknown { domain: x }, VarValue::Unknown { domain: y }) => match x.meet(y) {
-                Some(domain) => Ok(VarValue::Unknown { domain }),
+            (
+                VarValue::Unknown {
+                    domain: x,
+                    universe: u,
+                },
+                VarValue::Unknown {
+                    domain: y,
+                    universe: v,
+                },
+            ) => match x.meet(y) {
+                Some(domain) => Ok(VarValue::Unknown {
+                    domain,
+                    universe: u.min(v),
+                }),
                 None => Err(Failure::Domains([x, y])),
             },
             (VarValue::Unknown { .. }, VarValue::Known(sort))
@@ -103,25 +125,44 @@ impl ItemCx<'_> {
         self.new_var(Domain::BitVec)
     }
 
-    /// Instantiates `binder` with a fresh unbound inference variable per parameter, and returns the instance with
-    /// the variables: none if `binder` has no parameters.
+    /// Instantiates `binder` with a fresh unbound inference variable per parameter, of the parameter's domain, and
+    /// returns the instance with the variables: none if `binder` has no parameters.
     pub fn instantiate_binder_with_fresh_vars<T: Substitute>(
         &mut self,
         binder: Binder<T>,
     ) -> (T, Vec<Sort>) {
-        let vars = self.fresh_vars(self.param_count(binder.bound_vars()));
+        let domains = self.domains(binder.bound_vars()).to_vec();
+        let vars: Vec<Sort> = domains.into_iter().map(|d| self.new_var(d)).collect();
         (binder.instantiate(self, &vars), vars)
     }
 
-    /// A fresh unbound inference variable of `domain`.
+    /// A fresh unbound inference variable of `domain`, in the current universe.
     fn new_var(&mut self, domain: Domain) -> Sort {
-        let var = self.vars.new_key(VarValue::Unknown { domain });
+        let universe = self.universe;
+        let var = self.vars.new_key(VarValue::Unknown { domain, universe });
         self.mk(SortKind::Infer(var))
     }
 
-    /// `n` fresh inference variables, to instantiate a scheme with `n` parameters.
-    pub fn fresh_vars(&mut self, n: u32) -> Vec<Sort> {
-        (0..n).map(|_| self.fresh_var()).collect()
+    /// Makes a new universe, the current one from now on, and returns it.
+    fn create_next_universe(&mut self) -> UniverseIndex {
+        self.universe = self.universe.next_universe();
+        self.universe
+    }
+
+    /// Instantiates `a` and `b`, binders of the same parameters, with the same placeholders, made in a new universe.
+    fn instantiate_binders_with_placeholders(
+        &mut self,
+        a: Binder<Sort>,
+        b: Binder<Sort>,
+    ) -> [Sort; 2] {
+        let universe = self.create_next_universe();
+        let params = self.param_count(a.bound_vars());
+        let placeholders: Vec<Sort> = (0..params)
+            .map(|index| self.mk(SortKind::Placeholder(Placeholder { universe, index })))
+            .collect();
+        let a = a.instantiate(self, &placeholders);
+        let b = b.instantiate(self, &placeholders);
+        [a, b]
     }
 
     /// `sort` with every bound inference variable inside replaced by what it is bound to, recursively: the sort it
@@ -158,6 +199,8 @@ impl ItemCx<'_> {
     ///   variables join, if some sort is in both their domains;
     /// - applications unify if they apply the same constructor to as many arguments and their arguments unify, and
     ///   functions if their arguments and results do;
+    /// - polymorphic sorts unify if their binders have the same parameters and their bodies unify, with the
+    ///   parameters instantiated with the same placeholders;
     /// - otherwise the sorts must be equal. Unlike in LF, `Int` and `Real` don't unify.
     ///
     /// On an error, at `span`, variables bound before the failure stay bound.
@@ -177,71 +220,15 @@ impl ItemCx<'_> {
             [SortKind::Infer(x), SortKind::Infer(y)] => self.vars.unify_var_var(x, y),
             [SortKind::Infer(var), _] => self.bind(var, pair),
             [_, SortKind::Infer(var)] => self.bind(var, [b, a]),
+            [SortKind::Forall(x), SortKind::Forall(y)] if x.bound_vars() == y.bound_vars() => {
+                let bodies = self.instantiate_binders_with_placeholders(x, y);
+                self.unify_pair(bodies)
+            }
             [ka, kb] if self.same_head(ka, kb) => {
                 let mut children = self.children(a).into_iter().zip(self.children(b));
                 children.try_for_each(|(x, y)| self.unify_pair([x, y]))
             }
             _ => Err(Failure::Mismatch(pair)),
-        }
-    }
-
-    /// Unifies the polymorphic sorts `a` and `b` up to the names of their parameters: they have as many parameters,
-    /// and their bodies unify with each parameter of one paired with one parameter of the other, one-to-one. An
-    /// inference variable stands for a sort outside both, so it unifies only with sorts that mention no parameter:
-    /// `(par (A) (func (A) ?0))` doesn't unify with `(par (A) (func (A) A))`. Sorts that aren't polymorphic unify as
-    /// [`ItemCx::unify`] has it.
-    pub(crate) fn unify_schemes(&mut self, a: Sort, b: Sort) -> Result<(), Failure> {
-        let [scheme_a, scheme_b] = [a, b].map(|sort| self.scheme(sort));
-        let params = self.param_count(scheme_a.bound_vars());
-        if params != self.param_count(scheme_b.bound_vars()) {
-            return Err(Failure::Mismatch([a, b]));
-        }
-        let mut pairing = vec![None; params as usize];
-        let bodies = [scheme_a.skip_binder(), scheme_b.skip_binder()];
-        self.unify_bodies(bodies, &mut pairing)
-    }
-
-    /// Unifies the two sorts of `pair`, bodies of polymorphic sorts whose parameters are paired by `pairing`: the
-    /// parameter `i` of the first with `pairing[i]` of the second. Adds the pairs it needs.
-    fn unify_bodies(
-        &mut self,
-        pair: [Sort; 2],
-        pairing: &mut [Option<u32>],
-    ) -> Result<(), Failure> {
-        let pair = pair.map(|sort| self.probe(sort));
-        match pair.map(|sort| self.sort_kind(sort)) {
-            [SortKind::Param(i), SortKind::Param(j)] => match pairing[i as usize] {
-                Some(paired) if paired == j => Ok(()),
-                None if !pairing.contains(&Some(j)) => {
-                    pairing[i as usize] = Some(j);
-                    Ok(())
-                }
-                _ => Err(Failure::Mismatch(pair)),
-            },
-            [SortKind::Infer(_), _] | [_, SortKind::Infer(_)] => {
-                if self.mentions_params(pair[0]) || self.mentions_params(pair[1]) {
-                    return Err(Failure::Mismatch(pair));
-                }
-                self.unify_pair(pair)
-            }
-            [ka, kb] if self.same_head(ka, kb) => {
-                let mut children = self
-                    .children(pair[0])
-                    .into_iter()
-                    .zip(self.children(pair[1]));
-                children.try_for_each(|(x, y)| self.unify_bodies([x, y], pairing))
-            }
-            _ if pair[0] == pair[1] => Ok(()),
-            _ => Err(Failure::Mismatch(pair)),
-        }
-    }
-
-    /// Whether `sort` mentions a sort parameter, through bound variables.
-    fn mentions_params(&mut self, sort: Sort) -> bool {
-        let sort = self.probe(sort);
-        match self.sort_kind(sort) {
-            SortKind::Param(_) => true,
-            _ => (self.children(sort).into_iter()).any(|child| self.mentions_params(child)),
         }
     }
 
@@ -258,10 +245,10 @@ impl ItemCx<'_> {
     }
 
     /// Binds the class of `var`, the unbound representative `pair[0]`, to `pair[1]`, which isn't a variable,
-    /// unless `var` occurs there or `pair[1]` isn't in its domain. If `pair[1]` is one of the item's sort
-    /// parameters, the parameter is bounded by the domain instead.
+    /// unless `pair[1]` isn't in its domain, or isn't a sort the class may stand for ([`ItemCx::check_bindable`]).
+    /// If `pair[1]` is one of the item's sort parameters, the parameter is bounded by the domain instead.
     fn bind(&mut self, var: InferVar, pair: [Sort; 2]) -> Result<(), Failure> {
-        let VarValue::Unknown { domain } = self.vars.probe_value(var) else {
+        let VarValue::Unknown { domain, universe } = self.vars.probe_value(var) else {
             unreachable!("only an unbound representative is bound")
         };
         match self.sort_kind(pair[1]) {
@@ -271,9 +258,7 @@ impl ItemCx<'_> {
             _ if !self.in_domain(pair[1], domain) => return Err(Failure::NotIn(domain, pair[1])),
             _ => {}
         }
-        if self.occurs(var, pair[1]) {
-            return Err(Failure::Occurs(pair));
-        }
+        self.check_bindable(var, universe, pair[1], pair)?;
         self.vars.unify_var_value(var, VarValue::Known(pair[1]))
     }
 
@@ -305,7 +290,7 @@ impl ItemCx<'_> {
             }
             return;
         };
-        let VarValue::Unknown { domain } = self.vars.probe_value(var) else {
+        let VarValue::Unknown { domain, .. } = self.vars.probe_value(var) else {
             unreachable!("a probed variable is unbound")
         };
         let n = u32::try_from(self.sort_params.len()).expect("fewer than 2^32 sort parameters");
@@ -316,12 +301,30 @@ impl ItemCx<'_> {
             .expect("an unbound class takes any sort");
     }
 
-    /// Whether the representative `var` occurs in `sort`, through bound variables.
-    fn occurs(&mut self, var: InferVar, sort: Sort) -> bool {
+    /// Checks that the class of the representative `var`, of `universe`, may stand for `sort`, through bound
+    /// variables, as part of binding `pair`: `var` doesn't occur in it, and its placeholders are of `universe` or
+    /// earlier. Moves the classes of the variables in `sort` to `universe` if they are of a later one, since they
+    /// then stand inside `var`.
+    fn check_bindable(
+        &mut self,
+        var: InferVar,
+        universe: UniverseIndex,
+        sort: Sort,
+        pair: [Sort; 2],
+    ) -> Result<(), Failure> {
         let sort = self.probe(sort);
         match self.sort_kind(sort) {
-            SortKind::Infer(other) => other == var,
-            _ => (self.children(sort).into_iter()).any(|child| self.occurs(var, child)),
+            SortKind::Infer(other) if other == var => Err(Failure::Occurs(pair)),
+            SortKind::Infer(other) => {
+                let domain = Domain::Any;
+                self.vars
+                    .unify_var_value(other, VarValue::Unknown { domain, universe })
+            }
+            SortKind::Placeholder(p) if p.universe > universe => {
+                Err(Failure::Escapes([pair[0], sort]))
+            }
+            _ => (self.children(sort).into_iter())
+                .try_for_each(|child| self.check_bindable(var, universe, child, pair)),
         }
     }
 
@@ -346,6 +349,10 @@ impl ItemCx<'_> {
             Failure::Occurs(inner) => {
                 let [x, y] = inner.map(|sort| self.show(sort));
                 format!(": `{x}` occurs in `{y}`")
+            }
+            Failure::Escapes(inner) => {
+                let [x, y] = inner.map(|sort| self.show(sort));
+                format!(": `{x}` can't stand for `{y}`, a parameter of the polymorphic sort")
             }
         };
         let [a, b] = pair.map(|sort| self.show(sort));

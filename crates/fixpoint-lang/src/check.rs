@@ -22,7 +22,7 @@
 //! Names are resolved by the context, in three namespaces: sort constructors, globals ([`Global`](ir::Global)) and
 //! kvars. A sort may share its name with a global, as a datatype with its constructor. Parsed sorts become sorts of
 //! the arena as the item lowers them, which makes an inference variable of each hole `?a`, or, in a declaration, by
-//! [`Context::lower_sort`] and [`Context::lower_scheme`], where a hole is an error.
+//! [`Context::lower_sort`] and [`Context::lower_poly_sort`], where a hole is an error.
 //!
 //! Elaboration turns the parsed expressions of an item into nodes of the arena in three steps: check infers the
 //! sorts of each expression and records them, resolve resolves them once for the item, and build translates each
@@ -53,6 +53,7 @@ use rustc_hash::FxHashMap;
 
 use crate::ir::{
     self, Domain, GlobalId, InferVar, LocalVar, Sort, SortCtor, SortCtorDecl, SortCtorKind,
+    UniverseIndex,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{NodeId, Span};
@@ -94,6 +95,8 @@ pub struct ItemCx<'a> {
     cx: &'a mut Context,
     /// The classes of inference variables, and what each is bound to (see [`unify`]).
     vars: InPlaceUnificationTable<InferVar>,
+    /// The current universe: that of the variables made now, the latest made ([`unify`]).
+    universe: UniverseIndex,
     /// The variables in scope where elaboration is.
     scope: scope::Scope,
     /// The holes the item writes, by name, in the order it first writes them.
@@ -190,6 +193,7 @@ impl<'a> ItemCx<'a> {
         ItemCx {
             cx,
             vars: InPlaceUnificationTable::new(),
+            universe: UniverseIndex::ROOT,
             scope: scope::Scope::default(),
             holes: IndexMap::default(),
             sort_params: vec![Domain::Any; sort_params as usize],

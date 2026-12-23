@@ -20,16 +20,21 @@ use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
 impl ItemCx<'_> {
     /// Checks `e` and the expressions in it, records their sorts, and returns the sort of `e`.
     pub(super) fn check(&mut self, e: &Expr) -> Result<Sort> {
-        let sort = self.check_kind(e)?;
+        self.check_node(e, false)
+    }
+
+    /// [`ItemCx::check`], where a polymorphic sort is expected if `whole`.
+    fn check_node(&mut self, e: &Expr, whole: bool) -> Result<Sort> {
+        let sort = self.check_kind(e, whole)?;
         let span = e.span;
         self.node_sorts.insert(e.id, NodeSort { sort, span });
         Ok(sort)
     }
 
-    /// The sort of `e`, once the expressions in it are checked.
-    fn check_kind(&mut self, e: &Expr) -> Result<Sort> {
+    /// The sort of `e`, once the expressions in it are checked, where a polymorphic sort is expected if `whole`.
+    fn check_kind(&mut self, e: &Expr, whole: bool) -> Result<Sort> {
         match &e.kind {
-            ExprKind::Var(x) => self.check_var(e.id, *x, e.span),
+            ExprKind::Var(x) => self.check_var(e.id, *x, e.span, whole),
             ExprKind::Lit(lit) => self.check_lit(e.id, lit),
             ExprKind::Neg(a) => self.numbers(slice::from_ref(a)),
             ExprKind::Not(a) => self.all_of(slice::from_ref(a), Sort::BOOL),
@@ -53,7 +58,7 @@ impl ItemCx<'_> {
 
     /// Checks `e`, and unifies its sort with `sort` at its span.
     pub(super) fn check_expect(&mut self, e: &Expr, sort: Sort) -> Result<()> {
-        let found = self.check(e)?;
+        let found = self.check_node(e, self.is_polymorphic(sort))?;
         self.unify(found, sort, e.span)
     }
 
@@ -96,35 +101,54 @@ impl ItemCx<'_> {
     }
 
     /// The variable `x`, the node `id`: bound if in scope, else global. A polymorphic one is instantiated with fresh
-    /// variables.
-    fn check_var(&mut self, id: NodeId, x: Symbol, span: Span) -> Result<Sort> {
-        match self.scope.lookup(x) {
+    /// variables, unless a polymorphic sort is expected, `whole`, and it is a `forall`'s variable or a constant: then
+    /// it is passed whole, at its own sort.
+    fn check_var(&mut self, id: NodeId, x: Symbol, span: Span, whole: bool) -> Result<Sort> {
+        let (mut var, sort) = match self.scope.lookup(x) {
             Some(Lookup::Local(index, sort)) => {
                 self.node_vars.insert(id, Var::Local(index));
                 return Ok(sort);
             }
-            Some(Lookup::Free(var, sort)) => {
-                let scheme = self.scheme(sort);
-                let (sort, inst) = self.instantiate_binder_with_fresh_vars(scheme);
-                self.node_vars.insert(id, Var::Free { var, inst });
-                return Ok(sort);
+            Some(Lookup::Free(var, sort)) => (
+                Var::Free {
+                    var,
+                    inst: Vec::new(),
+                },
+                sort,
+            ),
+            None => {
+                let Some(global) = self.global_id(x) else {
+                    return Err(Error::new(span, format!("unbound variable `{x}`")));
+                };
+                (
+                    Var::Global {
+                        global,
+                        inst: Vec::new(),
+                    },
+                    self.global(global).sort,
+                )
             }
-            None => {}
+        };
+        if whole && self.has_value(&var) {
+            self.node_vars.insert(id, var);
+            return Ok(sort);
         }
-        let Some(global) = self.global_id(x) else {
-            return Err(Error::new(span, format!("unbound variable `{x}`")));
-        };
-        let scheme = self.scheme(self.global(global).sort);
-        let (sort, inst) = match self.global(global).kind {
-            GlobalKind::Theory(f) if f.over_bitvectors() => {
-                let params = self.param_count(scheme.bound_vars());
-                let inst: Vec<Sort> = (0..params).map(|_| self.fresh_bitvec_var()).collect();
-                (scheme.instantiate(self, &inst), inst)
-            }
-            _ => self.instantiate_binder_with_fresh_vars(scheme),
-        };
-        self.node_vars.insert(id, Var::Global { global, inst });
+        let binder = self.as_binder(sort);
+        let (sort, vars) = self.instantiate_binder_with_fresh_vars(binder);
+        if let Var::Free { inst, .. } | Var::Global { inst, .. } = &mut var {
+            *inst = vars;
+        }
+        self.node_vars.insert(id, var);
         Ok(sort)
+    }
+
+    /// Whether `var` is a `forall`'s variable or a constant, which the backend has a value of, to pass whole.
+    fn has_value(&self, var: &Var) -> bool {
+        match var {
+            Var::Free { .. } => true,
+            Var::Global { global, .. } => self.global(*global).kind == GlobalKind::Constant,
+            Var::Local(_) => false,
+        }
     }
 
     /// The literal `lit`, the node `id`. An integer is of a fresh numeric sort, `Int` unless the context says
@@ -281,7 +305,7 @@ impl ItemCx<'_> {
     /// `(as x sort)`, the node `id`: the variable `x`, whose result, once applied to all the arguments its sort
     /// takes, must be of `sort`.
     fn check_as(&mut self, id: NodeId, x: Symbol, sort: &syntax::Sort, span: Span) -> Result<Sort> {
-        let found = self.check_var(id, x, span)?;
+        let found = self.check_var(id, x, span, false)?;
         let expected = self.lower_sort(sort)?;
         let mut ret = found;
         while let SortKind::Func { ret: r, .. } = self.sort_kind(ret) {

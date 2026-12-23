@@ -25,7 +25,7 @@ impl Printer<S> for Plain {
     fn kvar(&self, k: &&str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(k)
     }
-    fn scheme(&self, s: &&str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn sort(&self, s: &&str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(s)
     }
     fn expr(&self, e: &&str, f: &mut fmt::Formatter<'_>) -> fmt::Result {

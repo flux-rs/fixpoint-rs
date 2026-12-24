@@ -12,6 +12,11 @@ use crate::{Dialect, Error, Result, check_arity, sanitize_hint};
 
 mod consts;
 
+/// z3's operations on the arrays of a bag's multiplicities, elementwise: the sum, `<=`, and `ite`.
+const MAP_ADD: &str = "(_ map (+ (Int Int) Int))";
+const MAP_LE: &str = "(_ map (<= (Int Int) Bool))";
+const MAP_ITE: &str = "(_ map (ite (Bool Int Int) Int))";
+
 /// A term of a [`TermArena`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct TermId(u32);
@@ -270,8 +275,9 @@ impl TermArena {
         self.intern_sort(SortKind::Builtin(name, indices.into(), args.into()))
     }
 
-    /// The set operation `op` as z3 has it, on arrays: `None` if `op` is no set operation.
-    fn z3_set_op(&mut self, op: Op<'_, SmtSort, TermId>) -> Result<Option<TermId>> {
+    /// The set or bag operation `op` as z3 has it, on arrays: `None` if `op` is neither. A set is an array of
+    /// `Bool`s, with z3's operations on them; a bag is an array of multiplicities, combined with `map`.
+    fn z3_array_op(&mut self, op: Op<'_, SmtSort, TermId>) -> Result<Option<TermId>> {
         let named = |name, args: &[TermId]| TermKind::Op(name, args.into());
         let kind = match op {
             Op::SetEmpty(s) => {
@@ -288,6 +294,32 @@ impl TermArena {
             Op::SetMinus(a, b) => named("setminus", &[a, b]),
             Op::SetSubset(a, b) => named("subset", &[a, b]),
             Op::SetMember(x, s) => return self.op(Op::Select(s, x)).map(Some),
+            Op::BagEmpty(s) => {
+                let zero = self.lit(Lit::int(0))?;
+                return self.op(Op::ConstArray(s, zero)).map(Some);
+            }
+            Op::BagMake(s, x, n) => {
+                let empty = self.op(Op::BagEmpty(s))?;
+                let zero = self.lit(Lit::int(0))?;
+                let positive = self.op(Op::Gt(n, zero))?;
+                let count = self.op(Op::Ite(positive, n, zero))?;
+                return self.op(Op::Store(empty, x, count)).map(Some);
+            }
+            Op::BagCount(x, b) => return self.op(Op::Select(b, x)).map(Some),
+            Op::BagUnionDisjoint(a, b) => named(MAP_ADD, &[a, b]),
+            Op::BagUnionMax(a, b) => {
+                let le = self.intern(named(MAP_LE, &[a, b]));
+                named(MAP_ITE, &[le, b, a])
+            }
+            Op::BagInterMin(a, b) => {
+                let le = self.intern(named(MAP_LE, &[a, b]));
+                named(MAP_ITE, &[le, a, b])
+            }
+            // `a` is a subbag of `b` if it is the intersection of both.
+            Op::BagSubbag(a, b) => {
+                let min = self.op(Op::BagInterMin(a, b))?;
+                return self.op(Op::Eq(min, a)).map(Some);
+            }
             _ => return Ok(None),
         };
         Ok(Some(self.intern(kind)))
@@ -339,6 +371,17 @@ impl SmtContext for TermArena {
                 self.array_sort(a, boolean)?
             }
             Dialect::Cvc5 => self.theory_sort("Set", &[], &[a]),
+        })
+    }
+
+    /// In z3, `(Array a Int)`.
+    fn bag_sort(&mut self, a: SmtSort) -> Result<SmtSort> {
+        Ok(match self.dialect {
+            Dialect::Z3 => {
+                let int = self.int_sort()?;
+                self.array_sort(a, int)?
+            }
+            Dialect::Cvc5 => self.theory_sort("Bag", &[], &[a]),
         })
     }
 
@@ -440,7 +483,7 @@ impl SmtContext for TermArena {
 
     fn op(&mut self, op: Op<'_, SmtSort, TermId>) -> Result<TermId> {
         if self.dialect == Dialect::Z3
-            && let Some(t) = self.z3_set_op(op)?
+            && let Some(t) = self.z3_array_op(op)?
         {
             return Ok(t);
         }
@@ -456,7 +499,7 @@ impl SmtContext for TermArena {
             | Op::RotateLeft(n, t)
             | Op::RotateRight(n, t) => TermKind::App(builtin(&[n], None), [t].into()),
             Op::ConstArray(s, v) => TermKind::App(builtin(&[], Some(s)), [v].into()),
-            Op::SetEmpty(s) => TermKind::App(builtin(&[], Some(s)), [].into()),
+            Op::SetEmpty(s) | Op::BagEmpty(s) => TermKind::App(builtin(&[], Some(s)), [].into()),
             _ => TermKind::Op(op.name(), op.args().into()),
         };
         Ok(self.intern(kind))

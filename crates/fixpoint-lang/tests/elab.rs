@@ -259,6 +259,15 @@ fn theories() {
             "(set.subset[Int] set.empty[Int] set.empty[Int])",
         ),
         (
+            "(bag.subbag (bag.inter_min bag.empty (bag b 2)) (bag.union_max (bag b i) bag.empty))",
+            "(bag.subbag[Bool] (bag.inter_min[Bool] bag.empty[Bool] (bag[Bool] b 2)) \
+             (bag.union_max[Bool] (bag[Bool] b i) bag.empty[Bool]))",
+        ),
+        (
+            "(= (bag.count i (bag.union_disjoint (as bag.empty (Bag Int)) bag.empty)) 0)",
+            "(= (bag.count[Int] i (bag.union_disjoint[Int] bag.empty[Int] bag.empty[Int])) 0)",
+        ),
+        (
             "(< (str.len (str.++ \"a\" \"b\")) (str.indexof \"ab\" \"b\" 0))",
             "(< (str.len (str.++ \"a\" \"b\")) (str.indexof \"ab\" \"b\" 0))",
         ),
@@ -281,6 +290,12 @@ fn theories() {
             "1:15: cannot unify `(Set Int)` with `(Set Bool)`: `Int` and `Bool` differ",
         ),
         ("(str.len i)", "1:10: cannot unify `Int` with `String`"),
+        ("(= bag.empty bag.empty)", "1:4: cannot infer sort"),
+        ("(bag i b)", "1:8: cannot unify `Bool` with `Int`"),
+        (
+            "(bag.count b (bag i 1))",
+            "1:14: cannot unify `(Bag Int)` with `(Bag Bool)`: `Int` and `Bool` differ",
+        ),
     ];
     check(&cases, &errors);
 }

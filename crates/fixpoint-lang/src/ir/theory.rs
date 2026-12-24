@@ -1,6 +1,6 @@
 //! The functions of the SMT-LIB theories that a task may use, by their SMT-LIB names. A
 //! [`Context`](crate::check::Context) declares all of them before any item of a task. The theories' sorts are built
-//! in: every [`Arena`] has the sort constructors `Array` and `Set`, and `String` and `(_ BitVec n)` are sort kinds.
+//! in: every [`Arena`] has the sort constructors `Array`, `Set` and `Bag`, and `String` and `(_ BitVec n)` are sort kinds.
 
 use super::{Arena, Domain, ParamKind, Sort, SortCtor, SortKind};
 
@@ -27,6 +27,21 @@ pub enum TheoryFun {
     SetMember,
     /// `(set.subset a b)`: whether `a` is a subset of `b`.
     SetSubset,
+    /// `bag.empty`: the empty bag.
+    BagEmpty,
+    /// `(bag x n)`: the bag of `x`, `n` times, or the empty bag if `n` isn't positive.
+    BagMake,
+    /// `(bag.count x b)`: how many times `x` is in `b`, never negative (though z3 can't prove it: see
+    /// [`SmtContext::bag_sort`](fixpoint_smt::SmtContext::bag_sort)).
+    BagCount,
+    /// `(bag.union_disjoint a b)`: each element as many times as in `a` and `b` together.
+    BagUnionDisjoint,
+    /// `(bag.union_max a b)`: each element as many times as in the bag that has it more.
+    BagUnionMax,
+    /// `(bag.inter_min a b)`: each element as many times as in the bag that has it less.
+    BagInterMin,
+    /// `(bag.subbag a b)`: whether every element is in `a` at most as many times as in `b`.
+    BagSubbag,
     /// `(str.len s)`: the length of `s`.
     StrLen,
     /// `(str.++ s t)`: `s` followed by `t`.
@@ -107,7 +122,7 @@ pub enum TheoryFun {
 
 impl TheoryFun {
     /// Every function of the theories.
-    pub const ALL: [TheoryFun; 48] = [
+    pub const ALL: [TheoryFun; 55] = [
         TheoryFun::Select,
         TheoryFun::Store,
         TheoryFun::Const,
@@ -118,6 +133,13 @@ impl TheoryFun {
         TheoryFun::SetMinus,
         TheoryFun::SetMember,
         TheoryFun::SetSubset,
+        TheoryFun::BagEmpty,
+        TheoryFun::BagMake,
+        TheoryFun::BagCount,
+        TheoryFun::BagUnionDisjoint,
+        TheoryFun::BagUnionMax,
+        TheoryFun::BagInterMin,
+        TheoryFun::BagSubbag,
         TheoryFun::StrLen,
         TheoryFun::StrConcat,
         TheoryFun::StrAt,
@@ -171,6 +193,13 @@ impl TheoryFun {
             TheoryFun::SetMinus => "set.minus",
             TheoryFun::SetMember => "set.member",
             TheoryFun::SetSubset => "set.subset",
+            TheoryFun::BagEmpty => "bag.empty",
+            TheoryFun::BagMake => "bag",
+            TheoryFun::BagCount => "bag.count",
+            TheoryFun::BagUnionDisjoint => "bag.union_disjoint",
+            TheoryFun::BagUnionMax => "bag.union_max",
+            TheoryFun::BagInterMin => "bag.inter_min",
+            TheoryFun::BagSubbag => "bag.subbag",
             TheoryFun::StrLen => "str.len",
             TheoryFun::StrConcat => "str.++",
             TheoryFun::StrAt => "str.at",
@@ -228,6 +257,7 @@ impl TheoryFun {
         let b = arena.mk(SortKind::Param(1));
         let array = arena.mk_app(SortCtor::ARRAY, &[a, b]);
         let set = arena.mk_app(SortCtor::SET, &[a]);
+        let bag = arena.mk_app(SortCtor::BAG, &[a]);
         let (params, args, ret): (&[ParamKind], &[Sort], Sort) = match self {
             Select => (two, &[array, a], b),
             Store => (two, &[array, a, b], array),
@@ -238,6 +268,12 @@ impl TheoryFun {
             SetUnion | SetInter | SetMinus => (one, &[set, set], set),
             SetMember => (one, &[a, set], bool),
             SetSubset => (one, &[set, set], bool),
+
+            BagEmpty => (one, &[], bag),
+            BagMake => (one, &[a, int], bag),
+            BagCount => (one, &[a, bag], int),
+            BagUnionDisjoint | BagUnionMax | BagInterMin => (one, &[bag, bag], bag),
+            BagSubbag => (one, &[bag, bag], bool),
 
             StrLen | StrToInt => (none, &[string], int),
             StrFromInt => (none, &[int], string),

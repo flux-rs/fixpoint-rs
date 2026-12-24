@@ -19,6 +19,8 @@ These tests are new:
   function at two instances.
 - `neg/fn-sort-collapse` checks that values of different function sorts aren't confused, as one `apply` per pair of
   encoded sorts, LF's, would confuse them.
+- `pos/bags` and `neg/bags` use each operation of the bag theory, and `pos/bags` a kvar whose solution needs a qualifier
+  over bags.
 
 ## Directives
 

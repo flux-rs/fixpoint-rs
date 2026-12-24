@@ -36,6 +36,11 @@ pub trait SmtContext {
     fn array_sort(&mut self, k: Self::Sort, v: Self::Sort) -> Result<Self::Sort>;
     /// `(Set a)`: finite sets in cvc5, and `(Array a Bool)` in z3.
     fn set_sort(&mut self, a: Self::Sort) -> Result<Self::Sort>;
+    /// `(Bag a)`: finite multisets in cvc5, and `(Array a Int)` in z3, the multiplicity of each element. In z3, a bag
+    /// the solver knows nothing about may have negative multiplicities, so z3 doesn't prove what needs them not to be,
+    /// such as `(>= (bag.count x b) 0)`; what it proves holds of bags, as the operations agree with cvc5's on arrays
+    /// without negative multiplicities, and never make one.
+    fn bag_sort(&mut self, a: Self::Sort) -> Result<Self::Sort>;
     /// The declared sort `c` (uninterpreted, or a datatype) applied to `args`. The wrong number of sorts is an
     /// error.
     fn app_sort(&mut self, c: Self::SortCtor, args: &[Self::Sort]) -> Result<Self::Sort>;
@@ -139,8 +144,9 @@ macro_rules! ops {
         /// The operators of the SMT-LIB theories, with their arguments: `Core`, `Ints` and `Reals` (`IntDiv` is
         /// `div` and `Div` is `/`), `ArraysEx` (`select`, `store` and constant arrays), `Strings` without regular
         /// expressions, and `FixedSizeBitVectors` with the conversions `bv2nat` and `int2bv`, which both solvers
-        /// read (cvc5 1.2 doesn't read SMT-LIB 2.7's `ubv_to_int` and `int_to_bv`). Sets, which
-        /// SMT-LIB lacks, have cvc5's names; a backend for z3 builds them on arrays.
+        /// read (cvc5 1.2 doesn't read SMT-LIB 2.7's `ubv_to_int` and `int_to_bv`). Sets and bags,
+        /// which SMT-LIB lacks, have cvc5's names; a backend for z3 builds them on arrays. A bag's multiplicities are
+        /// never negative, as in cvc5: `(bag x n)` is empty if `n` isn't positive.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         #[allow(missing_docs)]
         pub enum Op<'a, S, T> {
@@ -166,6 +172,10 @@ macro_rules! ops {
             SetEmpty(S),
             /// `(set.singleton x)`, of the set sort `s`.
             SetSingleton(S, T),
+            /// `(as bag.empty s)`: the empty bag of sort `s`.
+            BagEmpty(S),
+            /// `(bag x n)`, of the bag sort `s`: `x`, `n` times, or the empty bag if `n` isn't positive.
+            BagMake(S, T, T),
         }
 
         impl<S, T: Copy> Op<'_, S, T> {
@@ -183,6 +193,8 @@ macro_rules! ops {
                     Op::ConstArray(..) => "const",
                     Op::SetEmpty(_) => "set.empty",
                     Op::SetSingleton(..) => "set.singleton",
+                    Op::BagEmpty(_) => "bag.empty",
+                    Op::BagMake(..) => "bag",
                 }
             }
 
@@ -197,7 +209,8 @@ macro_rules! ops {
                     | Op::Repeat(_, t)
                     | Op::RotateLeft(_, t)
                     | Op::RotateRight(_, t) => vec![t],
-                    Op::SetEmpty(_) => vec![],
+                    Op::BagMake(_, x, n) => vec![x, n],
+                    Op::SetEmpty(_) | Op::BagEmpty(_) => vec![],
                 }
             }
         }
@@ -213,6 +226,9 @@ ops! {
     Select(T, T) "select" (a, i), Store(T, T, T) "store" (a, i, v),
     SetUnion(T, T) "set.union" (a, b), SetInter(T, T) "set.inter" (a, b), SetMinus(T, T) "set.minus" (a, b),
     SetMember(T, T) "set.member" (x, s), SetSubset(T, T) "set.subset" (a, b),
+    BagCount(T, T) "bag.count" (x, b), BagUnionDisjoint(T, T) "bag.union_disjoint" (a, b),
+    BagUnionMax(T, T) "bag.union_max" (a, b), BagInterMin(T, T) "bag.inter_min" (a, b),
+    BagSubbag(T, T) "bag.subbag" (a, b),
     StrLen(T) "str.len" (s), StrConcat(T, T) "str.++" (s, t), StrAt(T, T) "str.at" (s, i),
     StrSubstr(T, T, T) "str.substr" (s, i, n), StrPrefixOf(T, T) "str.prefixof" (s, t),
     StrSuffixOf(T, T) "str.suffixof" (s, t), StrContains(T, T) "str.contains" (s, t),
@@ -378,6 +394,8 @@ pub enum FieldSort<C: SmtContext + ?Sized> {
     Array(Box<[Self; 2]>),
     /// `(Set a)`: finite sets in cvc5, and `(Array a Bool)` in z3.
     Set(Box<Self>),
+    /// `(Bag a)`: finite multisets in cvc5, and `(Array a Int)` in z3.
+    Bag(Box<Self>),
     /// A sort already built.
     Sort(C::Sort),
     /// A declared sort (uninterpreted, or a datatype) applied to field sorts.
@@ -410,6 +428,10 @@ impl<C: SmtContext + ?Sized> FieldSort<C> {
             FieldSort::Set(a) => {
                 let a = a.build(cx, resolver)?;
                 cx.set_sort(a)
+            }
+            FieldSort::Bag(a) => {
+                let a = a.build(cx, resolver)?;
+                cx.bag_sort(a)
             }
             FieldSort::Sort(s) => Ok(*s),
             FieldSort::App(c, args) => {
@@ -453,6 +475,7 @@ impl<C: SmtContext + ?Sized> Clone for FieldSort<C> {
             FieldSort::BitVec(n) => FieldSort::BitVec(*n),
             FieldSort::Array(kv) => FieldSort::Array(kv.clone()),
             FieldSort::Set(a) => FieldSort::Set(a.clone()),
+            FieldSort::Bag(a) => FieldSort::Bag(a.clone()),
             FieldSort::Sort(s) => FieldSort::Sort(*s),
             FieldSort::App(c, args) => FieldSort::App(*c, args.clone()),
             FieldSort::Rec(i, args) => FieldSort::Rec(*i, args.clone()),
@@ -468,7 +491,7 @@ impl<C: SmtContext + ?Sized> PartialEq for FieldSort<C> {
             (Bool, Bool) | (Int, Int) | (Real, Real) | (String, String) => true,
             (BitVec(n), BitVec(m)) => n == m,
             (Array(kv), Array(kv2)) => kv == kv2,
-            (Set(a), Set(b)) => a == b,
+            (Set(a), Set(b)) | (Bag(a), Bag(b)) => a == b,
             (Sort(s), Sort(s2)) => s == s2,
             (App(c, args), App(c2, args2)) => c == c2 && args == args2,
             (Rec(i, args), Rec(i2, args2)) => i == i2 && args == args2,
@@ -487,7 +510,7 @@ impl<C: SmtContext + ?Sized> Hash for FieldSort<C> {
             FieldSort::Bool | FieldSort::Int | FieldSort::Real | FieldSort::String => {}
             FieldSort::BitVec(n) => n.hash(h),
             FieldSort::Array(kv) => kv.hash(h),
-            FieldSort::Set(a) => a.hash(h),
+            FieldSort::Set(a) | FieldSort::Bag(a) => a.hash(h),
             FieldSort::Sort(s) => s.hash(h),
             FieldSort::App(c, args) => (c, args).hash(h),
             FieldSort::Rec(i, args) => (i, args).hash(h),
@@ -506,6 +529,7 @@ impl<C: SmtContext + ?Sized> Debug for FieldSort<C> {
             FieldSort::BitVec(n) => f.debug_tuple("BitVec").field(n).finish(),
             FieldSort::Array(kv) => f.debug_tuple("Array").field(kv).finish(),
             FieldSort::Set(a) => f.debug_tuple("Set").field(a).finish(),
+            FieldSort::Bag(a) => f.debug_tuple("Bag").field(a).finish(),
             FieldSort::Sort(s) => f.debug_tuple("Sort").field(s).finish(),
             FieldSort::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
             FieldSort::Rec(i, args) => f.debug_tuple("Rec").field(i).field(args).finish(),

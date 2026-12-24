@@ -286,7 +286,7 @@ impl InferVar {
 }
 
 newtype_index! {
-    /// A sort constructor of an [`Arena`]: a datatype, `Array` or `Set` of the theories, or an opaque sort.
+    /// A sort constructor of an [`Arena`]: a datatype, `Array`, `Set` or `Bag` of the theories, or an opaque sort.
     pub struct SortCtor;
 }
 
@@ -295,6 +295,8 @@ impl SortCtor {
     pub const ARRAY: SortCtor = SortCtor(0);
     /// `Set`, which every arena has.
     pub const SET: SortCtor = SortCtor(1);
+    /// `Bag`, which every arena has.
+    pub const BAG: SortCtor = SortCtor(2);
 }
 
 /// A sort constructor: its name and what it is.
@@ -320,6 +322,8 @@ pub enum SortCtorKind {
     Array,
     /// `(Set a)`: sets as cvc5 has them, which are finite.
     Set,
+    /// `(Bag a)`: bags as cvc5 has them, which are finite, and whose multiplicities are never negative.
+    Bag,
     /// A datatype with `arity` parameters.
     Datatype {
         /// The number of parameters.
@@ -713,7 +717,7 @@ impl Arena {
             SortCtorKind::Opaque { params, .. } => self.params(params).to_vec(),
             SortCtorKind::Datatype { arity } => sorts(arity),
             SortCtorKind::Array => sorts(2),
-            SortCtorKind::Set => sorts(1),
+            SortCtorKind::Set | SortCtorKind::Bag => sorts(1),
         }
     }
 
@@ -723,7 +727,7 @@ impl Arena {
             SortCtorKind::Opaque { params, .. } => self.param_count(params),
             SortCtorKind::Datatype { arity } => arity,
             SortCtorKind::Array => 2,
-            SortCtorKind::Set => 1,
+            SortCtorKind::Set | SortCtorKind::Bag => 1,
         }
     }
 

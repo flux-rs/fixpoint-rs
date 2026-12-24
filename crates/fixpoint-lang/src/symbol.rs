@@ -195,6 +195,7 @@ symbols! {
         BitVec: "BitVec",
         Array: "Array",
         Set: "Set",
+        Bag: "Bag",
         int: "int",
         bool: "bool",
         real: "real",

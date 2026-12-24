@@ -9,7 +9,7 @@
 //! Function values and polymorphic constants and variables are encoded in first-order terms (see `defunc`): the
 //! backend sees neither function sorts nor sort parameters, except in the fields of parametric datatypes.
 //!
-//! The sorts and functions of the theories are the solver's own (`Array`, `Set`, `String`, bitvectors, and
+//! The sorts and functions of the theories are the solver's own (`Array`, `Set`, `Bag`, `String`, bitvectors, and
 //! [`TheoryFun`]). A sort of a constructor declared with `declare-sort` or `declare-ord-sort`, with or without
 //! arguments, is `Int`, and `<` compares an ordered sort's values as integers. The z3 API can't make an
 //! uninterpreted sort with arguments, which a datatype could use at a sort parameter.
@@ -310,6 +310,13 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                         let a = self.encode_sort(*a, cx)?;
                         cx.set_sort(a)?
                     }
+                    SortCtorKind::Bag => {
+                        let [a] = args else {
+                            unreachable!("elaboration checks the arity of theory sorts")
+                        };
+                        let a = self.encode_sort(*a, cx)?;
+                        cx.bag_sort(a)?
+                    }
                 }
             }
         })
@@ -367,6 +374,12 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                             unreachable!("elaboration checks the arity of theory sorts")
                         };
                         FieldSort::Set(Box::new(self.field_sort(*a, group, cx)?))
+                    }
+                    SortCtorKind::Bag => {
+                        let [a] = args else {
+                            unreachable!("elaboration checks the arity of theory sorts")
+                        };
+                        FieldSort::Bag(Box::new(self.field_sort(*a, group, cx)?))
                     }
                 }
             }
@@ -717,6 +730,13 @@ impl<C: SmtContext> ArenaEncoder<'_, C> {
             (TheoryFun::SetMinus, &[a, b]) => Op::SetMinus(a, b),
             (TheoryFun::SetMember, &[x, s]) => Op::SetMember(x, s),
             (TheoryFun::SetSubset, &[a, b]) => Op::SetSubset(a, b),
+            (TheoryFun::BagEmpty, &[]) => Op::BagEmpty(bag_sort(sorts, cx)?),
+            (TheoryFun::BagMake, &[x, n]) => Op::BagMake(bag_sort(sorts, cx)?, x, n),
+            (TheoryFun::BagCount, &[x, b]) => Op::BagCount(x, b),
+            (TheoryFun::BagUnionDisjoint, &[a, b]) => Op::BagUnionDisjoint(a, b),
+            (TheoryFun::BagUnionMax, &[a, b]) => Op::BagUnionMax(a, b),
+            (TheoryFun::BagInterMin, &[a, b]) => Op::BagInterMin(a, b),
+            (TheoryFun::BagSubbag, &[a, b]) => Op::BagSubbag(a, b),
             (TheoryFun::StrLen, &[s]) => Op::StrLen(s),
             (TheoryFun::StrConcat, &[s, t]) => Op::StrConcat(s, t),
             (TheoryFun::StrAt, &[s, i]) => Op::StrAt(s, i),
@@ -780,6 +800,14 @@ fn set_sort<C: SmtContext>(sorts: Vec<C::Sort>, cx: &mut C) -> Result<C::Sort, E
         unreachable!("the set functions have one sort parameter")
     };
     Ok(cx.set_sort(a)?)
+}
+
+/// The sort of bags of the one sort of `sorts`.
+fn bag_sort<C: SmtContext>(sorts: Vec<C::Sort>, cx: &mut C) -> Result<C::Sort, EncodeError> {
+    let [a] = sorts[..] else {
+        unreachable!("the bag functions have one sort parameter")
+    };
+    Ok(cx.bag_sort(a)?)
 }
 
 /// The width of a bitvector sort.

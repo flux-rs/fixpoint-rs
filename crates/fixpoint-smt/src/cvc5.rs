@@ -378,6 +378,10 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
         Self::wrap_sort(ffi!(tm self, mk_set_sort(a.0)))
     }
 
+    fn bag_sort(&mut self, a: Self::Sort) -> Result<Self::Sort> {
+        Self::wrap_sort(ffi!(tm self, mk_bag_sort(a.0)))
+    }
+
     fn app_sort(&mut self, c: Self::SortCtor, args: &[Self::Sort]) -> Result<Self::Sort> {
         let sort = self.apply_dt(&self.sort_ctors[c.0], args)?;
         self.dt_sorts.insert(sort.0, c.0);
@@ -516,6 +520,15 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
             Op::SetMinus(..) => Kind::SetMinus,
             Op::SetMember(..) => Kind::SetMember,
             Op::SetSubset(..) => Kind::SetSubset,
+            Op::BagEmpty(s) => {
+                return Ok(Cvc5Term(ffi!(tm self, mk_empty_bag(s.0))?, PhantomData));
+            }
+            Op::BagMake(..) => Kind::BagMake,
+            Op::BagCount(..) => Kind::BagCount,
+            Op::BagUnionDisjoint(..) => Kind::BagUnionDisjoint,
+            Op::BagUnionMax(..) => Kind::BagUnionMax,
+            Op::BagInterMin(..) => Kind::BagInterMin,
+            Op::BagSubbag(..) => Kind::BagSubbag,
             Op::StrLen(_) => Kind::StringLength,
             Op::StrConcat(..) => Kind::StringConcat,
             Op::StrAt(..) => Kind::StringCharat,

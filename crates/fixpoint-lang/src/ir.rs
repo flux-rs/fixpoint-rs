@@ -383,6 +383,7 @@ impl Arena {
         for (ctor, name, kind) in [
             (SortCtor::ARRAY, sym::Array, SortCtorKind::Array),
             (SortCtor::SET, sym::Set, SortCtorKind::Set),
+            (SortCtor::BAG, sym::Bag, SortCtorKind::Bag),
         ] {
             let made = arena.push_sort_ctor(SortCtorDecl { name, kind });
             debug_assert_eq!(made, ctor);

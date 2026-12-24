@@ -1,0 +1,6 @@
+---
+source: crates/fixpoint-smt/tests/print.rs
+expression: "script(Dialect::Z3)"
+---
+(declare-fun b$0 () (Array Int Int))
+(assert (and (= ((_ map (ite (Bool Int Int) Int)) ((_ map (<= (Int Int) Bool)) (! ((_ map (+ (Int Int) Int)) (! ((as const (Array Int Int)) 0) :named $4) (! (store $4 1 (ite (> 2 0) 2 0)) :named $7)) :named $8) b$0) $8 b$0) $8) (= ((_ map (ite (Bool Int Int) Int)) ((_ map (<= (Int Int) Bool)) (! ((_ map (ite (Bool Int Int) Int)) (! ((_ map (<= (Int Int) Bool)) b$0 $7) :named $9) $7 b$0) :named $10) b$0) $10 b$0) $10) (= ((_ map (ite (Bool Int Int) Int)) ((_ map (<= (Int Int) Bool)) (! ((_ map (ite (Bool Int Int) Int)) $9 b$0 $7) :named $11) b$0) $11 b$0) $11) (= (select b$0 1) 2)))

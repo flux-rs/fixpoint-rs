@@ -51,7 +51,7 @@
 //! expected. The sort parameters of a datatype and of a qualifier are sorts.
 //!
 //! `Int`, `Bool`, `Real` (also `int`, `bool`, `real`) and `String` are built in, and so are bitvectors. Every other
-//! name, such as `Array`, `Set`, `list` or a datatype, is a sort constructor resolved after parsing: a theory's, or
+//! name, such as `Array`, `Set`, `Bag`, `list` or a datatype, is a sort constructor resolved after parsing: a theory's, or
 //! one that the task declares, with `declare-datatype`, `declare-sort` or `declare-ord-sort`. A name that
 //! starts with `?`, such as `?a`, is a hole: a sort to infer, the same for each occurrence of the name in an item.
 //!

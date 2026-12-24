@@ -212,6 +212,35 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let minus = a.op(Op::SetMinus(s, s1))?;
     goals.push((a.op(Op::SetMember(c, minus))?, "sat"));
     goals.push((a.op(Op::SetMember(c, sc))?, "valid"));
+    // Bags: each operation once in a valid goal, and once in an invalid one. `(bag x n)` is empty if `n` isn't
+    // positive.
+    let bag = a.bag_sort(int)?;
+    let p = a.declare_const("p", bag)?;
+    let q = a.declare_const("q", bag)?;
+    let no_bag = a.op(Op::BagEmpty(bag))?;
+    let c1 = a.op(Op::BagMake(bag, c, one))?;
+    let c2 = a.op(Op::BagMake(bag, c, two))?;
+    let minus_three = a.lit(Lit::int(-3))?;
+    let c_neg = a.op(Op::BagMake(bag, c, minus_three))?;
+    goals.push((a.eq(c_neg, no_bag)?, "valid"));
+    goals.push((a.eq(c1, no_bag)?, "unsat"));
+    let count = a.op(Op::BagCount(c, c2))?;
+    goals.push((a.eq(count, two)?, "valid"));
+    let count = a.op(Op::BagCount(c, p))?;
+    goals.push((a.eq(count, one)?, "sat"));
+    let sum = a.op(Op::BagUnionDisjoint(c1, c1))?;
+    goals.push((a.eq(sum, c2)?, "valid"));
+    let sum = a.op(Op::BagUnionDisjoint(p, q))?;
+    goals.push((a.eq(sum, p)?, "sat"));
+    let max = a.op(Op::BagUnionMax(c1, c2))?;
+    goals.push((a.eq(max, c2)?, "valid"));
+    goals.push((a.eq(max, c1)?, "unsat"));
+    let min = a.op(Op::BagInterMin(c1, c2))?;
+    goals.push((a.eq(min, c1)?, "valid"));
+    let min = a.op(Op::BagInterMin(p, q))?;
+    goals.push((a.op(Op::BagSubbag(min, p))?, "valid"));
+    goals.push((a.op(Op::BagSubbag(p, min))?, "sat"));
+    goals.push((a.op(Op::BagSubbag(c2, c1))?, "unsat"));
     // Strings: each operation once in a valid goal, and once in an invalid one.
     let string = a.string_sort()?;
     let u = a.declare_const("u", string)?;

@@ -17,8 +17,10 @@ half-converted. The rewrites:
   become one `(distinct x y..)` item, if there are two or more.
 * Expressions. `(cast e sort)` is `e`. `(~~ a b)` is `(= a b)` if both sides have one sort, and `(= a (unpack b))` for
   a list of `Char` and a string; other uses of `~~` and `!~` are errors.
-* Theories. Maps, sets, strings and bitvectors use SMT-LIB's (and cvc5's, for sets) names, uncurried: `(Array k v)`,
-  `select`, `store`, `(Set a)`, `set.union`, `String`, `str.len`, `(_ BitVec 32)`, `((_ int_to_bv 32) x)`, ...
+* Theories. Maps, sets, bags, strings and bitvectors use SMT-LIB's (and cvc5's, for sets and bags) names, uncurried:
+  `(Array k v)`, `select`, `store`, `(Set a)`, `set.union`, `(Bag a)`, `bag.union_disjoint`, `String`, `str.len`,
+  `(_ BitVec 32)`, `((_ int_to_bv 32) x)`, ... LF's `(Bag_empty n)` is the bag of no element, whose multiplicities
+  are all `n` in LF's encoding on z3's arrays: `bag.empty` for `n` 0, and an error otherwise.
 * Sorts. A sort LF doesn't know is declared with `declare-ord-sort`, as LF lets `<` compare the values of any sort. A
   sort applied to different numbers of arguments is one sort per number: `Pred$2` for `Pred` applied to two. LH's
   numeric marks on type variables (binders of sort `num` or `frac`) are dropped, and the variable is `Int` or `Real`
@@ -221,7 +223,7 @@ item kinds infer it = case it of
   IVar as k -> one <$> var kinds as k
   ICstr c -> (\c' -> ["(constraint\n" ++ showCstr 1 c' ")"]) <$> cstr kinds c
   IOpt o -> option' o
-  ICon x _ | isJust (lookup (F.symbolString x) renamed) -> pure []
+  ICon x _ | theoryFun (F.symbolString x) -> pure []
   ICon x t -> one . decl x <$> sort kinds [] t
   IDis x t -> one . decl x <$> sort kinds [] t
   IFun e -> one <$> defineFun e
@@ -647,7 +649,7 @@ sortHead t = case F.unFApp t of
   F.FObj x : _ -> [F.symbolString x]
   F.FNum : _ -> ["num"]
   F.FFrac : _ -> ["Frac"]
-  F.FTC c : _ | tyconName c `notElem` ["Map_t", "Set_Set", "Str", "BitVec"] -> [tyconText c]
+  F.FTC c : _ | tyconName c `notElem` ["Map_t", "Set_Set", "Bag_t", "Str", "BitVec"] -> [tyconText c]
   _ -> []
 
 --------------------------------------------------------------------------------------------------------------------
@@ -738,6 +740,7 @@ theoryArity :: F.Sort -> Int
 theoryArity (F.FTC c)
   | tyconName c == "Map_t"   = 2
   | tyconName c == "Set_Set" = 1
+  | tyconName c == "Bag_t"   = 1
 theoryArity _ = 0
 
 -- | Whether the item, if it is a qualifier, has its pattern variables only where a sort is expected, as the kinds
@@ -953,7 +956,7 @@ keywords :: S.Set String
 keywords = S.fromList
   [ "true", "false", "if", "let", "_", "as", "not", "and", "or", "forall", "exists", "lam", "mod", "func"
   , "+", "-", "*", "/", "=", "!=", "<", "<=", ">", ">=", "=>", "<=>", "!"
-  , "Int", "Bool", "Real", "String", "BitVec", "Array", "Set", "int", "bool", "real"
+  , "Int", "Bool", "Real", "String", "BitVec", "Array", "Set", "Bag", "int", "bool", "real"
   , "qualif", "constraint", "var", "declare-const", "distinct", "define-fun", "declare-datatype", "declare-sort"
   , "declare-ord-sort", "par", "cut", "axiom", "set-option", "tag" ]
 
@@ -964,7 +967,7 @@ quote s = "\"" ++ concatMap esc s ++ "\""
 
 -- | Names that LF has and that would mean something else here, or nothing.
 lfOnly :: String -> Bool
-lfOnly s = any (`isPrefixOf` s) ["Set_", "Map_"]
+lfOnly s = any (`isPrefixOf` s) ["Set_", "Map_", "Bag_"]
         || s `elem` ["Str", "BitVec", "lit", "app", "coerce", "lambda"]
         || maybe False allDigits (stripPrefix "Size" s)
         || bvToInt s || isJust (intToBv s)
@@ -1012,6 +1015,7 @@ sort kinds env t = case t of
     [F.FTC c, k, v] | tyconName c == "Map_t" ->
       (\k' v' -> List [Atom "Array", k', v']) <$> sort kinds env k <*> sort kinds env v
     [F.FTC c, a] | tyconName c == "Set_Set" -> (\a' -> List [Atom "Set", a']) <$> sort kinds env a
+    [F.FTC c, a] | tyconName c == "Bag_t" -> (\a' -> List [Atom "Bag", a']) <$> sort kinds env a
     [F.FTC c, F.FTC w] | tyconName c == "BitVec", Just n <- stripPrefix "Size" (tyconName w), allDigits n ->
       pure (List [Atom "_", Atom "BitVec", Atom n])
     f : args@(_ : _) -> (\f' as -> List (f' : as)) <$> sort kinds env f <*> mapM (sort kinds env) args
@@ -1048,8 +1052,15 @@ renamed =
   [ ("lfDiv", "/"), ("lfMod", "mod")
   , ("Set_sng", "set.singleton"), ("Set_cup", "set.union"), ("Set_cap", "set.inter"), ("Set_dif", "set.minus")
   , ("Set_mem", "set.member"), ("Set_sub", "set.subset"), ("Map_select", "select"), ("Map_store", "store")
+  , ("Bag_sng", "bag"), ("Bag_count", "bag.count"), ("Bag_union", "bag.union_disjoint")
+  , ("Bag_union_max", "bag.union_max"), ("Bag_inter_min", "bag.inter_min"), ("Bag_sub", "bag.subbag")
   , ("strLen", "str.len"), ("strConcat", "str.++"), ("strPrefixOf", "str.prefixof"), ("strSuffixOf", "str.suffixof")
   , ("strContains", "str.contains"), ("subString", "str.substr"), ("concatString", "str.++") ]
+
+-- | Whether `x` is a function of LF's theories that `app` writes as one of ours, so that LH's declaration of it is
+-- dropped.
+theoryFun :: String -> Bool
+theoryFun x = isJust (lookup x renamed) || x `elem` ["Set_empty", "Set_emp", "Bag_empty"]
 
 -- | An expression in our syntax. An application is written uncurried, `(f a b)`; LF's `cast` is erased, as LF's
 -- encoding erases it and each of LH's annotates a value of that sort.
@@ -1117,6 +1128,9 @@ app (f, args) = case (f, args) of
   (F.EVar x, _) | bvToInt (F.symbolString x) -> call (Atom "ubv_to_int")
   (F.EVar x, [_]) | F.symbolString x == "Set_empty" -> pure (Atom "set.empty")
   (F.EVar x, [s]) | F.symbolString x == "Set_emp" -> (\s' -> List [Atom "=", s', Atom "set.empty"]) <$> expr s
+  (F.EVar x, [n]) | F.symbolString x == "Bag_empty" -> case n of
+    F.ECon (F.I 0) -> pure (Atom "bag.empty")
+    _ -> unsupported ("`Bag_empty` of " ++ F.showpp n ++ ": a bag of no element has no multiplicity but 0")
   (F.EVar x, [ind, a]) | F.symbolString x == "app", Just raw <- indexed ind -> (\a' -> List [raw, a']) <$> expr a
   (F.EVar x, _) | Just new <- lookup (F.symbolString x) renamed -> call (Atom new)
   _ -> (\f' -> List . (f' :)) <$> expr f <*> mapM expr args

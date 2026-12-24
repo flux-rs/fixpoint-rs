@@ -1,0 +1,6 @@
+---
+source: crates/fixpoint-smt/tests/print.rs
+expression: "script(Dialect::Cvc5)"
+---
+(declare-fun b$0 () (Bag Int))
+(assert (and (bag.subbag (bag.union_disjoint (as bag.empty (Bag Int)) (! (bag 1 2) :named $4)) b$0) (bag.subbag (bag.union_max b$0 $4) b$0) (bag.subbag (bag.inter_min b$0 $4) b$0) (= (bag.count 1 b$0) 2)))

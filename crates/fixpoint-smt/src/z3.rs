@@ -123,6 +123,17 @@ fn asts(ts: &[Z3Term<'_>]) -> Vec<Z3_ast> {
     ts.iter().map(|t| t.0).collect()
 }
 
+/// A function of `Int`s that a bag operation applies to the multiplicities of its bags, elementwise.
+#[derive(Clone, Copy)]
+enum IntFn {
+    /// `(+ x y)`.
+    Add,
+    /// `(<= x y)`.
+    Le,
+    /// `(ite c x y)`.
+    Ite,
+}
+
 /// Only reached when z3 is out of memory, while making a context.
 const OOM: &str = "z3 is out of memory";
 
@@ -249,6 +260,71 @@ impl<'id> Z3Cx<'id> {
             true => Ok(t),
             false => Err(Error::Z3("constant array of another sort".into())),
         }
+    }
+
+    /// The bag operation `op` on arrays of multiplicities, as the process backend writes it for z3 (see
+    /// [`TermArena`](crate::TermArena)): `None` if `op` is no bag operation.
+    fn bag_op(&mut self, op: Op<'_, Z3Sort<'id>, Z3Term<'id>>) -> Result<Option<Z3Term<'id>>> {
+        let t = match op {
+            Op::BagEmpty(s) => {
+                let zero = self.lit(Lit::int(0))?;
+                self.const_array(s, zero)?
+            }
+            Op::BagMake(s, x, n) => {
+                let empty = self.op(Op::BagEmpty(s))?;
+                let zero = self.lit(Lit::int(0))?;
+                let positive = self.op(Op::Gt(n, zero))?;
+                let count = self.op(Op::Ite(positive, n, zero))?;
+                self.op(Op::Store(empty, x, count))?
+            }
+            Op::BagCount(x, b) => self.op(Op::Select(b, x))?,
+            Op::BagUnionDisjoint(a, b) => self.map(IntFn::Add, &[a, b])?,
+            Op::BagUnionMax(a, b) => {
+                let le = self.map(IntFn::Le, &[a, b])?;
+                self.map(IntFn::Ite, &[le, b, a])?
+            }
+            Op::BagInterMin(a, b) => {
+                let le = self.map(IntFn::Le, &[a, b])?;
+                self.map(IntFn::Ite, &[le, a, b])?
+            }
+            // `a` is a subbag of `b` if it is the intersection of both.
+            Op::BagSubbag(a, b) => {
+                let min = self.op(Op::BagInterMin(a, b))?;
+                self.op(Op::Eq(min, a))?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(t))
+    }
+
+    /// `((_ map f) args..)`, for the function `f` of `Int`s.
+    fn map(&self, f: IntFn, args: &[Z3Term<'id>]) -> Result<Z3Term<'id>> {
+        let f = self.int_fn(f)?;
+        let args = asts(args);
+        self.term(ffi!(self, Z3_mk_map(f, len(&args), args.as_ptr())))
+    }
+
+    /// The declaration of the function `f` of `Int`s, which the API gives only through an application of it.
+    fn int_fn(&self, f: IntFn) -> Result<Z3_func_decl> {
+        let var = |name: &str, s: Option<Z3_sort>| {
+            let s = self.wrap_sort(s)?;
+            self.check(ffi!(self, Z3_mk_const(self.symbol_str(name)?, s.0)))
+        };
+        let x = var("x", ffi!(self, Z3_mk_int_sort()))?;
+        let y = var("y", ffi!(self, Z3_mk_int_sort()))?;
+        let t = match f {
+            IntFn::Add => {
+                let xy = [x, y];
+                ffi!(self, Z3_mk_add(len(&xy), xy.as_ptr()))
+            }
+            IntFn::Le => ffi!(self, Z3_mk_le(x, y)),
+            IntFn::Ite => {
+                let c = var("c", ffi!(self, Z3_mk_bool_sort()))?;
+                ffi!(self, Z3_mk_ite(c, x, y))
+            }
+        };
+        let app = self.check(ffi!(self, Z3_to_app(self.check(t)?)))?;
+        self.check(ffi!(self, Z3_get_app_decl(app)))
     }
 
     /// The empty set of sort `s`.
@@ -454,6 +530,12 @@ impl<'id> SmtContext for Z3Cx<'id> {
         self.wrap_sort(ffi!(self, Z3_mk_set_sort(a.0)))
     }
 
+    /// `(Array a Int)`, the multiplicity of each element.
+    fn bag_sort(&mut self, a: Self::Sort) -> Result<Self::Sort> {
+        let int = self.int_sort()?;
+        self.array_sort(a, int)
+    }
+
     fn app_sort(&mut self, c: Self::SortCtor, args: &[Self::Sort]) -> Result<Self::Sort> {
         let d = &self.sort_ctors[c.0];
         check_arity(&d.name, d.arity, args.len())?;
@@ -555,6 +637,9 @@ impl<'id> SmtContext for Z3Cx<'id> {
     }
 
     fn op(&mut self, op: Op<'_, Self::Sort, Self::Term>) -> Result<Self::Term> {
+        if let Some(t) = self.bag_op(op)? {
+            return Ok(t);
+        }
         type Nary = unsafe extern "C" fn(Z3_context, u32, *const Z3_ast) -> Option<Z3_ast>;
         let nary = |f: Nary, ts: &[Z3Term<'id>]| {
             let ts = asts(ts);
@@ -632,6 +717,13 @@ impl<'id> SmtContext for Z3Cx<'id> {
             Op::SetMinus(a, b) => ffi!(self, Z3_mk_set_difference(a.0, b.0)),
             Op::SetMember(x, s) => ffi!(self, Z3_mk_set_member(x.0, s.0)),
             Op::SetSubset(a, b) => ffi!(self, Z3_mk_set_subset(a.0, b.0)),
+            Op::BagEmpty(_)
+            | Op::BagMake(..)
+            | Op::BagCount(..)
+            | Op::BagUnionDisjoint(..)
+            | Op::BagUnionMax(..)
+            | Op::BagInterMin(..)
+            | Op::BagSubbag(..) => unreachable!("`bag_op` builds the bag operations"),
             Op::StrLen(s) => ffi!(self, Z3_mk_seq_length(s.0)),
             Op::StrConcat(s, t) => nary(Z3_mk_seq_concat, &[s, t]),
             Op::StrAt(s, i) => ffi!(self, Z3_mk_seq_at(s.0, i.0)),

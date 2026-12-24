@@ -486,3 +486,34 @@ fn sets() {
     insta::assert_snapshot!("sets_z3", script(Dialect::Z3));
     insta::assert_snapshot!("sets_cvc5", script(Dialect::Cvc5));
 }
+
+/// Bags have cvc5's names, and z3 gets them on arrays of multiplicities.
+#[test]
+fn bags() {
+    let script = |dialect| {
+        let mut a = TermArena::new(dialect);
+        let int = a.int_sort().unwrap();
+        let bag = a.bag_sort(int).unwrap();
+        let b = a.declare_const("b", bag).unwrap();
+        let x = a.lit(Lit::int(1)).unwrap();
+        let n = a.lit(Lit::int(2)).unwrap();
+        let empty = a.op(Op::BagEmpty(bag)).unwrap();
+        let bx = a.op(Op::BagMake(bag, x, n)).unwrap();
+        let ops = [
+            a.op(Op::BagUnionDisjoint(empty, bx)).unwrap(),
+            a.op(Op::BagUnionMax(b, bx)).unwrap(),
+            a.op(Op::BagInterMin(b, bx)).unwrap(),
+        ];
+        let mut ts = Vec::new();
+        for t in ops {
+            ts.push(a.op(Op::BagSubbag(t, b)).unwrap());
+        }
+        let count = a.op(Op::BagCount(x, b)).unwrap();
+        ts.push(a.eq(count, n).unwrap());
+        let t = a.and(&ts).unwrap();
+        let mut names = Names::default();
+        decls(&a, &mut names) + &assert_str(&a, t, &mut names)
+    };
+    insta::assert_snapshot!("bags_z3", script(Dialect::Z3));
+    insta::assert_snapshot!("bags_cvc5", script(Dialect::Cvc5));
+}

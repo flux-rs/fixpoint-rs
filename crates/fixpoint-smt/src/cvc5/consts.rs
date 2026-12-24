@@ -83,19 +83,23 @@ impl<'id> Cvc5Cx<'id> {
             return Ok(apply);
         }
         let domain = [self.fn_sort()?, param];
-        let apply = self.declare_fun("apply", &domain, ret)?;
+        let apply = self.uninterpreted_fun("apply", &domain, ret)?;
         self.applies.insert((param, ret), apply);
         Ok(apply)
     }
 
-    /// A fresh uninterpreted function named after `hint`, from `domain` to `ret`.
-    fn declare_fun(
+    /// A fresh uninterpreted function named after `hint`, from `domain` to `ret`: a constant of sort `ret` if
+    /// `domain` is empty, as cvc5 makes no function sort without arguments.
+    pub(super) fn uninterpreted_fun(
         &mut self,
         hint: &str,
         domain: &[sys::Sort],
         ret: sys::Sort,
     ) -> Result<sys::Term> {
-        let sort = ffi!(tm self, mk_fun_sort(domain.len(), domain.as_ptr(), ret))?;
+        let sort = match domain {
+            [] => ret,
+            _ => ffi!(tm self, mk_fun_sort(domain.len(), domain.as_ptr(), ret))?,
+        };
         let name = self.symbol(hint, hint);
         ffi!(tm self, mk_const(sort, name.as_ptr()))
     }
@@ -156,7 +160,7 @@ impl<'id> Cvc5Cx<'id> {
             return Ok(inst);
         }
         let domain = [self.fn_sort()?];
-        let inst = self.declare_fun("inst", &domain, sort)?;
+        let inst = self.uninterpreted_fun("inst", &domain, sort)?;
         self.insts.insert(sort, inst);
         Ok(inst)
     }

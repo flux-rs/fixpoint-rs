@@ -100,7 +100,7 @@ impl TermArena {
             return apply;
         }
         let domain = [self.fn_sort(), key.0];
-        let apply = self.declare_fun("apply", &domain, key.1);
+        let apply = self.push_declared_fun("apply", &domain, key.1);
         self.applies.insert(key, apply);
         apply
     }
@@ -133,7 +133,7 @@ impl TermArena {
         if bound {
             return Ok(self.var(hint, sort));
         }
-        let c = self.declare_fun(hint, &[], sort);
+        let c = self.push_declared_fun(hint, &[], sort);
         let t = self.app(c, &[])?;
         Ok(self.at(t, sort))
     }
@@ -158,7 +158,7 @@ impl TermArena {
             return inst;
         }
         let domain = [self.fn_sort()];
-        let inst = self.declare_fun("inst", &domain, sort);
+        let inst = self.push_declared_fun("inst", &domain, sort);
         self.insts.insert(sort, inst);
         inst
     }

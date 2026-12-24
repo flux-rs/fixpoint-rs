@@ -463,6 +463,17 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
             .collect()
     }
 
+    fn declare_fun(
+        &mut self,
+        hint: &str,
+        params: &[Self::Sort],
+        ret: Self::Sort,
+    ) -> Result<Self::Fun> {
+        let domain: Vec<sys::Sort> = params.iter().map(|s| s.0).collect();
+        let f = self.uninterpreted_fun(hint, &domain, ret.0)?;
+        Ok(Cvc5Fun(f, PhantomData))
+    }
+
     /// One cvc5 constant: of its sort if it is ground, of `Fn` if it is polymorphic.
     fn declare_const(
         &mut self,

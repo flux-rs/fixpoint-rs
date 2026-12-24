@@ -554,6 +554,18 @@ impl<'id> SmtContext for Z3Cx<'id> {
             .collect()
     }
 
+    fn declare_fun(
+        &mut self,
+        hint: &str,
+        params: &[Self::Sort],
+        ret: Self::Sort,
+    ) -> Result<Self::Fun> {
+        let name = self.symbol(hint, "f")?;
+        let domain: Vec<Z3_sort> = params.iter().map(|s| s.0).collect();
+        let n = len(&domain);
+        self.fun(ffi!(self, Z3_mk_func_decl(name, n, domain.as_ptr(), ret.0)))
+    }
+
     /// One z3 constant: of its sort if it is ground, of `Fn` if it is polymorphic.
     fn declare_const(
         &mut self,

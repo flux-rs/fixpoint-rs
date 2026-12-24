@@ -114,15 +114,13 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let roses = a.array_sort(int, rose_s)?;
 
     // Declarations and quantified axioms with a pattern.
-    let int_int = a.func_sort(int, int)?;
-    let f = a.declare_const("f", 0, FieldSort::Sort(int_int))?;
-    let f = a.value(f)?;
+    let f = a.declare_fun("f", &[int], int)?;
     let c = constant(a, "c", int)?;
     let zero = a.lit(Lit::int(0))?;
     let one = a.lit(Lit::int(1))?;
     let two = a.lit(Lit::int(2))?;
     let ax = ground_quant::<_, Error>(a, Quantifier::Forall, &[("x", int)], |a, x| {
-        let fx = a.apply(f, x)?;
+        let fx = a.app(f, x)?;
         let xc = a.op(Op::Add(x[0], c))?;
         let rhs = a.op(Op::Mul(two, xc))?;
         Ok((a.eq(fx, rhs)?, vec![vec![fx]]))
@@ -130,15 +128,20 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let axioms = vec![ax, a.eq(c, zero)?];
 
     let mut goals = Vec::new();
-    // `f(1) = 2`, by the axiom.
-    let f1 = a.apply(f, &[one])?;
+    // `f(1) = 2`, by the axiom, and `f(d) = 2 * d` for a constant `d` declared as a function without parameters.
+    let f1 = a.app(f, &[one])?;
     goals.push((a.eq(f1, two)?, "valid"));
+    let d = a.declare_fun("d", &[], int)?;
+    let d = a.app(d, &[])?;
+    let fd = a.app(f, &[d])?;
+    let two_d = a.op(Op::Mul(two, d))?;
+    goals.push((a.eq(fd, two_d)?, "valid"));
     // Definitions `g(x, y) = f(x) + y` and `h(x) = g(x, x)`, which applies `g` first: `h(1) = 3`,
     // `g(g(1, 2), 1) = 9`, and `h(y) = 9` for some `y`.
     let g = a.declare_def("g", &[int, int], int)?;
     let h = a.declare_def("h", &[int], int)?;
     let g_body = move |a: &mut C, p: &[C::Term]| {
-        let fx = a.apply(f, &p[..1])?;
+        let fx = a.app(f, &p[..1])?;
         a.op(Op::Add(fx, p[1]))
     };
     let h_body = move |a: &mut C, p: &[C::Term]| a.apply_def::<Error>(g, &[p[0], p[0]], g_body);

@@ -16,7 +16,8 @@ pub trait SmtContext {
     type Sort: Copy + Eq + Hash + Debug;
     /// A declared sort symbol: an uninterpreted sort (of arity 0) or a datatype.
     type SortCtor: Copy + Eq + Hash + Debug;
-    /// A datatype constructor or selector.
+    /// A datatype constructor or selector, or an uninterpreted function made by
+    /// [`declare_fun`](Self::declare_fun).
     type Fun: Copy + Eq + Hash + Debug;
     /// A constant made by [`declare_const`](Self::declare_const), of any sort, over sort parameters or not.
     type Const: Copy + Eq + Hash + Debug;
@@ -63,6 +64,14 @@ pub trait SmtContext {
         params: u32,
         sort: FieldSort<Self>,
     ) -> Result<Self::Const>;
+    /// Declares an uninterpreted function from `params` to `ret`, to apply with [`app`](Self::app): a constant if
+    /// `params` is empty.
+    fn declare_fun(
+        &mut self,
+        hint: &str,
+        params: &[Self::Sort],
+        ret: Self::Sort,
+    ) -> Result<Self::Fun>;
     /// The constant `c` at `sort`, as a term: a ground constant's own sort, or the sort of an instance of a
     /// polymorphic one, its sort with each parameter replaced by a sort, which the caller computes. A function is a
     /// value, to give to [`apply`](Self::apply). The instance is declared in the solver the first time.
@@ -98,7 +107,8 @@ pub trait SmtContext {
     /// A theory operator. SMT-LIB has no `and`/`or` without arguments and no `distinct` of fewer than two terms,
     /// so those are `true`, `false` and `true`. Nothing else is simplified.
     fn op(&mut self, op: Op<'_, Self::Sort, Self::Term>) -> Result<Self::Term>;
-    /// The datatype constructor or selector `f` applied to `args` (none for a constructor without fields).
+    /// The datatype constructor or selector, or the declared function, `f` applied to `args` (none for a constant or
+    /// a constructor without fields).
     fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term>;
     /// The constructor `ctor` at the instance `sort` of its datatype: `(as ctor sort)`.
     fn instantiate(&mut self, ctor: Self::Fun, sort: Self::Sort) -> Result<Self::Fun>;

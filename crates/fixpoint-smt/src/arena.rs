@@ -194,7 +194,7 @@ impl TermArena {
     }
 
     /// Declares the function `hint` from `params` to `ret`.
-    fn declare_fun(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> FunId {
+    fn push_declared_fun(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> FunId {
         let f = self.push_fun(hint, "f", FunKind::Declared(params.into(), ret));
         self.decls.push(Decl::Fun(f));
         f
@@ -423,6 +423,10 @@ impl SmtContext for TermArena {
         }
         self.decls.push(Decl::Datatypes(dts.into()));
         Ok(result)
+    }
+
+    fn declare_fun(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> Result<FunId> {
+        Ok(self.push_declared_fun(hint, params, ret))
     }
 
     /// One declared constant: of its sort if it is ground, of `Fn` if it is polymorphic.

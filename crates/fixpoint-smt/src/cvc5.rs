@@ -111,14 +111,11 @@ impl<'id> FieldResolver<Cvc5Cx<'id>> for Cvc5FieldResolver<'_, '_, 'id> {
         cx.apply_dt(d, args)
     }
 
-    fn param(&self, _: &mut Cvc5Cx<'id>, i: u32, args: &[Cvc5Sort<'id>]) -> Result<Cvc5Sort<'id>> {
+    fn param(&self, _: &mut Cvc5Cx<'id>, i: u32) -> Result<Cvc5Sort<'id>> {
         let hint = self.defs[self.dt].hint;
         let Some(&p) = self.sorts[self.dt].params.get(i as usize) else {
             return Err(Error::NoSuchParam(hint.to_string(), i));
         };
-        if !args.is_empty() {
-            return Err(Error::ParamApplied(hint.to_string(), i));
-        }
         Ok(Cvc5Sort(p, PhantomData))
     }
 }
@@ -685,7 +682,7 @@ mod tests {
     fn parametric_mutual() {
         let answers = with_solver(|s| {
             let a = s.cx();
-            let p = || FieldSort::param(0);
+            let p = || FieldSort::Param(0);
             let tree_p = || FieldSort::Rec(0, vec![p()]);
             let forest_p = || FieldSort::Rec(1, vec![p()]);
             let ctor = |hint, fields| DataCtorDef { hint, fields };
@@ -793,7 +790,7 @@ mod tests {
             let int = a.int_sort().unwrap();
             let boolean = a.bool_sort().unwrap();
             let ctor = |hint, fields| DataCtorDef { hint, fields };
-            let t0 = || FieldSort::param(0);
+            let t0 = || FieldSort::Param(0);
             let ctors = vec![
                 ctor("nil", vec![]),
                 ctor(

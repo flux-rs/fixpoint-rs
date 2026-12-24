@@ -361,9 +361,8 @@ impl<C: SmtContext + ?Sized> Debug for DataCtorDef<'_, C> {
     }
 }
 
-/// A sort over sort parameters, built once they are known. In a field of a datatype, `Param(i, [])` is the
-/// datatype's parameter and `Rec(i, ..)` one of the datatypes being defined. In a declaration, `Param(n, ..)` is the
-/// declaration's `n`-th parameter, and there is no `Rec`.
+/// The sort of a field of a datatype, built once the datatypes being defined are known: `Param(i)` is a parameter of
+/// the datatype, and `Rec(i, ..)` one of the datatypes being defined.
 pub enum FieldSort<C: SmtContext + ?Sized> {
     /// `Bool`.
     Bool,
@@ -385,17 +384,11 @@ pub enum FieldSort<C: SmtContext + ?Sized> {
     App(C::SortCtor, Vec<Self>),
     /// The `i`-th datatype of the same `define_datatypes` call (a recursive reference), applied to field sorts.
     Rec(usize, Vec<Self>),
-    /// The `i`-th parameter of the datatype being defined, applied to field sorts: an error if there are any, since
-    /// a datatype's parameters are sorts.
-    Param(u32, Vec<Self>),
+    /// The `i`-th parameter of the datatype being defined.
+    Param(u32),
 }
 
 impl<C: SmtContext + ?Sized> FieldSort<C> {
-    /// The `i`-th parameter, a sort.
-    pub fn param(i: u32) -> Self {
-        FieldSort::Param(i, Vec::new())
-    }
-
     /// `(Array k v)`.
     pub fn array(k: Self, v: Self) -> Self {
         FieldSort::Array(Box::new([k, v]))
@@ -427,10 +420,7 @@ impl<C: SmtContext + ?Sized> FieldSort<C> {
                 let args = build_all(args, cx, resolver)?;
                 resolver.rec(cx, *i, &args)
             }
-            FieldSort::Param(i, args) => {
-                let args = build_all(args, cx, resolver)?;
-                resolver.param(cx, *i, &args)
-            }
+            FieldSort::Param(i) => resolver.param(cx, *i),
         }
     }
 }
@@ -449,9 +439,8 @@ fn build_all<C: SmtContext + ?Sized>(
 pub(crate) trait FieldResolver<C: SmtContext + ?Sized> {
     /// The `i`-th datatype being defined, applied to `args`.
     fn rec(&self, cx: &mut C, i: usize, args: &[C::Sort]) -> Result<C::Sort>;
-    /// The `i`-th parameter of the datatype whose field it is, applied to `args`: an error if there are any, since
-    /// a datatype's parameters are sorts.
-    fn param(&self, cx: &mut C, i: u32, args: &[C::Sort]) -> Result<C::Sort>;
+    /// The `i`-th parameter of the datatype whose field it is.
+    fn param(&self, cx: &mut C, i: u32) -> Result<C::Sort>;
 }
 
 impl<C: SmtContext + ?Sized> Clone for FieldSort<C> {
@@ -467,7 +456,7 @@ impl<C: SmtContext + ?Sized> Clone for FieldSort<C> {
             FieldSort::Sort(s) => FieldSort::Sort(*s),
             FieldSort::App(c, args) => FieldSort::App(*c, args.clone()),
             FieldSort::Rec(i, args) => FieldSort::Rec(*i, args.clone()),
-            FieldSort::Param(i, args) => FieldSort::Param(*i, args.clone()),
+            FieldSort::Param(i) => FieldSort::Param(*i),
         }
     }
 }
@@ -483,7 +472,7 @@ impl<C: SmtContext + ?Sized> PartialEq for FieldSort<C> {
             (Sort(s), Sort(s2)) => s == s2,
             (App(c, args), App(c2, args2)) => c == c2 && args == args2,
             (Rec(i, args), Rec(i2, args2)) => i == i2 && args == args2,
-            (Param(i, args), Param(i2, args2)) => i == i2 && args == args2,
+            (Param(i), Param(i2)) => i == i2,
             _ => false,
         }
     }
@@ -502,10 +491,7 @@ impl<C: SmtContext + ?Sized> Hash for FieldSort<C> {
             FieldSort::Sort(s) => s.hash(h),
             FieldSort::App(c, args) => (c, args).hash(h),
             FieldSort::Rec(i, args) => (i, args).hash(h),
-            FieldSort::Param(i, args) => {
-                i.hash(h);
-                args.hash(h);
-            }
+            FieldSort::Param(i) => i.hash(h),
         }
     }
 }
@@ -523,7 +509,7 @@ impl<C: SmtContext + ?Sized> Debug for FieldSort<C> {
             FieldSort::Sort(s) => f.debug_tuple("Sort").field(s).finish(),
             FieldSort::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
             FieldSort::Rec(i, args) => f.debug_tuple("Rec").field(i).field(args).finish(),
-            FieldSort::Param(i, args) => f.debug_tuple("Param").field(i).field(args).finish(),
+            FieldSort::Param(i) => f.debug_tuple("Param").field(i).finish(),
         }
     }
 }

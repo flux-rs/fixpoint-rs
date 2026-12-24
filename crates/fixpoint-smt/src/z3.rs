@@ -92,13 +92,10 @@ impl<'id> FieldResolver<Z3Cx<'id>> for Z3FieldResolver<'_, '_, 'id> {
         cx.datatype_sort(self.names[i], args)
     }
 
-    fn param(&self, cx: &mut Z3Cx<'id>, i: u32, args: &[Z3Sort<'id>]) -> Result<Z3Sort<'id>> {
+    fn param(&self, cx: &mut Z3Cx<'id>, i: u32) -> Result<Z3Sort<'id>> {
         let def = &self.defs[self.dt];
         if i >= def.arity {
             return Err(Error::NoSuchParam(def.hint.to_string(), i));
-        }
-        if !args.is_empty() {
-            return Err(Error::ParamApplied(def.hint.to_string(), i));
         }
         cx.type_variable(i)
     }
@@ -772,7 +769,7 @@ mod tests {
                 arity: 2,
                 ctors: vec![DataCtorDef {
                     hint: "mk",
-                    fields: vec![("fst", FieldSort::param(0)), ("snd", FieldSort::param(1))],
+                    fields: vec![("fst", FieldSort::Param(0)), ("snd", FieldSort::Param(1))],
                 }],
             };
             let (pair, ctors) = cx.define_datatypes(&[def]).unwrap().remove(0);
@@ -829,11 +826,11 @@ mod tests {
                 }],
             };
             let defs = [
-                def("List", 1, FieldSort::param(0)),
+                def("List", 1, FieldSort::Param(0)),
                 def("Other", 0, FieldSort::Int),
             ];
             assert!(matches!(a.define_datatypes(&defs), Err(Error::Z3(_))));
-            let r = a.define_datatypes(&[def("Other", 0, FieldSort::param(0))]);
+            let r = a.define_datatypes(&[def("Other", 0, FieldSort::Param(0))]);
             assert!(matches!(r, Err(Error::NoSuchParam(_, 0))));
             let r = a.define_datatypes(&[def("Other", 0, FieldSort::Rec(1, vec![]))]);
             assert!(matches!(r, Err(Error::NoSuchRec(_, 1))));
@@ -845,7 +842,7 @@ mod tests {
             a.app_sort(other[0].0, &[]).unwrap();
             assert!(a.instantiate(other[0].1[0].selectors[0], int).is_err());
             // Declared sorts at the wrong number of sorts.
-            let list = a.define_datatypes(&[def("List", 1, FieldSort::param(0))]);
+            let list = a.define_datatypes(&[def("List", 1, FieldSort::Param(0))]);
             let list = list.unwrap()[0].0;
             let r = a.app_sort(obj_ctor, &[int]);
             assert!(matches!(r, Err(Error::WrongArity(_, 0, 1))));

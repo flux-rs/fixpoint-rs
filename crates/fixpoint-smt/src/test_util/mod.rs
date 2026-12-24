@@ -26,7 +26,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let ctor = |hint, fields| DataCtorDef { hint, fields };
 
     // A parametric list, alone, then mutually recursive trees and forests.
-    let t0 = || FieldSort::param(0);
+    let t0 = || FieldSort::Param(0);
     let ctors = vec![
         ctor("nil", vec![]),
         ctor(

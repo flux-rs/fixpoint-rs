@@ -32,7 +32,7 @@ fn doubling(a: &mut TermArena, mut t: TermId, n: usize) -> TermId {
 
 /// A parametric list, then mutually recursive trees and forests; returns `List Int`, `nil` and `cons`.
 fn lists(a: &mut TermArena) -> (SmtSort, FunId, FunId) {
-    let t0 = || FieldSort::param(0);
+    let t0 = || FieldSort::Param(0);
     let list_t0 = FieldSort::Rec(0, vec![t0()]);
     let nil = DataCtorDef {
         hint: "nil",
@@ -275,10 +275,10 @@ fn datatype_field_sorts() {
     let mut a = TermArena::new(Dialect::Z3);
     // A field over a theory sort applied to its own datatype and a parameter. Only printed: cvc5 accepts such
     // nested recursion only with `--dt-nested-rec`.
-    let kids = FieldSort::array(FieldSort::Int, FieldSort::Rec(0, vec![FieldSort::param(0)]));
+    let kids = FieldSort::array(FieldSort::Int, FieldSort::Rec(0, vec![FieldSort::Param(0)]));
     let node = DataCtorDef {
         hint: "node",
-        fields: vec![("kids", kids), ("val", FieldSort::param(0))],
+        fields: vec![("kids", kids), ("val", FieldSort::Param(0))],
     };
     let def = DatatypeDef {
         hint: "Tree",
@@ -305,7 +305,7 @@ fn datatype_field_sorts() {
             fields: fs.into_iter().map(|fs| ("f", fs)).collect(),
         }],
     };
-    let no_param = a.define_datatypes(&[other("bad", Some(FieldSort::param(0)))]);
+    let no_param = a.define_datatypes(&[other("bad", Some(FieldSort::Param(0)))]);
     assert!(matches!(no_param, Err(Error::NoSuchParam(_, 0))));
     let no_datatype = a.define_datatypes(&[other("bad", Some(FieldSort::Rec(1, vec![])))]);
     assert!(matches!(no_datatype, Err(Error::NoSuchRec(_, 1))));
@@ -335,7 +335,7 @@ fn sort_arity() {
         arity: 1,
         ctors: vec![DataCtorDef {
             hint: "mk",
-            fields: vec![("get", FieldSort::param(0))],
+            fields: vec![("get", FieldSort::Param(0))],
         }],
     };
     let boxed = a.define_datatypes(&[def]).unwrap()[0].0;
@@ -358,22 +358,6 @@ fn sort_arity() {
         script.contains("(declare-fun m$5 () (Monad$4 Int))\n"),
         "{script}"
     );
-}
-
-/// A datatype that applies its parameter to sorts is an error.
-#[test]
-fn misplaced_params() {
-    let mut a = TermArena::new(Dialect::Z3);
-    let def = DatatypeDef {
-        hint: "Wrap",
-        arity: 1,
-        ctors: vec![DataCtorDef {
-            hint: "wrap",
-            fields: vec![("get", FieldSort::Param(0, vec![FieldSort::Int]))],
-        }],
-    };
-    let r = a.define_datatypes(&[def]);
-    assert!(matches!(r, Err(Error::ParamApplied(_, 0))), "{r:?}");
 }
 
 #[test]

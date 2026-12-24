@@ -56,9 +56,6 @@ pub enum Error {
     /// A field over a parameter its datatype doesn't have.
     #[error("datatype `{0}` has no parameter {1}")]
     NoSuchParam(String, u32),
-    /// A field that applies a parameter of its datatype to sorts: a datatype's parameters are sorts.
-    #[error("datatype `{0}` applies its parameter {1}, a sort, to sorts")]
-    ParamApplied(String, u32),
     /// A field of a datatype over a datatype of its `define_datatypes` call that doesn't exist.
     #[error("datatype `{0}` refers to datatype {1} of its definition, which doesn't exist")]
     NoSuchRec(String, usize),

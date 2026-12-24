@@ -129,13 +129,10 @@ impl FieldResolver<TermArena> for ArenaFieldResolver<'_, '_> {
         Ok(cx.intern_sort(SortKind::Ctor(self.base + to_u32(i), args.into())))
     }
 
-    fn param(&self, cx: &mut TermArena, i: u32, args: &[SmtSort]) -> Result<SmtSort> {
+    fn param(&self, cx: &mut TermArena, i: u32) -> Result<SmtSort> {
         let def = &self.defs[self.dt];
         if i >= def.arity {
             return Err(Error::NoSuchParam(def.hint.to_string(), i));
-        }
-        if !args.is_empty() {
-            return Err(Error::ParamApplied(def.hint.to_string(), i));
         }
         Ok(cx.intern_sort(SortKind::Param(i)))
     }

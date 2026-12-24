@@ -29,7 +29,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use self::defunc::Defunc;
 use super::{
     Arena, Arith, Axiom, Cmp, DefineFun, ExprId, GlobalId, GlobalKind, Indexed, Lit, LocalVar,
-    NodeKind, Qualifier, Sort, SortCtor, SortCtorKind, SortKind, SortList, Task, TheoryFun, VarId,
+    NodeKind, Qualifier, Sort, SortCtor, SortCtorKind, SortKind, Task, TheoryFun, VarId,
 };
 use crate::symbol::Symbol;
 use crate::syntax::{Quantifier, Span};
@@ -315,26 +315,6 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         })
     }
 
-    /// The description of the sort parameter `head`, a sort constructor, applied to `args`.
-    fn applied_param(
-        &mut self,
-        head: Sort,
-        args: SortList,
-        group: &[SortCtor],
-        cx: &mut C,
-    ) -> Result<FieldSort<C>, EncodeError> {
-        let SortKind::Param(n) = self.arena.sort_kind(head) else {
-            unreachable!(
-                "elaboration resolves inference variables, and only unification makes placeholders"
-            )
-        };
-        let mut fields = Vec::new();
-        for &a in self.arena.args(args) {
-            fields.push(self.field_sort(a, group, cx)?);
-        }
-        Ok(FieldSort::Param(n, fields))
-    }
-
     /// Describes `s` for the backend, as the sort of a field of a datatype of `group`, the datatypes being defined
     /// together, whose sort parameters are the datatype's own.
     fn field_sort(
@@ -350,8 +330,10 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
             SortKind::BitVec(n) => FieldSort::BitVec(bitvec_width(n)),
             SortKind::Real => FieldSort::Real,
             SortKind::String => FieldSort::String,
-            SortKind::Param(n) => FieldSort::param(n),
-            SortKind::Apply { head, args } => self.applied_param(head, args, group, cx)?,
+            SortKind::Param(n) => FieldSort::Param(n),
+            SortKind::Apply { .. } => {
+                unreachable!("a datatype's parameters are sorts, which elaboration never applies")
+            }
             SortKind::Infer(_) => unreachable!("elaboration resolves inference variables"),
             SortKind::Placeholder(_) => unreachable!("only unification makes placeholders"),
             SortKind::Forall(_) => {
@@ -947,7 +929,7 @@ impl Arena {
         (args, s)
     }
 
-    /// Adds the datatypes that `s` mentions to `out`.
+    /// Adds the datatypes that the encoding of `s` refers to to `out`: none inside a function sort, which is `Fn`.
     fn datatypes_in(&self, s: Sort, out: &mut Vec<SortCtor>) {
         match self.sort_kind(s) {
             SortKind::App { ctor, args } => {
@@ -957,10 +939,6 @@ impl Arena {
                 for &a in self.args(args) {
                     self.datatypes_in(a, out);
                 }
-            }
-            SortKind::Func { arg, ret } => {
-                self.datatypes_in(arg, out);
-                self.datatypes_in(ret, out);
             }
             SortKind::Forall(b) => self.datatypes_in(b.skip_binder(), out),
             SortKind::Apply { args, .. } => {
@@ -973,6 +951,7 @@ impl Arena {
             | SortKind::Real
             | SortKind::String
             | SortKind::BitVec(_)
+            | SortKind::Func { .. }
             | SortKind::Param(_)
             | SortKind::Infer(_)
             | SortKind::Placeholder(_) => {}

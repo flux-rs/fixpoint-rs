@@ -9,6 +9,10 @@
 //! solutions mention the kvars in their own heads' hypotheses. Heads are checked in the order of their kvar's
 //! *rank*, then in tree order. The rank orders the strongly connected components of the graph on cut kvars where
 //! `κ` has an edge to the kvar of each head that reads `κ`: a kvar comes after the kvars it reads.
+//!
+//! A cursor on the tree keeps the hypotheses of the head weakened last asserted, and moves to the next head through
+//! their *reusable point*: the deepest node on both paths whose hypotheses no weakening since has made stale
+//! ([`cursor`]). The next weakening asserts only those below it.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -20,12 +24,13 @@ use fixpoint_smt::{SatResult, SmtContext, Solver};
 use crate::encode::{Encoder, Hyps};
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
-use crate::{
-    AcyclicSolutions, Constraint, CstrId, Dep, HeadId, KVarId, Lang, NodeKind, Partition, Pred,
-};
+use crate::{AcyclicSolutions, Constraint, Dep, HeadId, KVarId, Lang, Partition, Pred};
 
+mod cursor;
 #[cfg(test)]
 mod tests;
+
+use cursor::Cursor;
 
 newtype_index! {
     /// A candidate of a cut kvar, by its position among the kvar's candidates.
@@ -138,19 +143,23 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     let _t = timer(Level::Phase, "solve");
     let mut assignment = Assignment::new(lang, cstr, partition, quals, higher_order);
     let mut hyps = Hyps::new(quals, solutions);
-    iterate(cstr, dep, partition, &mut assignment, |h, assignment| {
-        weaken(cstr, h, assignment, &mut hyps, solver, encoder)
+    let reads = Reads::new(cstr, dep, partition);
+    let mut cursor = Cursor::new(&reads, partition);
+    iterate(cstr, &reads, &mut assignment, |h, assignment| {
+        weaken(cstr, h, assignment, &mut hyps, &mut cursor, solver, encoder)
     })?;
+    cursor.move_to_root(solver)?;
     Ok(assignment)
 }
 
 /// Returns the alive candidates of the kvar of `h`, a head of a cut kvar, that the hypotheses of `h` don't imply.
-/// Asserts the hypotheses in a new scope, and asks about each candidate in turn.
+/// Moves `cursor` to `h`, and asks about each candidate in turn.
 fn weaken<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     cstr: &Constraint<L>,
     h: HeadId,
     assignment: &Assignment<L>,
     hyps: &mut Hyps<'_, L, S::Cx>,
+    cursor: &mut Cursor<'_>,
     solver: &mut S,
     encoder: &mut T,
 ) -> Result<Vec<CandId>, T::Error> {
@@ -159,23 +168,7 @@ fn weaken<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     let Pred::KVar(app) = &head.pred else {
         unreachable!("only heads of cut kvars are weakened")
     };
-    let mut path: Vec<CstrId> = cstr.ancestors(head.node).skip(1).collect();
-    path.reverse();
-    solver.push()?;
-    for node in path {
-        match cstr.kind(node) {
-            NodeKind::Forall { binder, .. } => {
-                hyps.bind(cstr.binder(*binder), encoder, solver.cx())?
-            }
-            NodeKind::Implies { guards, .. } => {
-                for g in guards {
-                    let t = hyps.pred(g, assignment, encoder, solver.cx())?;
-                    solver.assert(t)?;
-                }
-            }
-            NodeKind::Head(_) | NodeKind::And(_) => {}
-        }
-    }
+    cursor.move_to(cstr, head.node, assignment, hyps, solver, encoder)?;
     let mut args = Vec::new();
     for e in &app.args {
         args.push(encoder.expr(e, hyps.env(), solver.cx())?);
@@ -184,27 +177,24 @@ fn weaken<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     for (c, cand) in assignment.alive(app.kvar) {
         let t = hyps.candidate(cand, &args, &app.inst, encoder, solver.cx())?;
         let not_t = solver.cx().not(t)?;
-        if time(Level::Detail, "check-sat", || {
+        let result = time(Level::Detail, "check-sat", || {
             solver.check_assuming(&[not_t])
-        })? != SatResult::Unsat
-        {
+        })?;
+        if result != SatResult::Unsat {
             drop.push(c);
         }
     }
-    solver.pop()?;
     Ok(drop)
 }
 
-/// Weakens `assignment` until every head of a cut kvar of `cstr` holds. `weaken` decides which alive candidates of
-/// a head's kvar its hypotheses don't imply.
+/// Weakens `assignment` until every head of a cut kvar of `cstr`, which reads the cut kvars as `reads` says, holds.
+/// `weaken` decides which alive candidates of a head's kvar its hypotheses don't imply.
 fn iterate<L: Lang, E>(
     cstr: &Constraint<L>,
-    dep: &Dep,
-    partition: &Partition,
+    reads: &Reads,
     assignment: &mut Assignment<L>,
     mut weaken: impl FnMut(HeadId, &Assignment<L>) -> Result<Vec<CandId>, E>,
 ) -> Result<(), E> {
-    let reads = Reads::new(cstr, dep, partition);
     let mut worklist = Worklist::new(cstr.heads().len());
     for &h in &reads.cut_heads {
         worklist.push(h, reads.rank[reads.kvar(cstr, h)]);
@@ -258,6 +248,8 @@ struct Reads {
     readers: IndexVec<KVarId, Vec<HeadId>>,
     /// The rank of each cut kvar: a kvar has a greater rank than the kvars it reads, outside its own component.
     rank: IndexVec<KVarId, u32>,
+    /// The cut kvars that the solution of each acyclic kvar reads.
+    through: IndexVec<KVarId, Vec<KVarId>>,
 }
 
 impl Reads {
@@ -307,7 +299,14 @@ impl Reads {
             cut_heads,
             readers,
             rank,
+            through,
         }
+    }
+
+    /// Returns the cut kvars that an application of `k` reads: `k` if it is cut, and otherwise those its solution
+    /// reads.
+    fn read_by(&self, k: KVarId, partition: &Partition) -> Vec<KVarId> {
+        expand(std::iter::once(&k), partition, &self.through)
     }
 
     /// Returns the kvar of `h`, a head of a cut kvar.

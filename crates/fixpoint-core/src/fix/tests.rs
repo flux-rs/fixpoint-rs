@@ -6,7 +6,7 @@ use fixpoint_data_structures::Idx;
 
 use super::*;
 use crate::test_lang::{Q, S};
-use crate::{Binder, Builder, KVarApp, KVarDecl};
+use crate::{Binder, Builder, CstrId, KVarApp, KVarDecl};
 
 fn kvar(
     b: &mut Builder<S>,
@@ -136,8 +136,9 @@ fn iterate_script(
 ) -> (Result<(), String>, Vec<usize>) {
     let dep = Dep::new(cstr);
     let partition = Partition::new(cstr, &dep, true);
+    let reads = Reads::new(cstr, &dep, &partition);
     let mut visits = Vec::new();
-    let result = iterate(cstr, &dep, &partition, assignment, |h, _| {
+    let result = iterate(cstr, &reads, assignment, |h, _| {
         let visit = visits.iter().filter(|&&v| v == h.index()).count();
         visits.push(h.index());
         let drop = script(h.index(), visit);

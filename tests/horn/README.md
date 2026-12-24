@@ -3,7 +3,8 @@
 `pos/` and `neg/` are the Horn tests of [liquid-fixpoint](https://github.com/ucsd-progsys/liquid-fixpoint) at commit
 `6e57b83`, under its license (`LICENSE`), and a few of our own, for what LF doesn't have: `pos/ord-sort`,
 `neg/ord-sort` and `pos/sort-params` declare sorts with `declare-sort` and `declare-ord-sort`, and
-`pos/kvar-sort-params` and `neg/kvar-sort-params` declare kvars with sort parameters. We have changed LF's:
+`pos/kvar-sort-params` and `neg/kvar-sort-params` declare kvars with sort parameters, and `neg/stale-scope` checks
+that a weakening doesn't keep the guards of a kvar that was weakened since they were asserted. We have changed LF's:
 
 - Each file starts with a directive line (below).
 - The PLE tests (`ple*`) are removed, since PLE is out of scope (PLAN.md), and so is the `define` in

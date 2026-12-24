@@ -36,8 +36,10 @@ The sources are flux (MIT), tock (Apache-2.0 or MIT) and liquid-haskell (BSD-3-C
 
 ## Comparing
 
-    ./compare.py [corpus...] [-- fixpoint-rs options]
+    ./compare.py run [corpus...] [-- fixpoint-rs options]
+    ./compare.py serve
 
-`compare.py` solves each query with liquid-fixpoint and with fixpoint-rs, prints where the verdicts differ and how the
-times compare, and draws the times in an HTML page. fixpoint-rs must be built with the solver APIs (the features
+`run` solves each query with liquid-fixpoint and with fixpoint-rs, writes the results to a table as it goes, and at
+the end prints where the verdicts differ and how the times compare. `serve` shows the table as an HTML page, read
+again on each reload, so it can watch a run in progress. fixpoint-rs must be built with the solver APIs (the features
 `z3-api` and `cvc5-api`). The docstring describes the options and the output.

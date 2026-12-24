@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Compares liquid-fixpoint with fixpoint-rs on the corpora named (default: all).
+"""Compares liquid-fixpoint with fixpoint-rs on the corpora, and shows the results.
 
-LF solves each query in its own syntax (<corpus>/<path>.lf.smt2, gzipped in lh/), and, for LH's, also in its binary
-format, as LH wrote it (lh/<path>.bfq.gz), with LH's options; fixpoint-rs solves the same query in ours
-(<corpus>/<path>.smt2), twice: with the solver as a process, and with its API (`--api`). Writes one line per query to
-$TABLE, prints where the verdicts differ, the total times, and the queries where LF on the .bfq or fixpoint-rs is much
-slower or faster than LF, and draws the times in $PLOT, an HTML page, which also has a table of all the queries to
-sort and filter.
+    ./compare.py run [corpus...] [-- fixpoint-rs options]    e.g. ./compare.py run tock -- --solver cvc5
+    ./compare.py serve                                       serves the results on http://127.0.0.1:$PORT/
+    ./compare.py --help                                      prints this
 
-    ./compare.py [corpus...] [-- fixpoint-rs options]    e.g. ./compare.py tock -- --solver cvc5
-    ./compare.py --replot                                 redraws $PLOT from $TABLE, without running anything
-    ./compare.py --serve [...]                            then serves $PLOT on 127.0.0.1:$PORT (default 8000)
-    ./compare.py --help                                   prints this
+`run` solves each query of the corpora named (default: all of flux, tock and lh, which ./gen.py makes). LF solves it
+in its own syntax (<corpus>/<path>.lf.smt2, gzipped in lh/), and, for LH's, also in its binary format, as LH wrote it
+(lh/<path>.bfq.gz), with LH's options. fixpoint-rs solves the same query in ours (<corpus>/<path>.smt2), twice: with
+the solver as a process, and with its API (`--api`). Options after `--` go to fixpoint-rs, in both runs.
 
-The corpora are flux, tock and lh, which ./gen.py makes. `--replot` and `--serve` combine, and go before `--`. Options
-after `--` go to fixpoint-rs, in both runs. Runs one query at a time, so the times are comparable; JOBS=n runs n at
-once, faster but noisier. While it runs, it reports its progress on stderr: for each corpus, the queries done and
-how many have different verdicts so far, and the time taken and left. FIXPOINT and FIXPOINT_RS name the two
-binaries, and TIMEOUT is in seconds (default 60).
+`run` appends a line to $TABLE as each query is done, so the table holds the results so far, even if the run stops.
+It reports its progress on stderr: for each corpus, the queries done and how many have different verdicts so far,
+and the time taken and left. At the end it prints where the verdicts differ, the total times, and the queries where
+LF on the .bfq or fixpoint-rs is much slower or faster than LF. It runs one query at a time, so the times are
+comparable; JOBS=n runs n at once, faster but noisier. FIXPOINT and FIXPOINT_RS name the two binaries, and TIMEOUT is
+in seconds (default 60).
+
+`serve` serves a page with the times in $TABLE, read again on each request: reload it to see how a run is going. The
+page draws the times and has a table of all the queries to sort and filter. PORT defaults to 8000.
 """
 
 import gzip
@@ -43,7 +44,6 @@ FIXPOINT_RS = os.environ.get("FIXPOINT_RS", str(ROOT / "target/release/fixpoint"
 TIMEOUT = float(os.environ.get("TIMEOUT", "60"))
 JOBS = int(os.environ.get("JOBS", "1"))
 TABLE = Path(os.environ.get("TABLE", ROOT / "target/corpus-compare.tsv"))
-PLOT = Path(os.environ.get("PLOT", TABLE.with_suffix(".html")))
 PORT = int(os.environ.get("PORT", "8000"))
 
 # Queries that take both tools under this many seconds are left out of the ratios: their time is mostly start-up.
@@ -164,7 +164,8 @@ def differ(verdicts):
 class Progress:
     """Reports on stderr, for each corpus, how many of its queries are done and in how many the verdicts differ, and
     how long all took and about how long the rest will: on a terminal one line for all the corpora, rewritten as each
-    query is done, and otherwise a line for a corpus at each tenth of its queries, as in a log."""
+    query is done and every second, so the clock keeps going during a slow query; otherwise a line for a corpus at each
+    tenth of its queries, as in a log."""
 
     def __init__(self, queries):
         self.total = {}
@@ -175,6 +176,21 @@ class Progress:
         self.start = time.monotonic()
         self.tty = sys.stderr.isatty()
         self.lock = threading.Lock()
+        self.stop = threading.Event()
+        if self.tty:
+            threading.Thread(target=self.tick, daemon=True).start()
+
+    def tick(self):
+        """Redraws the line every second until `close`."""
+        while not self.stop.wait(1):
+            with self.lock:
+                if not self.stop.is_set():
+                    self.draw()
+
+    def draw(self):
+        """Rewrites the line on the terminal."""
+        line = ", ".join(self.counts(k) for k in self.total)
+        print(f"\r\033[K{line}; {self.times()}", end="", file=sys.stderr, flush=True)
 
     def finished(self, row):
         """Records the query of `row`, a row of the table, as done, and reports."""
@@ -183,8 +199,7 @@ class Progress:
             self.done[c] += 1
             self.differ[c] += differ(row[1::2])
             if self.tty:
-                line = ", ".join(self.counts(k) for k in self.total)
-                print(f"\r\033[K{line}; {self.times()}", end="", file=sys.stderr, flush=True)
+                self.draw()
             elif self.done[c] * 10 // self.total[c] > (self.done[c] - 1) * 10 // self.total[c]:
                 print(f"{self.counts(c)} ({100 * self.done[c] // self.total[c]}%); {self.times()}", file=sys.stderr,
                       flush=True)
@@ -197,12 +212,17 @@ class Progress:
         """The time all the queries done took, and about how long the rest will."""
         done = sum(self.done.values())
         elapsed = time.monotonic() - self.start
+        if not done:
+            return f"{clock(elapsed)} taken"
         left = elapsed / done * (sum(self.total.values()) - done)
         return f"{clock(elapsed)} taken, about {clock(left)} left"
 
     def close(self):
-        if self.tty and any(self.done.values()):
-            print(file=sys.stderr)
+        """Stops redrawing, and ends the line."""
+        self.stop.set()
+        with self.lock:
+            if self.tty:
+                print(file=sys.stderr)
 
 
 def corpus(query):
@@ -215,18 +235,60 @@ def clock(secs):
     return f"{int(secs) // 60}:{int(secs) % 60:02d}"
 
 
+class Table:
+    """$TABLE: a few `# key: value` lines, then a header line of column names, then a line per query done.
+
+    The keys are `options`, the options of fixpoint-rs, `queries`, how many queries the run has, and `complete`, there
+    once the run is done. `run` writes the table as it goes: the header first, then a line as each query is done, and
+    at the end the whole table again, sorted, with `complete`."""
+
+    def __init__(self, opts, total):
+        self.lock = threading.Lock()
+        self.meta = {"options": " ".join(opts), "queries": str(total)}
+        TABLE.parent.mkdir(parents=True, exist_ok=True)
+        self.file = TABLE.open("w")
+        self.file.write(self.header())
+        self.file.flush()
+
+    def header(self):
+        return "".join(f"# {k}: {v}\n" for k, v in self.meta.items()) + "\t".join(COLUMNS) + "\n"
+
+    def append(self, row):
+        """Adds the line of a query done."""
+        with self.lock:
+            self.file.write("\t".join(row) + "\n")
+            self.file.flush()
+
+    def finish(self, rows):
+        """Writes the whole table again, sorted, and marks it complete. Replaces the file at once, so a reader never
+        sees half of it."""
+        self.file.close()
+        self.meta["complete"] = "yes"
+        tmp = TABLE.with_name(TABLE.name + ".tmp")
+        tmp.write_text(self.header() + "".join("\t".join(r) + "\n" for r in sorted(rows)))
+        os.replace(tmp, TABLE)
+
+
 def read_table():
-    """The rows of $TABLE, with the times as numbers, and None for a run's that had no query. Goes by the columns its
-    header names, so a table from before the `.bfq` runs reads too, as if they had had no query."""
-    lines = TABLE.read_text().splitlines()
-    header = lines[0].split("\t")
+    """The rows of $TABLE, with the times as numbers, and None for a run's that had no query; and its `# key: value`
+    lines. Goes by the columns its header names, so a table from before the `.bfq` runs reads too, as if they had had
+    no query. Skips a last line not ended yet, which a run is writing. A table without `# key: value` lines, from before
+    they were written, is complete."""
+    lines = TABLE.read_text().split("\n")[:-1]
+    meta = {}
+    while lines and lines[0].startswith("# "):
+        k, _, v = lines.pop(0)[2:].partition(": ")
+        meta[k] = v
+    if not meta:
+        meta["complete"] = "yes"
+    header = lines[0].split("\t") if lines else COLUMNS
     rows = []
     for line in lines[1:]:
         r = {k: NONE for k in COLUMNS} | dict(zip(header, line.split("\t")))
         for k in COLUMNS[2::2]:
             r[k] = None if r[k] == NONE else float(r[k])
         rows.append(r)
-    return rows
+    return rows, meta
 
 
 def counts(rows):
@@ -239,7 +301,7 @@ def counts(rows):
 
 
 def summary(rows):
-    print(f"{len(rows)} queries; table in {TABLE}, plot in {PLOT}")
+    print(f"{len(rows)} queries; table in {TABLE}; `./compare.py serve` shows it")
     ratios = counts(rows)
     print_verdicts(rows)
     print_times(rows, ratios)
@@ -291,24 +353,31 @@ def print_outliers(ratios):
                     print(f"  {shown(x):6.1f}x  {r['lf_s']:8.3f}s {r[secs]:8.3f}s  {r['query']}")
 
 
-def plot(rows, opts):
+def page():
+    """The page of the results in $TABLE."""
+    if not TABLE.exists():
+        return EMPTY.replace("/*TEXT*/", f"No results: {TABLE} doesn't exist. <code>./compare.py run</code> makes it.")
+    rows, meta = read_table()
+    if not rows:
+        return EMPTY.replace("/*TEXT*/", f"No query done yet, of {meta.get('queries', '?')}. Reload to see more.")
+    status = "" if "complete" in meta else \
+        f"Incomplete: {len(rows)} of {meta.get('queries', '?')} queries, as a run is going on or was stopped."
     data = [[r[k] for k in COLUMNS] for r in rows]
+    payload = {"rows": data, "opts": meta.get("options", ""), "min": MIN_SECONDS, "status": status}
     # `</` can't appear in a script element; JSON allows `\/` for `/`.
-    payload = json.dumps({"rows": data, "opts": " ".join(opts), "min": MIN_SECONDS}).replace("</", "<\\/")
-    PLOT.parent.mkdir(parents=True, exist_ok=True)
-    PLOT.write_text(PAGE.replace("/*DATA*/", payload))
+    return PAGE.replace("/*DATA*/", json.dumps(payload).replace("</", "<\\/"))
 
 
 def serve():
-    """Serves $PLOT at / on 127.0.0.1:$PORT until interrupted. Reads the page on each request, so a later run that
-    redraws it shows on reload."""
+    """Serves the page of $TABLE at / on 127.0.0.1:$PORT until interrupted. Reads the table on each request, so a
+    reload shows the results so far."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path not in ("/", "/index.html"):
                 self.send_error(404)
                 return
-            body = PLOT.read_bytes()
+            body = page().encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -320,7 +389,7 @@ def serve():
             pass
 
     with http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
-        print(f"\nServing {PLOT} at http://127.0.0.1:{PORT}/ (Ctrl-C to stop)", flush=True)
+        print(f"Serving {TABLE} at http://127.0.0.1:{PORT}/ (Ctrl-C to stop)", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -332,45 +401,49 @@ CORPORA = ("flux", "tock", "lh")
 
 def main():
     args = sys.argv[1:]
-    i = args.index("--") if "--" in args else len(args)
-    if {"-h", "--help"} & set(args[:i]):
+    if not args or args[0] in ("-h", "--help"):
         print(__doc__.strip())
         return
-    flags = {"--replot", "--serve"}
-    replot, serving = "--replot" in args[:i], "--serve" in args[:i]
-    corpora = [a for a in args[:i] if a not in flags] or list(CORPORA)
-    opts = args[i + 1:]
+    command, args = args[0], args[1:]
+    if command == "serve":
+        if args:
+            sys.exit("compare.py: serve takes no arguments; see --help")
+        serve()
+    elif command == "run":
+        i = args.index("--") if "--" in args else len(args)
+        compare_all(args[:i] or list(CORPORA), args[i + 1:])
+    else:
+        sys.exit(f"compare.py: unknown command {command}; see --help")
+
+
+def compare_all(corpora, opts):
+    """Solves the queries of `corpora`, with the options `opts` for fixpoint-rs, writes $TABLE, and prints a summary."""
     unknown = [c for c in corpora if c not in CORPORA]
     if unknown:
-        sys.exit(f"compare.py: unknown corpus or option {' '.join(unknown)}; see --help")
+        sys.exit(f"compare.py: unknown corpus {' '.join(unknown)}; see --help")
     missing = [c for c in corpora if not (HERE / c).is_dir()]
-    if missing and not replot:
+    if missing:
         sys.exit(f"compare.py: no corpus {' '.join(missing)}: ./gen.py {' '.join(missing)} makes it")
+    # Without the solver's API built in, every `--api` run would be an error: stop before the long run instead.
+    code, out, _ = run([FIXPOINT_RS, *opts, "--api", str(ROOT / "tests/horn/pos/icfp17-ex1.smt2")])
+    if code != 0:
+        sys.exit(f"compare.py: fixpoint-rs can't run with --api: {out.strip()}")
+    queries = sorted(str(p.relative_to(HERE)) for c in corpora for p in (HERE / c).rglob("*")
+                     if re.search(r"(?<!\.lf)\.smt2(\.gz)?$", p.name))
+    table = Table(opts, len(queries))
+    progress = Progress(queries)
 
-    if not replot:
-        # Without the solver's API built in, every `--api` run would be an error: stop before the long run instead.
-        code, out, _ = run([FIXPOINT_RS, *opts, "--api", str(ROOT / "tests/horn/pos/icfp17-ex1.smt2")])
-        if code != 0:
-            sys.exit(f"compare.py: fixpoint-rs can't run with --api: {out.strip()}")
-        queries = sorted(str(p.relative_to(HERE)) for c in corpora for p in (HERE / c).rglob("*")
-                         if re.search(r"(?<!\.lf)\.smt2(\.gz)?$", p.name))
-        progress = Progress(queries)
+    def compared(q):
+        row = compare(q, opts)
+        table.append(row)
+        progress.finished(row)
+        return row
 
-        def compared(q):
-            row = compare(q, opts)
-            progress.finished(row)
-            return row
-
-        with ThreadPoolExecutor(JOBS) as pool:
-            table = list(pool.map(compared, queries))
-        progress.close()
-        TABLE.parent.mkdir(parents=True, exist_ok=True)
-        TABLE.write_text("\n".join("\t".join(r) for r in [COLUMNS, *table]) + "\n")
-    rows = read_table()
-    summary(rows)
-    plot(rows, opts)
-    if serving:
-        serve()
+    with ThreadPoolExecutor(JOBS) as pool:
+        done = list(pool.map(compared, queries))
+    progress.close()
+    table.finish(done)
+    summary(read_table()[0])
 
 
 # The page: the data goes in place of /*DATA*/, and the script draws the charts from it.
@@ -551,7 +624,7 @@ const tipRow = (parent, value, label, color) => {
 document.getElementById('sub').textContent =
   `${rows.length} queries, each timed in one run` +
   (KEYS.includes('bfq_s') ? `; liquid-fixpoint on .bfq solves only LH's, ${solved('bfq_s').length} of them` : '') +
-  (D.opts ? `; fixpoint-rs options: ${D.opts}` : '') + '.';
+  (D.opts ? `; fixpoint-rs options: ${D.opts}` : '') + '.' + (D.status ? ` ${D.status}` : '');
 
 // Headline figures: each tool's total, and against liquid-fixpoint's.
 const tiles = document.getElementById('tiles');
@@ -928,6 +1001,14 @@ for (const [xk, yk] of PLOTTED) {
 }
 </script>
 </body>
+</html>
+"""
+
+# The page when there is nothing to draw: the text goes in place of /*TEXT*/.
+EMPTY = """<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>liquid-fixpoint and fixpoint-rs: times on the corpus</title></head>
+<body style="font-family: system-ui, sans-serif; margin: 2rem;"><p>/*TEXT*/</p></body>
 </html>
 """
 

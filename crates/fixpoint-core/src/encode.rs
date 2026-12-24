@@ -10,7 +10,7 @@
 use std::fmt;
 
 use fixpoint_data_structures::Idx;
-use fixpoint_smt::{FieldSort, Lit, Quantifier, SmtContext};
+use fixpoint_smt::{Lit, Quantifier, SmtContext};
 use rustc_hash::FxHashMap;
 
 use crate::{AcyclicSolutions, Assignment, Binder, Candidate, Cube, KVarApp, Lang, Pred, Subst};
@@ -142,8 +142,7 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
     ) -> Result<(), T::Error> {
         if !self.env.is_bound(&b.var) {
             let sort = encoder.sort(&b.sort, cx)?;
-            let c = cx.declare_const(encoder.hint(&b.var), 0, FieldSort::Sort(sort))?;
-            let t = cx.value(c)?;
+            let t = cx.declare_const(encoder.hint(&b.var), sort)?;
             self.env.bind(b.var.clone(), t);
         }
         Ok(())
@@ -207,16 +206,10 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
             hints.push(encoder.hint(&b.var).to_string());
             sorts.push(encoder.sort(&b.sort, cx)?);
         }
-        let vars: Vec<(&str, u32, FieldSort<C>)> = (hints.iter().zip(sorts))
-            .map(|(h, s)| (h.as_str(), 0, FieldSort::Sort(s)))
-            .collect();
-        cx.quant(Quantifier::Exists, &vars, |cx, cs| {
-            let mut terms = Vec::new();
-            for &c in cs {
-                terms.push(cx.value(c)?);
-            }
+        let vars: Vec<(&str, C::Sort)> = hints.iter().map(String::as_str).zip(sorts).collect();
+        cx.quant(Quantifier::Exists, &vars, |cx, ts| {
             let mut olds = Vec::new();
-            for (b, t) in cube.exists.iter().zip(terms) {
+            for (b, &t) in cube.exists.iter().zip(ts) {
                 olds.push(self.env.bind(b.var.clone(), t));
             }
             let body = self.cube_body(cube, args, assignment, encoder, cx);

@@ -130,9 +130,6 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
     /// Writes `t`; if `raw` (in patterns), in full, without names.
     fn term(&mut self, t: TermId, raw: bool) -> Result<()> {
         let kind = self.arena.kind(t);
-        if let TermKind::At(t, _) = kind {
-            return self.term(*t, raw);
-        }
         if !raw && self.names.named.contains(&t) {
             return Ok(write!(self.out, "${}", t.index())?);
         }
@@ -161,7 +158,7 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
     fn def(&mut self, t: TermId, raw: bool) -> Result<()> {
         match self.arena.kind(t) {
             TermKind::Lit(lit) => self.lit(lit),
-            TermKind::Var(..) | TermKind::At(..) => Ok(()),
+            TermKind::Var(..) => Ok(()),
             TermKind::Op(name, args) => {
                 write!(self.out, "({name}")?;
                 self.args(args, raw)?;
@@ -317,14 +314,12 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
         let args = match kind {
             SortKind::Builtin(_, _, args) | SortKind::Ctor(_, args) => &args[..],
             SortKind::Param(_) => &[],
-            SortKind::Func(fn_sort, ..) => return self.sort(*fn_sort),
         };
         if !args.is_empty() {
             self.out.write_all(b"(")?;
         }
         match kind {
             SortKind::Param(i) => write!(self.out, "$T{i}")?,
-            SortKind::Func(..) => {}
             SortKind::Builtin(name, indices, _) => self.ident(name, indices)?,
             SortKind::Ctor(c, _) => self
                 .out

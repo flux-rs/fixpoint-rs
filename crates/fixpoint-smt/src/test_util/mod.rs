@@ -11,33 +11,6 @@ use crate::{
     ProcessSolver, Quantifier, Result, SatResult, SmtContext, Solver, Term, TermArena, TermId,
 };
 
-/// Declares a ground constant of sort `sort` and returns it as a term.
-pub(crate) fn constant<C: SmtContext>(a: &mut C, hint: &str, sort: C::Sort) -> Result<C::Term> {
-    let c = a.declare_const(hint, 0, FieldSort::Sort(sort))?;
-    a.value(c)
-}
-
-/// A quantifier over `vars`, given by hint and ground sort, whose body gets the bound variables as terms.
-#[allow(clippy::type_complexity)]
-pub(crate) fn ground_quant<C: SmtContext, E: From<Error>>(
-    a: &mut C,
-    q: Quantifier,
-    vars: &[(&str, C::Sort)],
-    body: impl FnOnce(&mut C, &[C::Term]) -> Result<(C::Term, Vec<Vec<C::Term>>), E>,
-) -> Result<C::Term, E> {
-    let vars: Vec<(&str, u32, FieldSort<C>)> = vars
-        .iter()
-        .map(|&(h, s)| (h, 0, FieldSort::Sort(s)))
-        .collect();
-    a.quant(q, &vars, |a, cs| {
-        let mut ts = Vec::new();
-        for &c in cs {
-            ts.push(a.value(c)?);
-        }
-        body(a, &ts)
-    })
-}
-
 /// Axioms, asserted first, and goals with their expected answers.
 struct Problem<T> {
     axioms: Vec<T>,
@@ -115,11 +88,11 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
 
     // Declarations and quantified axioms with a pattern.
     let f = a.declare_fun("f", &[int], int)?;
-    let c = constant(a, "c", int)?;
+    let c = a.declare_const("c", int)?;
     let zero = a.lit(Lit::int(0))?;
     let one = a.lit(Lit::int(1))?;
     let two = a.lit(Lit::int(2))?;
-    let ax = ground_quant::<_, Error>(a, Quantifier::Forall, &[("x", int)], |a, x| {
+    let ax = a.quant::<Error>(Quantifier::Forall, &[("x", int)], |a, x| {
         let fx = a.app(f, x)?;
         let xc = a.op(Op::Add(x[0], c))?;
         let rhs = a.op(Op::Mul(two, xc))?;
@@ -152,7 +125,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let t = a.apply_def::<Error>(g, &[g12, one], g_body)?;
     let nine = a.lit(Lit::int(9))?;
     goals.push((a.eq(t, nine)?, "valid"));
-    let t = ground_quant::<_, Error>(a, Quantifier::Exists, &[("y", int)], |a, y| {
+    let t = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
         let hy = a.apply_def::<Error>(h, y, h_body)?;
         Ok((a.eq(hy, nine)?, vec![]))
     })?;
@@ -175,15 +148,15 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let n = a.app(node, &[lf, empty])?;
     let k = a.app(kids, &[n])?;
     goals.push((a.tester(leaf, k)?, "valid"));
-    let fo = constant(a, "fo", forest_s)?;
+    let fo = a.declare_const("fo", forest_s)?;
     let n = a.app(node, &[fo, empty])?;
     let g = a.app(grow, &[n, fo])?;
     goals.push((a.eq(fo, g)?, "unsat"));
-    let xs = constant(a, "xs", list_int)?;
+    let xs = a.declare_const("xs", list_int)?;
     goals.push((a.tester(cons_int, xs)?, "sat"));
     // A list of lists, which uses lists at a second instance, at which the tester is too.
     let list_list = a.app_sort(*list, &[list_int])?;
-    let xss = constant(a, "xss", list_list)?;
+    let xss = a.declare_const("xss", list_list)?;
     let nil_list = a.instantiate(nil, list_list)?;
     goals.push((a.tester(nil_list, xss)?, "sat"));
     // Rose trees: a branch is not a bud, and the children of a branch may be all buds.
@@ -191,12 +164,12 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let buds = a.op(Op::ConstArray(roses, bud))?;
     let br = a.app(branch, &[buds])?;
     goals.push((a.eq(br, bud)?, "unsat"));
-    let ro = constant(a, "ro", rose_s)?;
+    let ro = a.declare_const("ro", rose_s)?;
     let ch = a.app(children, &[ro])?;
     let parts = [a.tester(branch, ro)?, a.eq(ch, buds)?];
     goals.push((a.and(&parts)?, "sat"));
     // `extract` and constant arrays.
-    let b = constant(a, "b", bv32)?;
+    let b = a.declare_const("b", bv32)?;
     let lo = a.op(Op::Extract(7, 0, b))?;
     let five = a.lit(Lit::bitvec(5, 8)?)?;
     goals.push((a.eq(lo, five)?, "sat"));
@@ -208,7 +181,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let k1 = a.op(Op::ConstArray(array, one))?;
     goals.push((a.eq(k0, k1)?, "unsat"));
     // `select` and `store`: reading what was stored, and reading elsewhere.
-    let arr = constant(a, "arr", array)?;
+    let arr = a.declare_const("arr", array)?;
     let stored = a.op(Op::Store(arr, c, one))?;
     let read = a.op(Op::Select(stored, c))?;
     goals.push((a.eq(read, one)?, "valid"));
@@ -219,8 +192,8 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     goals.push((a.eq(read, one)?, "unsat"));
     // Sets: each operation once in a valid goal, and once in an invalid one.
     let set = a.set_sort(int)?;
-    let s = constant(a, "s", set)?;
-    let t = constant(a, "t", set)?;
+    let s = a.declare_const("s", set)?;
+    let t = a.declare_const("t", set)?;
     let empty = a.op(Op::SetEmpty(set))?;
     let sc = a.op(Op::SetSingleton(set, c))?;
     let s1 = a.op(Op::SetSingleton(set, one))?;
@@ -241,8 +214,8 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     goals.push((a.op(Op::SetMember(c, sc))?, "valid"));
     // Strings: each operation once in a valid goal, and once in an invalid one.
     let string = a.string_sort()?;
-    let u = constant(a, "u", string)?;
-    let w = constant(a, "w", string)?;
+    let u = a.declare_const("u", string)?;
+    let w = a.declare_const("w", string)?;
     let lit = |a: &mut C, s: &str| a.lit(Lit::string(s)?);
     let num = |a: &mut C, n: i128| a.lit(Lit::int(n));
     let (ab, b, abc) = (lit(a, "ab")?, lit(a, "b")?, lit(a, "abc")?);
@@ -349,7 +322,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     goals.push((a.eq(nat, right)?, "valid"));
     goals.push((a.eq(nat, wrong)?, "unsat"));
     // Degenerate operators.
-    let p = constant(a, "p", boolean)?;
+    let p = a.declare_const("p", boolean)?;
     goals.push((a.and(&[])?, "valid"));
     goals.push((a.or(&[])?, "unsat"));
     goals.push((a.op(Op::Distinct(&[p]))?, "valid"));
@@ -363,7 +336,7 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let s2 = a.lit(Lit::string("say \"hi\" \\ μ")?)?;
     goals.push((a.eq(s1, s2)?, "unsat"));
     // An existential.
-    let t = ground_quant::<_, Error>(a, Quantifier::Exists, &[("y", int)], |a, y| {
+    let t = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
         Ok((a.op(Op::Gt(y[0], c))?, vec![]))
     })?;
     goals.push((t, "sat"));
@@ -440,14 +413,14 @@ pub(crate) fn check_problem(dialect: Dialect, answers: Vec<String>) {
 pub(crate) fn check_solver<S: Solver>(s: &mut S) {
     let a = s.cx();
     let int = a.int_sort().unwrap();
-    let x = constant(a, "x", int).unwrap();
+    let x = a.declare_const("x", int).unwrap();
     let zero = a.lit(Lit::int(0)).unwrap();
     let x_pos = a.op(Op::Gt(x, zero)).unwrap();
     let x_neg = a.op(Op::Lt(x, zero)).unwrap();
     s.push().unwrap();
     s.assert(x_pos).unwrap();
     // A declaration made inside a scope.
-    let y = constant(s.cx(), "y", int).unwrap();
+    let y = s.cx().declare_const("y", int).unwrap();
     let y_neg = s.cx().op(Op::Lt(y, zero)).unwrap();
     assert_eq!(s.check_assuming(&[x_neg]).unwrap(), SatResult::Unsat);
     assert_eq!(s.check().unwrap(), SatResult::Sat);
@@ -459,48 +432,6 @@ pub(crate) fn check_solver<S: Solver>(s: &mut S) {
     assert!(matches!(s.pop(), Err(Error::NoScope)));
 }
 
-/// Constants over a sort constructor, `ret` and `pure` of sort `(par ((M 1) A) (func (A) (M A)))`: their sort
-/// applies a parameter, which a backend need not build, as it makes only their instances, here at the datatype `Box`.
-/// Equal values are equal at every instance, and instances at different sorts differ.
-pub(crate) fn check_ctor_params<S: Solver>(s: &mut S) {
-    let a = s.cx();
-    let def = DatatypeDef {
-        hint: "Box",
-        arity: 1,
-        ctors: vec![DataCtorDef {
-            hint: "box",
-            fields: vec![("unbox", FieldSort::param(0))],
-        }],
-    };
-    let boxed = a.define_datatypes(&[def]).unwrap()[0].0;
-    let sort = FieldSort::func(
-        FieldSort::param(1),
-        FieldSort::Param(0, vec![FieldSort::param(1)]),
-    );
-    let ret = a.declare_const("ret", 2, sort.clone()).unwrap();
-    let pure = a.declare_const("pure", 2, sort).unwrap();
-    let at = |a: &mut S::Cx, s| {
-        let b = a.app_sort(boxed, &[s]).unwrap();
-        a.func_sort(s, b).unwrap()
-    };
-    let int = a.int_sort().unwrap();
-    let boolean = a.bool_sort().unwrap();
-    let at_int = at(a, int);
-    let at_bool = at(a, boolean);
-    let ret_int = a.instance(ret, at_int).unwrap();
-    assert_ne!(ret_int, a.instance(ret, at_bool).unwrap());
-    let pure_int = a.instance(pure, at_int).unwrap();
-    let one = a.lit(Lit::int(1)).unwrap();
-    let r1 = a.apply(ret_int, &[one]).unwrap();
-    let p1 = a.apply(pure_int, &[one]).unwrap();
-    let ret_value = a.value(ret).unwrap();
-    let pure_value = a.value(pure).unwrap();
-    let same = a.eq(ret_value, pure_value).unwrap();
-    let differ = a.op(Op::Distinct(&[r1, p1])).unwrap();
-    assert_eq!(s.check_assuming(&[same, differ]).unwrap(), SatResult::Unsat);
-    assert_eq!(s.check_assuming(&[differ]).unwrap(), SatResult::Sat);
-}
-
 /// `x^3 + y^3 = z^3` over positive integers: no solver decides it.
 pub(crate) fn hard<C: SmtContext>(a: &mut C) -> Result<C::Term> {
     let int = a.int_sort()?;
@@ -508,7 +439,7 @@ pub(crate) fn hard<C: SmtContext>(a: &mut C) -> Result<C::Term> {
     let mut cubes = Vec::new();
     let mut parts = Vec::new();
     for hint in ["x", "y", "z"] {
-        let v = constant(a, hint, int)?;
+        let v = a.declare_const(hint, int)?;
         parts.push(a.op(Op::Gt(v, zero))?);
         let v2 = a.op(Op::Mul(v, v))?;
         cubes.push(a.op(Op::Mul(v2, v))?);

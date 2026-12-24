@@ -6,8 +6,7 @@ use indexmap::IndexSet;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::cx::{
-    DataCtor, DataCtorDef, DatatypeDef, FieldResolver, FieldSort, Lit, LitKind, Op, Quantifier,
-    SmtContext,
+    DataCtor, DataCtorDef, DatatypeDef, FieldResolver, Lit, LitKind, Op, Quantifier, SmtContext,
 };
 use crate::{Dialect, Error, Result, check_arity, sanitize_hint};
 
@@ -24,10 +23,6 @@ pub struct SmtSort(u32);
 /// A function of a [`TermArena`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct FunId(u32);
-
-/// A constant of a [`TermArena`], declared or bound by a quantifier: its index among them.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct ConstId(u32);
 
 /// A declared sort symbol of a [`TermArena`]: an uninterpreted sort or a datatype.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -55,8 +50,6 @@ pub(crate) enum TermKind {
     Op(&'static str, Box<[TermId]>),
     App(Head, Box<[TermId]>),
     Quant(Quantifier, Box<[TermId]>, TermId, Box<[Box<[TermId]>]>),
-    /// A function term at its function sort, printed as the term.
-    At(TermId, SmtSort),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -75,8 +68,6 @@ pub(crate) enum SortKind {
     /// An uninterpreted sort or a datatype, by index in `TermArena::sort_ctors`.
     Ctor(u32, Box<[SmtSort]>),
     Param(u32),
-    /// The function sort from the second sort to the third, printed as the first, `Fn`.
-    Func(SmtSort, SmtSort, SmtSort),
 }
 
 #[derive(Debug)]
@@ -114,7 +105,6 @@ pub(crate) fn for_each_child(kind: &TermKind, mut f: impl FnMut(TermId, bool)) {
     match kind {
         TermKind::Lit(_) | TermKind::Var(..) => {}
         TermKind::Op(_, args) | TermKind::App(_, args) => args.iter().for_each(|&a| f(a, false)),
-        TermKind::At(t, _) => f(*t, false),
         TermKind::Quant(_, _, body, patterns) => {
             f(*body, false);
             patterns.iter().flatten().for_each(|&p| f(p, true));
@@ -163,14 +153,6 @@ pub struct TermArena {
     pub(crate) decls: Vec<Decl>,
     /// The instances of constructors, from [`SmtContext::instantiate`].
     instances: FxHashMap<(FunId, SmtSort), FunId>,
-    /// The uninterpreted sort of function values, once used.
-    fn_sort: Option<SmtSort>,
-    /// The `apply` function of each pair of encoded argument and result sorts, once used.
-    applies: FxHashMap<(SmtSort, SmtSort), FunId>,
-    /// The `inst` function of each encoded sort, from polymorphic values to their instances at it, once used.
-    insts: FxHashMap<SmtSort, FunId>,
-    /// The declared constants, and the variables of the quantifiers being built.
-    consts: Vec<consts::ConstKind>,
     next_symbol: u32,
 }
 
@@ -185,10 +167,6 @@ impl TermArena {
             funs: Vec::new(),
             decls: Vec::new(),
             instances: FxHashMap::default(),
-            fn_sort: None,
-            applies: FxHashMap::default(),
-            insts: FxHashMap::default(),
-            consts: Vec::new(),
             next_symbol: 0,
         }
     }
@@ -233,9 +211,6 @@ impl TermArena {
                 SortKind::Builtin(name, indices, self.substitute_all(&xs, args))
             }
             SortKind::Ctor(c, xs) => SortKind::Ctor(c, self.substitute_all(&xs, args)),
-            SortKind::Func(f, a, r) => {
-                SortKind::Func(f, self.substitute(a, args), self.substitute(r, args))
-            }
         };
         self.intern_sort(kind)
     }
@@ -333,7 +308,6 @@ impl SmtContext for TermArena {
     type Sort = SmtSort;
     type SortCtor = SortCtorId;
     type Fun = FunId;
-    type Const = ConstId;
     type Def = DefId;
 
     fn bool_sort(&mut self) -> Result<SmtSort> {
@@ -369,10 +343,6 @@ impl SmtContext for TermArena {
             }
             Dialect::Cvc5 => self.theory_sort("Set", &[], &[a]),
         })
-    }
-
-    fn func_sort(&mut self, arg: SmtSort, ret: SmtSort) -> Result<SmtSort> {
-        Ok(self.func(arg, ret))
     }
 
     fn app_sort(&mut self, c: SortCtorId, args: &[SmtSort]) -> Result<SmtSort> {
@@ -429,24 +399,8 @@ impl SmtContext for TermArena {
         Ok(self.push_declared_fun(hint, params, ret))
     }
 
-    /// One declared constant: of its sort if it is ground, of `Fn` if it is polymorphic.
-    fn declare_const(&mut self, hint: &str, params: u32, sort: FieldSort<Self>) -> Result<ConstId> {
-        self.push_const(hint, params, &sort, false)
-    }
-
-    /// A polymorphic constant at a function sort is its value; at another sort `S`, it is `inst_S` of its value.
-    fn instance(&mut self, c: ConstId, sort: SmtSort) -> Result<TermId> {
-        self.const_instance(c, sort)
-    }
-
-    fn value(&mut self, c: ConstId) -> Result<TermId> {
-        Ok(self.const_value(c))
-    }
-
-    /// Each argument through the `apply` function of the encoded argument and result sorts. A function taken out of
-    /// an array or a datatype can't be applied: its sort isn't known.
-    fn apply(&mut self, fun: TermId, args: &[TermId]) -> Result<TermId> {
-        args.iter().try_fold(fun, |f, &arg| self.apply_one(f, arg))
+    fn declare_const(&mut self, hint: &str, sort: SmtSort) -> Result<TermId> {
+        self.mk_const(hint, sort)
     }
 
     fn declare_def(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> Result<DefId> {
@@ -480,11 +434,7 @@ impl SmtContext for TermArena {
             FunKind::Building => return Err(Error::Recursive(slot.0.to_string()).into()),
             kind => slot.1 = kind,
         }
-        let t = self.app(f, args)?;
-        match self.fun(f).1 {
-            FunKind::Defined(_, ret, _) => Ok(self.at(t, ret)),
-            _ => Ok(t),
-        }
+        Ok(self.app(f, args)?)
     }
 
     fn lit(&mut self, lit: Lit) -> Result<TermId> {
@@ -512,15 +462,7 @@ impl SmtContext for TermArena {
             Op::SetEmpty(s) => TermKind::App(builtin(&[], Some(s)), [].into()),
             _ => TermKind::Op(op.name(), op.args().into()),
         };
-        let t = self.intern(kind);
-        // A conditional of two functions of the same sort is one of that sort.
-        match op {
-            Op::Ite(_, a, b) => match self.func_sort_of(a) {
-                Some(s) if self.func_sort_of(b) == Some(s) => Ok(self.at(t, s)),
-                _ => Ok(t),
-            },
-            _ => Ok(t),
-        }
+        Ok(self.intern(kind))
     }
 
     fn app(&mut self, f: FunId, args: &[TermId]) -> Result<TermId> {
@@ -562,22 +504,18 @@ impl SmtContext for TermArena {
         Ok(self.intern(TermKind::App(Head::Tester(ctor), [t].into())))
     }
 
-    /// Binds a variable for each variable, of its sort if it is ground, of `Fn` if it is polymorphic. The variables
-    /// are forgotten once the quantifier is built.
+    /// Binds a fresh variable for each variable.
     fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
-        vars: &[(&str, u32, FieldSort<Self>)],
-        body: impl FnOnce(&mut Self, &[ConstId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
+        vars: &[(&str, SmtSort)],
+        body: impl FnOnce(&mut Self, &[TermId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
     ) -> Result<TermId, E> {
-        let start = self.consts.len();
-        let mut consts = Vec::new();
-        for (hint, params, sort) in vars {
-            consts.push(self.push_const(hint, *params, sort, true)?);
-        }
-        let built =
-            body(self, &consts).map(|(body, patterns)| self.quantifier(q, &consts, body, patterns));
-        self.consts.truncate(start);
-        built
+        let vars: Vec<TermId> = vars
+            .iter()
+            .map(|&(hint, sort)| self.var(hint, sort))
+            .collect();
+        let (body, patterns) = body(self, &vars)?;
+        Ok(self.quantifier(q, &vars, body, patterns))
     }
 }

@@ -8,7 +8,7 @@
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError};
 
-use super::{constant, ground_quant, process, script};
+use super::{process, script};
 use crate::{Dialect, Error, Op, Quantifier, Result, SmtContext, Solver};
 
 /// The decisions of one call of the generator, and those of the calls it makes.
@@ -81,7 +81,7 @@ impl<C: SmtContext> Gen<C> {
     pub(crate) fn roots(a: &mut C, roots: &[Choices]) -> Result<Vec<C::Term>> {
         let int = a.int_sort()?;
         let f = a.declare_fun("f", &[int], int)?;
-        let c = constant(a, "c", int)?;
+        let c = a.declare_const("c", int)?;
         let boolean = a.bool_sort()?;
         let g = a.declare_def("g", &[int, int], boolean)?;
         let mut gen_ = Gen {
@@ -150,7 +150,7 @@ impl<C: SmtContext> Gen<C> {
             }
             144..200 => {
                 let vars = [("v", self.int)];
-                ground_quant::<_, Error>(a, Quantifier::Forall, &vars, |a, vs| {
+                a.quant::<Error>(Quantifier::Forall, &vars, |a, vs| {
                     let inner: Vec<C::Term> = env.iter().chain(vs).copied().collect();
                     let body = self.bool(a, ch.kid(0), &inner)?;
                     let patterns = match ch.pick % 2 {

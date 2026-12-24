@@ -16,7 +16,7 @@
 //! The context isn't reference counted: every AST lives until the context is dropped, so a handle stays valid for the
 //! context's lifetime. A definition is expanded: [`SmtContext::apply_def`] builds its body over the arguments. z3
 //! checks sorts as terms are built; an ill-sorted term is an error where it is built. z3 can't define a parametric
-//! datatype among mutually recursive ones. See `consts` for how function values are encoded.
+//! datatype among mutually recursive ones.
 
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
@@ -26,8 +26,7 @@ use rustc_hash::FxHashMap;
 use z3_sys::*;
 
 use crate::cx::{
-    DataCtor, DataCtorDef, DatatypeDef, FieldResolver, FieldSort, Lit, LitKind, Op, Quantifier,
-    SmtContext,
+    DataCtor, DataCtorDef, DatatypeDef, FieldResolver, Lit, LitKind, Op, Quantifier, SmtContext,
 };
 use crate::{Error, Result, check_arity, sanitize_hint};
 
@@ -49,24 +48,20 @@ pub use solver::Z3Solver;
 /// An invariant lifetime that ties handles to their context.
 type Brand<'id> = PhantomData<fn(&'id ()) -> &'id ()>;
 
-/// A term of a [`Z3Cx`]: its z3 AST, and the id of its sort if it is a function of a known sort (0 if not). The
-/// instances of a polymorphic function are one AST, at different ids.
+/// A term of a [`Z3Cx`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Z3Term<'id>(Z3_ast, u32, Brand<'id>);
+#[repr(transparent)]
+pub struct Z3Term<'id>(Z3_ast, Brand<'id>);
 
-/// A sort of a [`Z3Cx`]: its z3 encoding, and for a function sort, whose encoding is `Fn`, the id of its argument
-/// and result sorts, from 1 (0 for any other sort).
+/// A sort of a [`Z3Cx`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Z3Sort<'id>(Z3_sort, u32, Brand<'id>);
+#[repr(transparent)]
+pub struct Z3Sort<'id>(Z3_sort, Brand<'id>);
 
 /// A function of a [`Z3Cx`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(transparent)]
 pub struct Z3Fun<'id>(Z3_func_decl, Brand<'id>);
-
-/// A constant of a [`Z3Cx`], declared or bound by a quantifier: its index among them.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Z3Const<'id>(usize, Brand<'id>);
 
 /// A declared sort symbol of a [`Z3Cx`]: an uninterpreted sort or a datatype.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -119,18 +114,6 @@ pub struct Z3Cx<'id> {
     ctors: FxHashMap<Z3Fun<'id>, u32>,
     /// The index of each datatype selector's constructor in its datatype, and of its field in the constructor.
     selectors: FxHashMap<Z3Fun<'id>, (u32, u32)>,
-    /// The uninterpreted sort of function values, once used.
-    fn_sort: Option<Z3_sort>,
-    /// The argument and result sorts of each function sort, by id, from 1.
-    func_sorts: Vec<(Z3Sort<'id>, Z3Sort<'id>)>,
-    /// The id of each function sort, by its argument and result sorts.
-    func_ids: FxHashMap<(Z3Sort<'id>, Z3Sort<'id>), u32>,
-    /// The `apply` function of each pair of encoded argument and result sorts, once used.
-    applies: FxHashMap<(Z3_sort, Z3_sort), Z3_func_decl>,
-    /// The `inst` function of each encoded sort, from polymorphic values to their instances at it, once used.
-    insts: FxHashMap<Z3_sort, Z3_func_decl>,
-    /// The declared constants, and the variables of the quantifiers being built.
-    consts: Vec<consts::ConstKind<'id>>,
 }
 
 /// The length of a slice for z3, which counts in `u32`; a longer slice is cut, never overrun.
@@ -192,12 +175,6 @@ impl Z3Cx<'_> {
             sort_ctors: Vec::new(),
             ctors: FxHashMap::default(),
             selectors: FxHashMap::default(),
-            fn_sort: None,
-            func_sorts: Vec::new(),
-            func_ids: FxHashMap::default(),
-            applies: FxHashMap::default(),
-            insts: FxHashMap::default(),
-            consts: Vec::new(),
         })
     }
 }
@@ -217,19 +194,12 @@ impl<'id> Z3Cx<'id> {
         }
     }
 
-    /// The term `t`, which isn't a function of a known sort.
     fn term(&self, t: Option<Z3_ast>) -> Result<Z3Term<'id>> {
-        self.term_at(t, 0)
+        Ok(Z3Term(self.check(t)?, PhantomData))
     }
 
-    /// The term `t`, of the function sort `id` (0: none).
-    fn term_at(&self, t: Option<Z3_ast>, id: u32) -> Result<Z3Term<'id>> {
-        Ok(Z3Term(self.check(t)?, id, PhantomData))
-    }
-
-    /// The z3 sort `s`, which isn't a function sort.
     fn wrap_sort(&self, s: Option<Z3_sort>) -> Result<Z3Sort<'id>> {
-        Ok(Z3Sort(self.check(s)?, 0, PhantomData))
+        Ok(Z3Sort(self.check(s)?, PhantomData))
     }
 
     fn fun(&self, f: Option<Z3_func_decl>) -> Result<Z3Fun<'id>> {
@@ -457,7 +427,6 @@ impl<'id> SmtContext for Z3Cx<'id> {
     type Sort = Z3Sort<'id>;
     type SortCtor = Z3SortCtor<'id>;
     type Fun = Z3Fun<'id>;
-    type Const = Z3Const<'id>;
     type Def = ();
 
     fn bool_sort(&mut self) -> Result<Self::Sort> {
@@ -488,16 +457,11 @@ impl<'id> SmtContext for Z3Cx<'id> {
         self.wrap_sort(ffi!(self, Z3_mk_set_sort(a.0)))
     }
 
-    /// `Fn`, the one sort of function values, with the id of `arg` and `ret`.
-    fn func_sort(&mut self, arg: Self::Sort, ret: Self::Sort) -> Result<Self::Sort> {
-        self.func(arg, ret)
-    }
-
     fn app_sort(&mut self, c: Self::SortCtor, args: &[Self::Sort]) -> Result<Self::Sort> {
         let d = &self.sort_ctors[c.0];
         check_arity(&d.name, d.arity, args.len())?;
         match d.sort {
-            Some(s) => Ok(Z3Sort(s, 0, PhantomData)),
+            Some(s) => Ok(Z3Sort(s, PhantomData)),
             None => self.datatype_sort(d.symbol, args),
         }
     }
@@ -566,29 +530,8 @@ impl<'id> SmtContext for Z3Cx<'id> {
         self.fun(ffi!(self, Z3_mk_func_decl(name, n, domain.as_ptr(), ret.0)))
     }
 
-    /// One z3 constant: of its sort if it is ground, of `Fn` if it is polymorphic.
-    fn declare_const(
-        &mut self,
-        hint: &str,
-        params: u32,
-        sort: FieldSort<Self>,
-    ) -> Result<Self::Const> {
-        self.push_const(hint, params, &sort)
-    }
-
-    /// A polymorphic constant at a function sort is its value; at another sort `S`, it is `inst_S` of its value.
-    fn instance(&mut self, c: Self::Const, sort: Self::Sort) -> Result<Self::Term> {
-        self.const_instance(c, sort)
-    }
-
-    fn value(&mut self, c: Self::Const) -> Result<Self::Term> {
-        Ok(self.const_value(c))
-    }
-
-    /// Each argument through the `apply` function of the encoded argument and result sorts. A function taken out of
-    /// an array or a datatype can't be applied: its sort isn't known.
-    fn apply(&mut self, fun: Self::Term, args: &[Self::Term]) -> Result<Self::Term> {
-        args.iter().try_fold(fun, |f, &arg| self.apply_one(f, arg))
+    fn declare_const(&mut self, hint: &str, sort: Self::Sort) -> Result<Self::Term> {
+        self.mk_const(hint, sort)
     }
 
     fn declare_def(&mut self, _hint: &str, _params: &[Self::Sort], _ret: Self::Sort) -> Result<()> {
@@ -620,100 +563,92 @@ impl<'id> SmtContext for Z3Cx<'id> {
             let ts = asts(ts);
             ffi!(self, f(len(&ts), ts.as_ptr()))
         };
-        // A conditional of two functions of the same sort is one of that sort.
-        let id = match op {
-            Op::Ite(_, a, b) if a.1 == b.1 => a.1,
-            _ => 0,
-        };
-        self.term_at(
-            match op {
-                Op::And([]) | Op::Distinct([] | [_]) => ffi!(self, Z3_mk_true()),
-                Op::Or([]) => ffi!(self, Z3_mk_false()),
-                Op::And(ts) => nary(Z3_mk_and, ts),
-                Op::Or(ts) => nary(Z3_mk_or, ts),
-                Op::Distinct(ts) => nary(Z3_mk_distinct, ts),
-                Op::Add(a, b) => nary(Z3_mk_add, &[a, b]),
-                Op::Sub(a, b) => nary(Z3_mk_sub, &[a, b]),
-                Op::Mul(a, b) => nary(Z3_mk_mul, &[a, b]),
-                Op::Not(a) => ffi!(self, Z3_mk_not(a.0)),
-                Op::Neg(a) => ffi!(self, Z3_mk_unary_minus(a.0)),
-                Op::Abs(a) => ffi!(self, Z3_mk_abs(a.0)),
-                Op::ToReal(a) => ffi!(self, Z3_mk_int2real(a.0)),
-                Op::ToInt(a) => ffi!(self, Z3_mk_real2int(a.0)),
-                Op::IsInt(a) => ffi!(self, Z3_mk_is_int(a.0)),
-                Op::Ite(c, a, b) => ffi!(self, Z3_mk_ite(c.0, a.0, b.0)),
-                Op::Implies(a, b) => ffi!(self, Z3_mk_implies(a.0, b.0)),
-                Op::Xor(a, b) => ffi!(self, Z3_mk_xor(a.0, b.0)),
-                Op::Eq(a, b) => ffi!(self, Z3_mk_eq(a.0, b.0)),
-                // `Z3_mk_div` is `div` on integers and `/` on reals.
-                Op::IntDiv(a, b) | Op::Div(a, b) => ffi!(self, Z3_mk_div(a.0, b.0)),
-                Op::Mod(a, b) => ffi!(self, Z3_mk_mod(a.0, b.0)),
-                Op::Lt(a, b) => ffi!(self, Z3_mk_lt(a.0, b.0)),
-                Op::Le(a, b) => ffi!(self, Z3_mk_le(a.0, b.0)),
-                Op::Gt(a, b) => ffi!(self, Z3_mk_gt(a.0, b.0)),
-                Op::Ge(a, b) => ffi!(self, Z3_mk_ge(a.0, b.0)),
-                Op::Extract(hi, lo, a) => ffi!(self, Z3_mk_extract(hi, lo, a.0)),
-                Op::IntToBv(n, a) => ffi!(self, Z3_mk_int2bv(n, a.0)),
-                Op::ZeroExtend(n, a) => ffi!(self, Z3_mk_zero_ext(n, a.0)),
-                Op::SignExtend(n, a) => ffi!(self, Z3_mk_sign_ext(n, a.0)),
-                Op::Repeat(n, a) => ffi!(self, Z3_mk_repeat(n, a.0)),
-                Op::RotateLeft(n, a) => ffi!(self, Z3_mk_rotate_left(n, a.0)),
-                Op::RotateRight(n, a) => ffi!(self, Z3_mk_rotate_right(n, a.0)),
-                Op::BvNot(a) => ffi!(self, Z3_mk_bvnot(a.0)),
-                Op::BvNeg(a) => ffi!(self, Z3_mk_bvneg(a.0)),
-                Op::BvToNat(a) => ffi!(self, Z3_mk_bv2int(a.0, false)),
-                Op::Concat(a, b) => ffi!(self, Z3_mk_concat(a.0, b.0)),
-                Op::BvAnd(a, b) => ffi!(self, Z3_mk_bvand(a.0, b.0)),
-                Op::BvOr(a, b) => ffi!(self, Z3_mk_bvor(a.0, b.0)),
-                Op::BvXor(a, b) => ffi!(self, Z3_mk_bvxor(a.0, b.0)),
-                Op::BvAdd(a, b) => ffi!(self, Z3_mk_bvadd(a.0, b.0)),
-                Op::BvSub(a, b) => ffi!(self, Z3_mk_bvsub(a.0, b.0)),
-                Op::BvMul(a, b) => ffi!(self, Z3_mk_bvmul(a.0, b.0)),
-                Op::BvUdiv(a, b) => ffi!(self, Z3_mk_bvudiv(a.0, b.0)),
-                Op::BvUrem(a, b) => ffi!(self, Z3_mk_bvurem(a.0, b.0)),
-                Op::BvSdiv(a, b) => ffi!(self, Z3_mk_bvsdiv(a.0, b.0)),
-                Op::BvSrem(a, b) => ffi!(self, Z3_mk_bvsrem(a.0, b.0)),
-                Op::BvSmod(a, b) => ffi!(self, Z3_mk_bvsmod(a.0, b.0)),
-                Op::BvShl(a, b) => ffi!(self, Z3_mk_bvshl(a.0, b.0)),
-                Op::BvLshr(a, b) => ffi!(self, Z3_mk_bvlshr(a.0, b.0)),
-                Op::BvAshr(a, b) => ffi!(self, Z3_mk_bvashr(a.0, b.0)),
-                Op::BvUlt(a, b) => ffi!(self, Z3_mk_bvult(a.0, b.0)),
-                Op::BvUle(a, b) => ffi!(self, Z3_mk_bvule(a.0, b.0)),
-                Op::BvUgt(a, b) => ffi!(self, Z3_mk_bvugt(a.0, b.0)),
-                Op::BvUge(a, b) => ffi!(self, Z3_mk_bvuge(a.0, b.0)),
-                Op::BvSlt(a, b) => ffi!(self, Z3_mk_bvslt(a.0, b.0)),
-                Op::BvSle(a, b) => ffi!(self, Z3_mk_bvsle(a.0, b.0)),
-                Op::BvSgt(a, b) => ffi!(self, Z3_mk_bvsgt(a.0, b.0)),
-                Op::BvSge(a, b) => ffi!(self, Z3_mk_bvsge(a.0, b.0)),
-                Op::Select(a, i) => ffi!(self, Z3_mk_select(a.0, i.0)),
-                Op::Store(a, i, v) => ffi!(self, Z3_mk_store(a.0, i.0, v.0)),
-                Op::ConstArray(s, v) => return self.const_array(s, v),
-                Op::SetEmpty(s) => return self.empty_set(s),
-                Op::SetSingleton(s, x) => {
-                    let empty = self.empty_set(s)?;
-                    ffi!(self, Z3_mk_set_add(empty.0, x.0))
-                }
-                Op::SetUnion(a, b) => nary(Z3_mk_set_union, &[a, b]),
-                Op::SetInter(a, b) => nary(Z3_mk_set_intersect, &[a, b]),
-                Op::SetMinus(a, b) => ffi!(self, Z3_mk_set_difference(a.0, b.0)),
-                Op::SetMember(x, s) => ffi!(self, Z3_mk_set_member(x.0, s.0)),
-                Op::SetSubset(a, b) => ffi!(self, Z3_mk_set_subset(a.0, b.0)),
-                Op::StrLen(s) => ffi!(self, Z3_mk_seq_length(s.0)),
-                Op::StrConcat(s, t) => nary(Z3_mk_seq_concat, &[s, t]),
-                Op::StrAt(s, i) => ffi!(self, Z3_mk_seq_at(s.0, i.0)),
-                Op::StrSubstr(s, i, n) => ffi!(self, Z3_mk_seq_extract(s.0, i.0, n.0)),
-                Op::StrPrefixOf(s, t) => ffi!(self, Z3_mk_seq_prefix(s.0, t.0)),
-                Op::StrSuffixOf(s, t) => ffi!(self, Z3_mk_seq_suffix(s.0, t.0)),
-                Op::StrContains(s, t) => ffi!(self, Z3_mk_seq_contains(s.0, t.0)),
-                Op::StrIndexOf(s, t, i) => ffi!(self, Z3_mk_seq_index(s.0, t.0, i.0)),
-                Op::StrReplace(s, t, u) => ffi!(self, Z3_mk_seq_replace(s.0, t.0, u.0)),
-                Op::StrLt(s, t) => ffi!(self, Z3_mk_str_lt(s.0, t.0)),
-                Op::StrLe(s, t) => ffi!(self, Z3_mk_str_le(s.0, t.0)),
-                Op::StrToInt(s) => ffi!(self, Z3_mk_str_to_int(s.0)),
-                Op::StrFromInt(n) => ffi!(self, Z3_mk_int_to_str(n.0)),
-            },
-            id,
-        )
+        self.term(match op {
+            Op::And([]) | Op::Distinct([] | [_]) => ffi!(self, Z3_mk_true()),
+            Op::Or([]) => ffi!(self, Z3_mk_false()),
+            Op::And(ts) => nary(Z3_mk_and, ts),
+            Op::Or(ts) => nary(Z3_mk_or, ts),
+            Op::Distinct(ts) => nary(Z3_mk_distinct, ts),
+            Op::Add(a, b) => nary(Z3_mk_add, &[a, b]),
+            Op::Sub(a, b) => nary(Z3_mk_sub, &[a, b]),
+            Op::Mul(a, b) => nary(Z3_mk_mul, &[a, b]),
+            Op::Not(a) => ffi!(self, Z3_mk_not(a.0)),
+            Op::Neg(a) => ffi!(self, Z3_mk_unary_minus(a.0)),
+            Op::Abs(a) => ffi!(self, Z3_mk_abs(a.0)),
+            Op::ToReal(a) => ffi!(self, Z3_mk_int2real(a.0)),
+            Op::ToInt(a) => ffi!(self, Z3_mk_real2int(a.0)),
+            Op::IsInt(a) => ffi!(self, Z3_mk_is_int(a.0)),
+            Op::Ite(c, a, b) => ffi!(self, Z3_mk_ite(c.0, a.0, b.0)),
+            Op::Implies(a, b) => ffi!(self, Z3_mk_implies(a.0, b.0)),
+            Op::Xor(a, b) => ffi!(self, Z3_mk_xor(a.0, b.0)),
+            Op::Eq(a, b) => ffi!(self, Z3_mk_eq(a.0, b.0)),
+            // `Z3_mk_div` is `div` on integers and `/` on reals.
+            Op::IntDiv(a, b) | Op::Div(a, b) => ffi!(self, Z3_mk_div(a.0, b.0)),
+            Op::Mod(a, b) => ffi!(self, Z3_mk_mod(a.0, b.0)),
+            Op::Lt(a, b) => ffi!(self, Z3_mk_lt(a.0, b.0)),
+            Op::Le(a, b) => ffi!(self, Z3_mk_le(a.0, b.0)),
+            Op::Gt(a, b) => ffi!(self, Z3_mk_gt(a.0, b.0)),
+            Op::Ge(a, b) => ffi!(self, Z3_mk_ge(a.0, b.0)),
+            Op::Extract(hi, lo, a) => ffi!(self, Z3_mk_extract(hi, lo, a.0)),
+            Op::IntToBv(n, a) => ffi!(self, Z3_mk_int2bv(n, a.0)),
+            Op::ZeroExtend(n, a) => ffi!(self, Z3_mk_zero_ext(n, a.0)),
+            Op::SignExtend(n, a) => ffi!(self, Z3_mk_sign_ext(n, a.0)),
+            Op::Repeat(n, a) => ffi!(self, Z3_mk_repeat(n, a.0)),
+            Op::RotateLeft(n, a) => ffi!(self, Z3_mk_rotate_left(n, a.0)),
+            Op::RotateRight(n, a) => ffi!(self, Z3_mk_rotate_right(n, a.0)),
+            Op::BvNot(a) => ffi!(self, Z3_mk_bvnot(a.0)),
+            Op::BvNeg(a) => ffi!(self, Z3_mk_bvneg(a.0)),
+            Op::BvToNat(a) => ffi!(self, Z3_mk_bv2int(a.0, false)),
+            Op::Concat(a, b) => ffi!(self, Z3_mk_concat(a.0, b.0)),
+            Op::BvAnd(a, b) => ffi!(self, Z3_mk_bvand(a.0, b.0)),
+            Op::BvOr(a, b) => ffi!(self, Z3_mk_bvor(a.0, b.0)),
+            Op::BvXor(a, b) => ffi!(self, Z3_mk_bvxor(a.0, b.0)),
+            Op::BvAdd(a, b) => ffi!(self, Z3_mk_bvadd(a.0, b.0)),
+            Op::BvSub(a, b) => ffi!(self, Z3_mk_bvsub(a.0, b.0)),
+            Op::BvMul(a, b) => ffi!(self, Z3_mk_bvmul(a.0, b.0)),
+            Op::BvUdiv(a, b) => ffi!(self, Z3_mk_bvudiv(a.0, b.0)),
+            Op::BvUrem(a, b) => ffi!(self, Z3_mk_bvurem(a.0, b.0)),
+            Op::BvSdiv(a, b) => ffi!(self, Z3_mk_bvsdiv(a.0, b.0)),
+            Op::BvSrem(a, b) => ffi!(self, Z3_mk_bvsrem(a.0, b.0)),
+            Op::BvSmod(a, b) => ffi!(self, Z3_mk_bvsmod(a.0, b.0)),
+            Op::BvShl(a, b) => ffi!(self, Z3_mk_bvshl(a.0, b.0)),
+            Op::BvLshr(a, b) => ffi!(self, Z3_mk_bvlshr(a.0, b.0)),
+            Op::BvAshr(a, b) => ffi!(self, Z3_mk_bvashr(a.0, b.0)),
+            Op::BvUlt(a, b) => ffi!(self, Z3_mk_bvult(a.0, b.0)),
+            Op::BvUle(a, b) => ffi!(self, Z3_mk_bvule(a.0, b.0)),
+            Op::BvUgt(a, b) => ffi!(self, Z3_mk_bvugt(a.0, b.0)),
+            Op::BvUge(a, b) => ffi!(self, Z3_mk_bvuge(a.0, b.0)),
+            Op::BvSlt(a, b) => ffi!(self, Z3_mk_bvslt(a.0, b.0)),
+            Op::BvSle(a, b) => ffi!(self, Z3_mk_bvsle(a.0, b.0)),
+            Op::BvSgt(a, b) => ffi!(self, Z3_mk_bvsgt(a.0, b.0)),
+            Op::BvSge(a, b) => ffi!(self, Z3_mk_bvsge(a.0, b.0)),
+            Op::Select(a, i) => ffi!(self, Z3_mk_select(a.0, i.0)),
+            Op::Store(a, i, v) => ffi!(self, Z3_mk_store(a.0, i.0, v.0)),
+            Op::ConstArray(s, v) => return self.const_array(s, v),
+            Op::SetEmpty(s) => return self.empty_set(s),
+            Op::SetSingleton(s, x) => {
+                let empty = self.empty_set(s)?;
+                ffi!(self, Z3_mk_set_add(empty.0, x.0))
+            }
+            Op::SetUnion(a, b) => nary(Z3_mk_set_union, &[a, b]),
+            Op::SetInter(a, b) => nary(Z3_mk_set_intersect, &[a, b]),
+            Op::SetMinus(a, b) => ffi!(self, Z3_mk_set_difference(a.0, b.0)),
+            Op::SetMember(x, s) => ffi!(self, Z3_mk_set_member(x.0, s.0)),
+            Op::SetSubset(a, b) => ffi!(self, Z3_mk_set_subset(a.0, b.0)),
+            Op::StrLen(s) => ffi!(self, Z3_mk_seq_length(s.0)),
+            Op::StrConcat(s, t) => nary(Z3_mk_seq_concat, &[s, t]),
+            Op::StrAt(s, i) => ffi!(self, Z3_mk_seq_at(s.0, i.0)),
+            Op::StrSubstr(s, i, n) => ffi!(self, Z3_mk_seq_extract(s.0, i.0, n.0)),
+            Op::StrPrefixOf(s, t) => ffi!(self, Z3_mk_seq_prefix(s.0, t.0)),
+            Op::StrSuffixOf(s, t) => ffi!(self, Z3_mk_seq_suffix(s.0, t.0)),
+            Op::StrContains(s, t) => ffi!(self, Z3_mk_seq_contains(s.0, t.0)),
+            Op::StrIndexOf(s, t, i) => ffi!(self, Z3_mk_seq_index(s.0, t.0, i.0)),
+            Op::StrReplace(s, t, u) => ffi!(self, Z3_mk_seq_replace(s.0, t.0, u.0)),
+            Op::StrLt(s, t) => ffi!(self, Z3_mk_str_lt(s.0, t.0)),
+            Op::StrLe(s, t) => ffi!(self, Z3_mk_str_le(s.0, t.0)),
+            Op::StrToInt(s) => ffi!(self, Z3_mk_str_to_int(s.0)),
+            Op::StrFromInt(n) => ffi!(self, Z3_mk_int_to_str(n.0)),
+        })
     }
 
     /// Applies a selector as the selector of its argument's sort. z3 5.4.1 instantiates a selector of a parametric
@@ -757,23 +692,19 @@ impl<'id> SmtContext for Z3Cx<'id> {
         self.term(ffi!(self, Z3_mk_app(tester, 1, &t.0)))
     }
 
-    /// Binds the z3 constant of each variable, as [`declare_const`](SmtContext::declare_const) makes it. The
-    /// variables are forgotten once the quantifier is built.
+    /// Binds a fresh z3 constant for each variable.
     fn quant<E: From<Error>>(
         &mut self,
         q: Quantifier,
-        vars: &[(&str, u32, FieldSort<Self>)],
-        body: impl FnOnce(&mut Self, &[Self::Const]) -> Result<(Z3Term<'id>, Vec<Vec<Z3Term<'id>>>), E>,
+        vars: &[(&str, Self::Sort)],
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<(Z3Term<'id>, Vec<Vec<Z3Term<'id>>>), E>,
     ) -> Result<Z3Term<'id>, E> {
-        let start = self.consts.len();
         let mut consts = Vec::new();
-        for (hint, params, sort) in vars {
-            consts.push(self.push_const(hint, *params, sort)?);
+        for &(hint, sort) in vars {
+            consts.push(self.mk_const(hint, sort)?);
         }
-        let built = body(self, &consts)
-            .and_then(|(body, patterns)| Ok(self.quantifier(q, &consts, body, &patterns)?));
-        self.consts.truncate(start);
-        built
+        let (body, patterns) = body(self, &consts)?;
+        Ok(self.quantifier(q, &consts, body, &patterns)?)
     }
 }
 
@@ -792,9 +723,7 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{
-        answers, assert_problem, check_ctor_params, check_problem, check_solver, constant, hard,
-    };
+    use crate::test_util::{answers, assert_problem, check_problem, check_solver, hard};
     use crate::{Dialect, FieldSort, SatResult, Solver};
 
     /// Runs `f` on a new solver, with a timeout of 2s per check.
@@ -831,11 +760,6 @@ mod tests {
         with_solver(|s| check_solver(s));
     }
 
-    #[test]
-    fn ctor_params() {
-        with_solver(|s| check_ctor_params(s));
-    }
-
     /// A selector of a parametric datatype gives the same term each time it is applied to an instance, and the
     /// solver proves `snd a => snd a`. Applying the selector z3 makes with the datatype gave a different term the
     /// second time (see [`Z3Cx::app`]).
@@ -856,114 +780,13 @@ mod tests {
             let int = cx.int_sort().unwrap();
             let boolean = cx.bool_sort().unwrap();
             let inst = cx.app_sort(pair, &[int, boolean]).unwrap();
-            let a = constant(cx, "a", inst).unwrap();
+            let a = cx.declare_const("a", inst).unwrap();
             let t1 = cx.app(snd, &[a]).unwrap();
             let t2 = cx.app(snd, &[a]).unwrap();
             assert_eq!(t1, t2);
             let valid = cx.implies(t1, t2).unwrap();
             let goal = cx.not(valid).unwrap();
             assert_eq!(s.check_assuming(&[goal]).unwrap(), SatResult::Unsat);
-        });
-    }
-
-    /// A polymorphic function is one value at all its instances, and each instance applies at its own sort; a
-    /// polymorphic constant of another sort is one value too, whose instances are functions of it, and a quantifier
-    /// binds a polymorphic variable once.
-    #[test]
-    fn polymorphic_constants() {
-        with_solver(|s| {
-            let cx = s.cx();
-            let id = FieldSort::func(FieldSort::param(0), FieldSort::param(0));
-            let f = cx.declare_const("f", 1, id.clone()).unwrap();
-            let g = cx.declare_const("g", 1, id.clone()).unwrap();
-            let int = cx.int_sort().unwrap();
-            let boolean = cx.bool_sort().unwrap();
-            let int_int = cx.func_sort(int, int).unwrap();
-            let bool_bool = cx.func_sort(boolean, boolean).unwrap();
-            let f_int = cx.instance(f, int_int).unwrap();
-            let f_bool = cx.instance(f, bool_bool).unwrap();
-            let g_int = cx.instance(g, int_int).unwrap();
-            let g_bool = cx.instance(g, bool_bool).unwrap();
-            assert_ne!(f_int, f_bool);
-            let one = cx.lit(Lit::int(1)).unwrap();
-            assert!(cx.apply(f_bool, &[one]).is_err());
-            // `f[Int] = g[Int]` implies `f[Bool] true = g[Bool] true`.
-            let tt = cx.lit(Lit::bool(true)).unwrap();
-            let same = cx.eq(f_int, g_int).unwrap();
-            let fb = cx.apply(f_bool, &[tt]).unwrap();
-            let gb = cx.apply(g_bool, &[tt]).unwrap();
-            let goal = cx.eq(fb, gb).unwrap();
-            let not_goal = cx.not(goal).unwrap();
-            assert_eq!(
-                s.check_assuming(&[same, not_goal]).unwrap(),
-                SatResult::Unsat
-            );
-            // `exists h. h[Int] 1 = 2` over a polymorphic `h`.
-            let cx = s.cx();
-            let two = cx.lit(Lit::int(2)).unwrap();
-            let vars = [("h", 1, id)];
-            let t = cx
-                .quant::<Error>(Quantifier::Exists, &vars, |cx, hs| {
-                    let h = cx.instance(hs[0], int_int)?;
-                    let h1 = cx.apply(h, &[one])?;
-                    Ok((cx.eq(h1, two)?, vec![]))
-                })
-                .unwrap();
-            assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Sat);
-            // A polymorphic constant of another sort.
-            let cx = s.cx();
-            let arr = FieldSort::array(FieldSort::Int, FieldSort::param(0));
-            let c = cx.declare_const("c", 1, arr.clone()).unwrap();
-            let e = cx.declare_const("e", 1, arr.clone()).unwrap();
-            let arr_int = cx.array_sort(int, int).unwrap();
-            let arr_bool = cx.array_sort(int, boolean).unwrap();
-            let c_int = cx.instance(c, arr_int).unwrap();
-            assert_eq!(c_int, cx.instance(c, arr_int).unwrap());
-            assert_ne!(c_int, cx.instance(c, arr_bool).unwrap());
-            // Equal values are equal at every instance.
-            let zero = cx.lit(Lit::int(0)).unwrap();
-            let c_value = cx.value(c).unwrap();
-            let e_value = cx.value(e).unwrap();
-            let same = cx.eq(c_value, e_value).unwrap();
-            let c_bool = cx.instance(c, arr_bool).unwrap();
-            let e_bool = cx.instance(e, arr_bool).unwrap();
-            let c0 = cx.op(Op::Select(c_bool, zero)).unwrap();
-            let e0 = cx.op(Op::Select(e_bool, zero)).unwrap();
-            let goal = cx.eq(c0, e0).unwrap();
-            let not_goal = cx.not(goal).unwrap();
-            assert_eq!(
-                s.check_assuming(&[same, not_goal]).unwrap(),
-                SatResult::Unsat
-            );
-            // Of the sort parameter 0, equal at a function sort but not at `Int`: only the instances are equated.
-            let cx = s.cx();
-            let x = cx.declare_const("x", 1, FieldSort::param(0)).unwrap();
-            let y = cx.declare_const("y", 1, FieldSort::param(0)).unwrap();
-            let x_f = cx.instance(x, int_int).unwrap();
-            let y_f = cx.instance(y, int_int).unwrap();
-            let x_f1 = cx.apply(x_f, &[one]).unwrap();
-            assert_eq!(cx.sort_of(x_f1).unwrap(), int);
-            let same_f = cx.eq(x_f, y_f).unwrap();
-            let x_int = cx.instance(x, int).unwrap();
-            let y_int = cx.instance(y, int).unwrap();
-            let same_int = cx.eq(x_int, y_int).unwrap();
-            let differ = cx.not(same_int).unwrap();
-            assert_eq!(s.check_assuming(&[same_f, differ]).unwrap(), SatResult::Sat);
-            // `exists d. d[Int][0] = 1 and d[Bool][0]`, over a polymorphic `d`, binds it once.
-            let cx = s.cx();
-            let vars = [("d", 1, arr)];
-            let t = cx
-                .quant::<Error>(Quantifier::Exists, &vars, |cx, ds| {
-                    let d_int = cx.instance(ds[0], arr_int)?;
-                    let d_bool = cx.instance(ds[0], arr_bool)?;
-                    let at_int = cx.op(Op::Select(d_int, zero))?;
-                    let at_int = cx.eq(at_int, one)?;
-                    let at_bool = cx.op(Op::Select(d_bool, zero))?;
-                    Ok((cx.and(&[at_int, at_bool])?, vec![]))
-                })
-                .unwrap();
-            assert_eq!(ffi!(cx, Z3_get_quantifier_num_bound(t.0)), 1);
-            assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Sat);
         });
     }
 
@@ -981,15 +804,12 @@ mod tests {
     fn errors() {
         Z3Cx::with(|mut a| {
             let int = a.int_sort().unwrap();
-            let int_int = a.func_sort(int, int).unwrap();
-            let f = a.declare_const("f", 0, FieldSort::Sort(int_int)).unwrap();
+            let f = a.declare_fun("f", &[int], int).unwrap();
             let obj_ctor = a.declare_sort("Obj", 0).unwrap();
             let obj = a.app_sort(obj_ctor, &[]).unwrap();
-            let o = constant(&mut a, "o", obj).unwrap();
-            let fv = a.instance(f, int_int).unwrap();
-            assert!(matches!(a.apply(fv, &[o]), Err(Error::Z3(_))));
-            assert!(matches!(a.apply(o, &[o]), Err(Error::Z3(_))));
-            assert_eq!(a.value(f).unwrap(), fv);
+            let o = a.declare_const("o", obj).unwrap();
+            assert!(matches!(a.app(f, &[o]), Err(Error::Z3(_))));
+            assert!(matches!(a.app(f, &[]), Err(Error::Z3(_))));
             // Ill-sorted `extract` and constant arrays.
             let x = a.lit(Lit::bitvec(1, 8).unwrap()).unwrap();
             for op in [

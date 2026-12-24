@@ -118,9 +118,8 @@ struct Scope<'e, C: SmtContext> {
     env: Option<&'e Env<Arena, C>>,
 }
 
-/// A variable of a quantifier, as [`SmtContext::quant`] takes it: its hint, its number of sort parameters, none, and
-/// its sort.
-type QuantVar<'b, C> = (&'b str, u32, FieldSort<C>);
+/// A variable of a quantifier, as [`SmtContext::quant`] takes it: its hint and its sort.
+type QuantVar<'b, C> = (&'b str, <C as SmtContext>::Sort);
 
 impl<C: SmtContext> Scope<'_, C> {
     /// Returns the scope of a closed body whose parameters are `locals`.
@@ -213,8 +212,8 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         for (g, global) in arena.globals() {
             if global.kind == GlobalKind::Constant {
                 let sort = self.binder_sort(global.sort, cx)?;
-                let c = cx.declare_const(global.name.as_str(), 0, FieldSort::Sort(sort))?;
-                self.consts.insert(g, cx.value(c)?);
+                let c = cx.declare_const(global.name.as_str(), sort)?;
+                self.consts.insert(g, c);
             }
         }
         Ok(())
@@ -223,9 +222,8 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
     /// Returns the assertion of `axiom`.
     fn axiom(&mut self, axiom: &Axiom, cx: &mut C) -> Result<C::Term, EncodeError> {
         let vars = self.quant_vars(&axiom.binders, &[], cx)?;
-        cx.quant(SmtQuantifier::Forall, &vars, |cx, cs| {
-            let locals = ground_vars(cs, cx)?;
-            let mut scope = Scope::closed(locals, Vec::new());
+        cx.quant(SmtQuantifier::Forall, &vars, |cx, vs| {
+            let mut scope = Scope::closed(vs.to_vec(), Vec::new());
             let body = self.encode_expr(axiom.body, &mut scope, cx)?;
             let mut patterns = Vec::new();
             for pattern in &axiom.patterns {
@@ -246,8 +244,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
         let mut vars = Vec::new();
         for b in binders {
             let sort = self.arena.substitute(b.sort, params);
-            let sort = FieldSort::Sort(self.encode_sort(sort, cx)?);
-            vars.push((b.name.as_str(), 0, sort));
+            vars.push((b.name.as_str(), self.encode_sort(sort, cx)?));
         }
         Ok(vars)
     }
@@ -537,9 +534,9 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                     Quantifier::Forall => SmtQuantifier::Forall,
                     Quantifier::Exists => SmtQuantifier::Exists,
                 };
-                cx.quant(q, &vars, |cx, cs| {
+                cx.quant(q, &vars, |cx, vs| {
                     let n = scope.locals.len();
-                    scope.locals.extend(ground_vars(cs, cx)?);
+                    scope.locals.extend(vs);
                     let body = self.encode_expr(ops[0], scope, cx);
                     scope.locals.truncate(n);
                     Ok::<_, EncodeError>((body?, vec![]))
@@ -806,12 +803,6 @@ fn set_sort<C: SmtContext>(sorts: Vec<C::Sort>, cx: &mut C) -> Result<C::Sort, E
 /// The width of a bitvector sort.
 fn bitvec_width(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).expect("elaboration makes bitvectors of at least one bit")
-}
-
-/// The terms of the variables `cs` of a quantifier.
-fn ground_vars<C: SmtContext>(cs: &[C::Const], cx: &mut C) -> Result<Vec<C::Term>, EncodeError> {
-    let terms = cs.iter().map(|&c| cx.value(c));
-    Ok(terms.collect::<smt::Result<_>>()?)
 }
 
 impl<C: SmtContext> core::Encoder<Arena, C> for ArenaEncoder<'_, C> {

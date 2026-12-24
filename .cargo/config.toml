@@ -5,5 +5,8 @@ xtask = "run --package xtask --"
 [env]
 # The z3 bindings link the libz3.a `cargo x z3` unpacks here. An exported variable takes precedence.
 Z3_LIBRARY_PATH_OVERRIDE = { value = "solvers/z3/lib", relative = true }
+# Without this, the bindings ask pkg-config for z3 first, and a system z3 it finds (an old one, on CI's Ubuntu) comes
+# before the path above.
+Z3_NO_PKG_CONFIG = "1"
 # The cvc5 bindings link the library `cargo x cvc5` unpacks here. An exported variable takes precedence.
 CVC5_LIB_DIR = { value = "solvers/cvc5/lib", relative = true }

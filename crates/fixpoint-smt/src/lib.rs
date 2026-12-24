@@ -22,15 +22,15 @@ mod test_util;
 #[allow(unsafe_code)]
 mod z3;
 
-pub use arena::{ConstId, DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
+pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
 #[cfg(feature = "cvc5-api")]
-pub use cvc5::{Cvc5Const, Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
+pub use cvc5::{Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
 pub use cx::{DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, Op, Quantifier, SmtContext};
 pub use print::Names;
 pub use process::{Dialect, ProcessConfig, ProcessSolver};
 pub use solver::{SatResult, Solver, Term};
 #[cfg(feature = "z3-api")]
-pub use z3::{Z3Const, Z3Cx, Z3Fun, Z3Solver, Z3Sort, Z3SortCtor, Z3Term};
+pub use z3::{Z3Cx, Z3Fun, Z3Solver, Z3Sort, Z3SortCtor, Z3Term};
 
 /// Errors of this crate.
 #[derive(Debug, thiserror::Error)]
@@ -65,9 +65,6 @@ pub enum Error {
     /// A declared sort applied to the wrong number of sorts: its name, its arity and the number of sorts.
     #[error("sort `{0}` takes {1} arguments, not {2}")]
     WrongArity(String, u32, usize),
-    /// [`SmtContext::apply`] of a term that isn't a function of a known sort, e.g. one taken out of an array.
-    #[error("application of a term that isn't a function of a known sort")]
-    NotAFunction,
     /// A bound variable used outside its binders.
     #[error("variable `{0}` is used outside its binder")]
     Unbound(String),

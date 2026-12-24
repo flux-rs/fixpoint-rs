@@ -40,7 +40,7 @@ pub use constraint::{
 pub use dep::Dep;
 pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
-pub use encode::{ConstSort, Encoder, Env};
+pub use encode::{Encoder, Env};
 pub use fix::{Assignment, CandId, solve};
 pub use partition::Partition;
 pub use qual::{Candidate, QualId, Qualifier, Subst, candidates};

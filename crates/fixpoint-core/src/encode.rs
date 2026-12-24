@@ -1,9 +1,11 @@
-//! Encoding into SMT: what the client provides ([`Encoder`]) and the constants of the variables in scope
-//! ([`Env`]).
+//! Encoding into SMT: what the client provides ([`Encoder`]) and the terms of the variables in scope ([`Env`]).
 //!
 //! The core never looks inside an expression and never substitutes into one. To encode an expression, it binds
-//! the expression's variables to the backend's constants in an [`Env`], and asks the client. Encoding the same
+//! the expression's variables to the backend's terms in an [`Env`], and asks the client. Encoding the same
 //! expression under another `Env` gives another instance of it.
+//!
+//! Every variable is one ground term, of the sort the client gives it. A client whose sorts are polymorphic, or
+//! of functions, chooses how to encode them, and how to use a variable at an instance.
 
 use std::fmt;
 
@@ -25,14 +27,11 @@ pub trait Encoder<L: Lang, C: SmtContext> {
     /// Returns a name for the SMT constant of `v`. It only makes transcripts readable.
     fn hint(&self, v: &L::Var) -> &str;
 
-    /// Describes the sort `s` of a binder, over the sort parameters it has, for the backend to declare or quantify
-    /// the binder's constant. The encoder computes the sort of each instance of a polymorphic variable it encodes
-    /// ([`Env::get`]).
-    fn sort(&mut self, s: &L::Sort, cx: &mut C) -> Result<ConstSort<C>, Self::Error>;
+    /// Encodes the sort `s` of a binder, for the backend to declare or quantify the binder's constant.
+    fn sort(&mut self, s: &L::Sort, cx: &mut C) -> Result<C::Sort, Self::Error>;
 
     /// Encodes the expression `e`, such as a guard, a concrete head or an argument of a kvar. Its variables get
-    /// their terms from `env`, at their instances. An argument of a kvar at a polymorphic sort is a value
-    /// ([`Env::value`]). A variable that `env` doesn't bind is an error.
+    /// their terms from `env`. A variable that `env` doesn't bind is an error.
     fn expr(&mut self, e: &L::Expr, env: &Env<L, C>, cx: &mut C) -> Result<C::Term, Self::Error>;
 
     /// Encodes the body of the qualifier `q`, as a candidate of a kvar applied at the instance `inst`, with its
@@ -49,17 +48,10 @@ pub trait Encoder<L: Lang, C: SmtContext> {
     ) -> Result<C::Term, Self::Error>;
 }
 
-/// The sort of a binder's constant: a sort over `params` sort parameters, none if it is ground.
-pub struct ConstSort<C: SmtContext> {
-    /// The number of sort parameters.
-    pub params: u32,
-    /// The sort, over the parameters `FieldSort::Param(n, ..)` for `n < params`.
-    pub sort: FieldSort<C>,
-}
-
-/// The backend's constant of each variable in scope: declared for a binder, or bound by the `exists` of a cube.
+/// The backend's term of each variable in scope: the constant declared for a binder, or the variable of the
+/// `exists` of a cube.
 pub struct Env<L: Lang, C: SmtContext> {
-    vars: FxHashMap<L::Var, C::Const>,
+    vars: FxHashMap<L::Var, C::Term>,
 }
 
 impl<L: Lang, C: SmtContext> Env<L, C> {
@@ -70,28 +62,9 @@ impl<L: Lang, C: SmtContext> Env<L, C> {
         }
     }
 
-    /// Returns the term of `v` at `sort`: its sort if it is ground, the sort of an instance of it if it is
-    /// polymorphic, which the client computes. Returns `None` if `v` isn't bound.
-    pub fn get(
-        &self,
-        v: &L::Var,
-        sort: C::Sort,
-        cx: &mut C,
-    ) -> fixpoint_smt::Result<Option<C::Term>> {
-        match self.vars.get(v) {
-            None => Ok(None),
-            Some(&c) => cx.instance(c, sort).map(Some),
-        }
-    }
-
-    /// Returns the term of `v` whatever its instances: for a polymorphic `v`, its value at its sort over its
-    /// parameters, as a polymorphic kvar argument is passed ([`SmtContext::value`]). Returns `None` if `v` isn't
-    /// bound.
-    pub fn value(&self, v: &L::Var, cx: &mut C) -> fixpoint_smt::Result<Option<C::Term>> {
-        match self.vars.get(v) {
-            None => Ok(None),
-            Some(&c) => cx.value(c).map(Some),
-        }
+    /// Returns the term of `v`, or `None` if `v` isn't bound.
+    pub fn get(&self, v: &L::Var) -> Option<C::Term> {
+        self.vars.get(v).copied()
     }
 
     /// Whether `v` is bound.
@@ -99,16 +72,16 @@ impl<L: Lang, C: SmtContext> Env<L, C> {
         self.vars.contains_key(v)
     }
 
-    /// Binds `v` to the backend's constant `c`. Returns the constant `v` was bound to before, if any, to give back
-    /// to [`restore`](Self::restore).
-    pub(crate) fn bind(&mut self, v: L::Var, c: C::Const) -> Option<C::Const> {
-        self.vars.insert(v, c)
+    /// Binds `v` to the term `t`. Returns the term `v` was bound to before, if any, to give back to
+    /// [`restore`](Self::restore).
+    pub(crate) fn bind(&mut self, v: L::Var, t: C::Term) -> Option<C::Term> {
+        self.vars.insert(v, t)
     }
 
     /// Binds `v` back to `old`, as [`bind`](Self::bind) returned it. If `old` is `None`, unbinds `v`.
-    pub(crate) fn restore(&mut self, v: &L::Var, old: Option<C::Const>) {
+    pub(crate) fn restore(&mut self, v: &L::Var, old: Option<C::Term>) {
         match old {
-            Some(c) => self.vars.insert(v.clone(), c),
+            Some(t) => self.vars.insert(v.clone(), t),
             None => self.vars.remove(v),
         };
     }
@@ -130,7 +103,7 @@ impl<L: Lang, C: SmtContext> fmt::Debug for Env<L, C> {
 /// and each eliminated kvar by its solution.
 ///
 /// Each binder gets one constant for the whole solve, declared in the backend the first time it is needed, at the sort
-/// the encoder gives it ([`Encoder::sort`]); the backend declares each instance it is used at. The variables of a
+/// the encoder gives it ([`Encoder::sort`]). The variables of a
 /// constraint are distinct, so a constant stays bound in the environment once declared, and a use of the variable
 /// outside the binder's scope can't happen.
 ///
@@ -169,8 +142,9 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
     ) -> Result<(), T::Error> {
         if !self.env.is_bound(&b.var) {
             let sort = encoder.sort(&b.sort, cx)?;
-            let c = cx.declare_const(encoder.hint(&b.var), sort.params, sort.sort)?;
-            self.env.bind(b.var.clone(), c);
+            let c = cx.declare_const(encoder.hint(&b.var), 0, FieldSort::Sort(sort))?;
+            let t = cx.value(c)?;
+            self.env.bind(b.var.clone(), t);
         }
         Ok(())
     }
@@ -218,8 +192,7 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
     }
 
     /// Encodes `cube` of an eliminated kvar applied to `args`: `exists` its binders, its guards and the equalities
-    /// between its head's arguments and `args`. An equality between equal terms is left out. A polymorphic argument
-    /// is a value ([`SmtContext::value`]), so its equality holds at every instance.
+    /// between its head's arguments and `args`. An equality between equal terms is left out.
     fn cube<T: Encoder<L, C>>(
         &mut self,
         cube: &Cube<'_, L>,
@@ -235,12 +208,16 @@ impl<'a, L: Lang, C: SmtContext> Hyps<'a, L, C> {
             sorts.push(encoder.sort(&b.sort, cx)?);
         }
         let vars: Vec<(&str, u32, FieldSort<C>)> = (hints.iter().zip(sorts))
-            .map(|(h, s)| (h.as_str(), s.params, s.sort))
+            .map(|(h, s)| (h.as_str(), 0, FieldSort::Sort(s)))
             .collect();
         cx.quant(Quantifier::Exists, &vars, |cx, cs| {
+            let mut terms = Vec::new();
+            for &c in cs {
+                terms.push(cx.value(c)?);
+            }
             let mut olds = Vec::new();
-            for (b, &c) in cube.exists.iter().zip(cs) {
-                olds.push(self.env.bind(b.var.clone(), c));
+            for (b, t) in cube.exists.iter().zip(terms) {
+                olds.push(self.env.bind(b.var.clone(), t));
             }
             let body = self.cube_body(cube, args, assignment, encoder, cx);
             for (b, old) in cube.exists.iter().zip(olds).rev() {

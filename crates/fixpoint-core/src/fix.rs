@@ -10,9 +10,14 @@
 //! *rank*, then in tree order. The rank orders the strongly connected components of the graph on cut kvars where
 //! `κ` has an edge to the kvar of each head that reads `κ`: a kvar comes after the kvars it reads.
 //!
-//! A cursor on the tree keeps the hypotheses of the head weakened last asserted, and moves to the next head through
-//! their *reusable point*: the deepest node on both paths whose hypotheses no weakening since has made stale
-//! ([`cursor`]). The next weakening asserts only those below it.
+//! A [`Weakener`] keeps the hypotheses of the head weakened last asserted, so that the next weakening asserts only
+//! those that aren't asserted already. Its *cursor* stands at a node of the tree, and the solver holds the hypotheses
+//! of the path from the root down to it: the binders declared, and one solver scope for each implication, with its
+//! guards asserted. A step of the path, an implication, is *current* while none of the cut kvars its guards read has
+//! been weakened since they were asserted. The *reusable point* of a node is the deepest step of the cursor's path
+//! that is on the node's path and current, with every step above it. To move to a node, the cursor climbs up to its
+//! reusable point, closing the scopes below it, and descends from there to the node, opening a scope for each
+//! implication on the way.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -24,13 +29,12 @@ use fixpoint_smt::{SatResult, SmtContext, Solver};
 use crate::encode::{Encoder, Hyps};
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
-use crate::{AcyclicSolutions, Constraint, Dep, HeadId, KVarId, Lang, Partition, Pred};
+use crate::{
+    AcyclicSolutions, Constraint, CstrId, Dep, HeadId, KVarId, Lang, NodeKind, Partition, Pred,
+};
 
-mod cursor;
 #[cfg(test)]
 mod tests;
-
-use cursor::Cursor;
 
 newtype_index! {
     /// A candidate of a cut kvar, by its position among the kvar's candidates.
@@ -141,74 +145,197 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     encoder: &mut T,
 ) -> Result<Assignment<L>, T::Error> {
     let _t = timer(Level::Phase, "solve");
-    let mut assignment = Assignment::new(lang, cstr, partition, quals, higher_order);
-    let mut hyps = Hyps::new(quals, solutions);
-    let reads = Reads::new(cstr, dep, partition);
-    let mut cursor = Cursor::new(&reads, partition);
-    iterate(cstr, &reads, &mut assignment, |h, assignment| {
-        weaken(cstr, h, assignment, &mut hyps, &mut cursor, solver, encoder)
-    })?;
-    cursor.move_to_root(solver)?;
-    Ok(assignment)
+    let mut weakener = Weakener::new(
+        lang,
+        cstr,
+        dep,
+        partition,
+        quals,
+        higher_order,
+        solutions,
+        solver,
+        encoder,
+    );
+    weakener.iterate()?;
+    weakener.move_to_root()?;
+    Ok(weakener.assignment)
 }
 
-/// Returns the alive candidates of the kvar of `h`, a head of a cut kvar, that the hypotheses of `h` don't imply.
-/// Moves `cursor` to `h`, and asks about each candidate in turn.
-fn weaken<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
-    cstr: &Constraint<L>,
-    h: HeadId,
-    assignment: &Assignment<L>,
-    hyps: &mut Hyps<'_, L, S::Cx>,
-    cursor: &mut Cursor<'_>,
-    solver: &mut S,
-    encoder: &mut T,
-) -> Result<Vec<CandId>, T::Error> {
-    let _t = timer(Level::Detail, "weaken");
-    let head = cstr.head(h);
-    let Pred::KVar(app) = &head.pred else {
-        unreachable!("only heads of cut kvars are weakened")
-    };
-    cursor.move_to(cstr, head.node, assignment, hyps, solver, encoder)?;
-    let mut args = Vec::new();
-    for e in &app.args {
-        args.push(encoder.expr(e, hyps.env(), solver.cx())?);
-    }
-    let mut drop = Vec::new();
-    for (c, cand) in assignment.alive(app.kvar) {
-        let t = hyps.candidate(cand, &args, &app.inst, encoder, solver.cx())?;
-        let not_t = solver.cx().not(t)?;
-        let result = time(Level::Detail, "check-sat", || {
-            solver.check_assuming(&[not_t])
-        })?;
-        if result != SatResult::Unsat {
-            drop.push(c);
+/// Weakens the assignment of the cut kvars until every head of one holds: the assignment, the constraint, how to
+/// encode its hypotheses, the solver, and the cursor, the node of the tree whose path's hypotheses the solver holds.
+struct Weakener<'a, L: Lang, S: Solver, T> {
+    assignment: Assignment<L>,
+    cstr: &'a Constraint<L>,
+    partition: &'a Partition,
+    reads: Reads,
+    hyps: Hyps<'a, L, S::Cx>,
+    solver: &'a mut S,
+    encoder: &'a mut T,
+    /// The cursor: the steps from the root down to it, outermost first.
+    path: Vec<Step>,
+}
+
+/// A step of the cursor's path: an implication, whose guards are asserted in a solver scope of its own.
+struct Step {
+    node: CstrId,
+    /// The cut kvars its guards read, with their versions when the guards were asserted.
+    kvar_versions: Vec<(KVarId, u32)>,
+}
+
+impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
+    /// A weakener of the heads of `cstr`, with every candidate alive and the cursor at the root, in `solver`, which
+    /// has no scope open. The candidates are made from `quals`, with function-sorted arguments only if
+    /// `higher_order` is set, and each eliminated kvar is its solution in `solutions`, made from `partition`.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        lang: &L,
+        cstr: &'a Constraint<L>,
+        dep: &Dep,
+        partition: &'a Partition,
+        quals: &'a [L::Qual],
+        higher_order: bool,
+        solutions: &'a AcyclicSolutions<'a, L>,
+        solver: &'a mut S,
+        encoder: &'a mut T,
+    ) -> Self {
+        Weakener {
+            assignment: Assignment::new(lang, cstr, partition, quals, higher_order),
+            cstr,
+            partition,
+            reads: Reads::new(cstr, dep, partition),
+            hyps: Hyps::new(quals, solutions),
+            solver,
+            encoder,
+            path: Vec::new(),
         }
     }
-    Ok(drop)
-}
 
-/// Weakens `assignment` until every head of a cut kvar of `cstr`, which reads the cut kvars as `reads` says, holds.
-/// `weaken` decides which alive candidates of a head's kvar its hypotheses don't imply.
-fn iterate<L: Lang, E>(
-    cstr: &Constraint<L>,
-    reads: &Reads,
-    assignment: &mut Assignment<L>,
-    mut weaken: impl FnMut(HeadId, &Assignment<L>) -> Result<Vec<CandId>, E>,
-) -> Result<(), E> {
-    let mut worklist = Worklist::new(cstr.heads().len());
-    for &h in &reads.cut_heads {
-        worklist.push(h, reads.rank[reads.kvar(cstr, h)]);
-    }
-    while let Some(h) = worklist.pop() {
-        let k = reads.kvar(cstr, h);
-        let drop = weaken(h, assignment)?;
-        if assignment.weaken(k, &drop) {
-            for &r in &reads.readers[k] {
-                worklist.push(r, reads.rank[reads.kvar(cstr, r)]);
+    /// Weakens the assignment until every head of a cut kvar holds.
+    fn iterate(&mut self) -> Result<(), T::Error> {
+        let cstr = self.cstr;
+        let mut worklist = Worklist::new(cstr.heads().len());
+        for &h in &self.reads.cut_heads {
+            worklist.push(h, self.reads.rank[self.reads.kvar(cstr, h)]);
+        }
+        while let Some(h) = worklist.pop() {
+            let k = self.reads.kvar(cstr, h);
+            let drop = self.weaken(h)?;
+            if self.assignment.weaken(k, &drop) {
+                for &r in &self.reads.readers[k] {
+                    worklist.push(r, self.reads.rank[self.reads.kvar(cstr, r)]);
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    /// Returns the alive candidates of the kvar of `h`, a head of a cut kvar, that the hypotheses of `h` don't
+    /// imply. Moves the cursor to `h`, and asks about each candidate in turn.
+    fn weaken(&mut self, h: HeadId) -> Result<Vec<CandId>, T::Error> {
+        let _t = timer(Level::Detail, "weaken");
+        let head = self.cstr.head(h);
+        let Pred::KVar(app) = &head.pred else {
+            unreachable!("only heads of cut kvars are weakened")
+        };
+        self.move_to(head.node)?;
+        let mut args = Vec::new();
+        for e in &app.args {
+            args.push(self.encoder.expr(e, self.hyps.env(), self.solver.cx())?);
+        }
+        let mut drop = Vec::new();
+        for (c, cand) in self.assignment.alive(app.kvar) {
+            let t = self
+                .hyps
+                .candidate(cand, &args, &app.inst, self.encoder, self.solver.cx())?;
+            let not_t = self.solver.cx().not(t)?;
+            let result = time(Level::Detail, "check-sat", || {
+                self.solver.check_assuming(&[not_t])
+            })?;
+            if result != SatResult::Unsat {
+                drop.push(c);
+            }
+        }
+        Ok(drop)
+    }
+
+    /// Moves the cursor to `node`, with the hypotheses of its path as the assignment solves the cut kvars: declares
+    /// the binders above it, climbs up to its reusable point, and descends from there.
+    fn move_to(&mut self, node: CstrId) -> Result<(), T::Error> {
+        let cstr = self.cstr;
+        let mut path: Vec<CstrId> = cstr.ancestors(node).skip(1).collect();
+        path.reverse();
+        let mut implications = Vec::new();
+        for n in path {
+            match cstr.kind(n) {
+                NodeKind::Forall { binder, .. } => {
+                    let b = cstr.binder(*binder);
+                    self.hyps.bind(b, self.encoder, self.solver.cx())?
+                }
+                NodeKind::Implies { guards, .. } => implications.push((n, &guards[..])),
+                NodeKind::Head(_) | NodeKind::And(_) => {}
+            }
+        }
+        let kept = self.reusable_point(&implications);
+        self.climb_to(kept)?;
+        for &(n, guards) in &implications[kept..] {
+            self.descend(n, guards)?;
+        }
+        Ok(())
+    }
+
+    /// Moves the cursor back to the root, closing every scope.
+    fn move_to_root(&mut self) -> fixpoint_smt::Result<()> {
+        self.climb_to(0)
+    }
+
+    /// Returns the depth of the reusable point of a node whose path has the implications `implications`, outermost
+    /// first, with their guards: how many steps of the cursor's path, from the outermost, are theirs and current.
+    fn reusable_point(&self, implications: &[(CstrId, &[Pred<L>])]) -> usize {
+        self.path
+            .iter()
+            .zip(implications)
+            .take_while(|&(step, &(n, _))| step.node == n && step.is_current(&self.assignment))
+            .count()
+    }
+
+    /// Climbs up until the cursor's path has `depth` steps, closing the scopes of the others.
+    fn climb_to(&mut self, depth: usize) -> fixpoint_smt::Result<()> {
+        for _ in depth..self.path.len() {
+            self.solver.pop()?;
+        }
+        self.path.truncate(depth);
+        Ok(())
+    }
+
+    /// Descends through the implication `node`: opens a scope for it, and asserts its guards `guards` there.
+    fn descend(&mut self, node: CstrId, guards: &[Pred<L>]) -> Result<(), T::Error> {
+        self.solver.push()?;
+        let mut kvar_versions = Vec::new();
+        for g in guards {
+            let t = self
+                .hyps
+                .pred(g, &self.assignment, self.encoder, self.solver.cx())?;
+            self.solver.assert(t)?;
+            if let Pred::KVar(app) = g {
+                let kvars = self.reads.read_by(app.kvar, self.partition);
+                kvar_versions.extend(kvars.into_iter().map(|k| (k, self.assignment.version(k))));
+            }
+        }
+        self.path.push(Step {
+            node,
+            kvar_versions,
+        });
+        Ok(())
+    }
+}
+
+impl Step {
+    /// Whether none of the cut kvars its guards read has been weakened since they were asserted.
+    fn is_current<L: Lang>(&self, assignment: &Assignment<L>) -> bool {
+        self.kvar_versions
+            .iter()
+            .all(|&(k, v)| assignment.version(k) == v)
+    }
 }
 
 /// The heads left to check, smallest rank first, then in tree order, each at most once.

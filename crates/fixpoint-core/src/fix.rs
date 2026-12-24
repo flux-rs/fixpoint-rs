@@ -271,14 +271,14 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
                     let b = cstr.binder(*binder);
                     self.hyps.bind(b, self.encoder, self.solver.cx())?
                 }
-                NodeKind::Implies { guards, .. } => implications.push((n, &guards[..])),
+                NodeKind::Implies { .. } => implications.push(n),
                 NodeKind::Head(_) | NodeKind::And(_) => {}
             }
         }
         let kept = self.reusable_point(&implications);
         self.climb_to(kept)?;
-        for &(n, guards) in &implications[kept..] {
-            self.descend(n, guards)?;
+        for &n in &implications[kept..] {
+            self.descend(n)?;
         }
         Ok(())
     }
@@ -289,12 +289,12 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     }
 
     /// Returns the depth of the reusable point of a node whose path has the implications `implications`, outermost
-    /// first, with their guards: how many steps of the cursor's path, from the outermost, are theirs and current.
-    fn reusable_point(&self, implications: &[(CstrId, &[Pred<L>])]) -> usize {
+    /// first: how many steps of the cursor's path, from the outermost, are theirs and current.
+    fn reusable_point(&self, implications: &[CstrId]) -> usize {
         self.path
             .iter()
             .zip(implications)
-            .take_while(|&(step, &(n, _))| step.node == n && step.is_current(&self.assignment))
+            .take_while(|&(step, &n)| step.node == n && step.is_current(&self.assignment))
             .count()
     }
 
@@ -307,8 +307,11 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
         Ok(())
     }
 
-    /// Descends through the implication `node`: opens a scope for it, and asserts its guards `guards` there.
-    fn descend(&mut self, node: CstrId, guards: &[Pred<L>]) -> Result<(), T::Error> {
+    /// Descends through the implication `node`: opens a scope for it, and asserts its guards there.
+    fn descend(&mut self, node: CstrId) -> Result<(), T::Error> {
+        let NodeKind::Implies { guards, .. } = self.cstr.kind(node) else {
+            unreachable!("the cursor descends through implications")
+        };
         self.solver.push()?;
         let mut kvar_versions = Vec::new();
         for g in guards {

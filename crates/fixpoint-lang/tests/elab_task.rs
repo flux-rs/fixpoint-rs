@@ -488,8 +488,7 @@ fn kvars() {
 }
 
 /// A qualifier's sort parameters, named by `par`, stay abstract in its body: each unifies only with itself. One used
-/// as a number or a bitvector is bounded by that domain, which its instances must be in (LF checks each instance
-/// instead).
+/// as a number or a bitvector is bounded by that domain, which its instances must be in.
 #[test]
 fn qualifiers() {
     let src = "(qualif Q (par (A B) ((v A) (z B) (w Int))) (and (= v v) (>= w 0)))";

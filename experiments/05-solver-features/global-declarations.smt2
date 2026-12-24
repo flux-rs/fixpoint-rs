@@ -1,5 +1,5 @@
 ; With :global-declarations, declarations made inside push/pop survive the pop.
-; Lets the solver backend declare symbols lazily (PLAN.md task S2).
+; Lets the solver backend declare symbols lazily, at any scope depth.
 ; Expected: unsat (no error about unknown symbols after the pop).
 (set-option :global-declarations true)
 (set-logic ALL)

@@ -1,6 +1,5 @@
-//! Global checks, after LF's `Solver/Sanitize.hs`: the binders of one list have distinct names, and datatypes are
-//! regular. Unbound names are found where they are used, during elaboration, and names defined twice where they are
-//! defined.
+//! Global checks: the binders of one list have distinct names, and datatypes are regular. Unbound names are found where
+//! they are used, during elaboration, and names defined twice where they are defined.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -21,9 +20,9 @@ pub(crate) fn check_distinct(idents: impl IntoIterator<Item = Ident>) -> Result<
 /// The applications of sort constructors in the sorts of the fields of each datatype, nested ones included.
 type Apps<'a> = FxHashMap<Symbol, Vec<&'a Sort>>;
 
-/// Checks that the datatypes `decls`, whose sorts are lowered, are regular, as LF's `checkRegular` does: in each
-/// group of mutually recursive datatypes, the sorts of the fields apply the datatypes of the group to the
-/// parameters `0..n` only, in order, so that all have `n` parameters. SMT solvers can't define others.
+/// Checks that the datatypes `decls`, whose sorts are lowered, are regular: in each group of mutually recursive
+/// datatypes, the sorts of the fields apply the datatypes of the group to the parameters `0..n` only, in order, so
+/// that all have `n` parameters. SMT solvers can't define others.
 pub(crate) fn check_regular(decls: &[&DataDecl]) -> Result<()> {
     let apps: Apps = decls.iter().map(|d| (d.name.name, sort_apps(d))).collect();
     let reach: FxHashMap<_, _> = apps.keys().map(|&d| (d, reachable(&apps, d))).collect();

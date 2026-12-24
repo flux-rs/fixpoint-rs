@@ -1,4 +1,4 @@
-//! The dependencies between kvars (the paper's `Dep`; LF's `Graph/Deps.hs`).
+//! The dependencies between kvars.
 //!
 //! The hypotheses of a head are the guards on its path. A kvar `κ` *flows into* a kvar `κ'` if `κ` is applied in a
 //! guard on the path to a head of `κ'`: a solution of `κ` is assumed to find one of `κ'`.
@@ -90,9 +90,9 @@ impl Dep {
     }
 
     /// Prunes what can't matter to the concrete heads of `cstr`: the heads that assume a bot kvar, which can be solved
-    /// to `false`, and the heads of top kvars, which can be solved to `true` (PLAN C4). Keeps only the live heads,
-    /// the guards at live nodes (those with a live head under them), and the dependencies through them. A head that
-    /// isn't live keeps no hypotheses, and a kvar that isn't live then occurs nowhere.
+    /// to `false`, and the heads of top kvars, which can be solved to `true` (see the `live` module). Keeps only the
+    /// live heads, the guards at live nodes (those with a live head under them), and the dependencies through them. A
+    /// head that isn't live keeps no hypotheses, and a kvar that isn't live then occurs nowhere.
     pub fn prune<L: Lang>(&mut self, lang: &L, cstr: &Constraint<L>) {
         let _t = timer(Level::Phase, "prune");
         let live = Live::new(lang, cstr, self);

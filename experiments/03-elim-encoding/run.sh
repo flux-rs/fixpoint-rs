@@ -2,7 +2,7 @@
 # How should solutions of eliminated kvars be sent to the solver?
 # Compares liquid-fixpoint, define-fun with exists, and shared instances on the
 # chain family of gen.py, each on a valid (BOUND=2n) and an invalid (BOUND=2n-1)
-# instance. Justifies PLAN.md 1.6, task Z2, and cvc5's --decision=internal (S2).
+# instance, and cvc5 with and without --decision=internal.
 # Expected answers: fixpoint valid = safe, invalid = unsafe; SMT valid = unsat, invalid = sat.
 source "$(dirname "$0")/../common.sh"
 D=$(dirname "$0")

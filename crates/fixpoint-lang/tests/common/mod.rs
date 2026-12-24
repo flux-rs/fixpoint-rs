@@ -61,7 +61,7 @@ enum Walk {
 }
 
 /// The sorts and expressions of a file, found by a rough parser of the top-level forms and constraints of the Horn
-/// format (L2 parses them for real).
+/// format. The real parser is in `syntax`.
 pub fn sorts_and_exprs<'a>(file: &'a SExprs<'a>) -> Vec<(Pos, &'a SExpr)> {
     let mut walker = Walker {
         file,

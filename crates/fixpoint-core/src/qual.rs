@@ -1,18 +1,18 @@
-//! Qualifiers and the candidates they give each cut kvar (PLAN 1.8).
+//! Qualifiers and the candidates they give each cut kvar.
 //!
 //! A qualifier is a predicate over positional parameters. The core only knows how many parameters it has, and asks
 //! the client whether a parameter can take a given argument of a kvar ([`Qualifier::match_param`]). What matching
 //! binds, such as the sort parameters of a polymorphic qualifier, is the client's: the core starts it with
 //! [`Qualifier::empty_subst`], threads it from one parameter to the next, and stores it in the candidate.
 //!
-//! The candidates of a cut kvar follow LF (`instK` and `instKSig` in `Solver/Solution.hs`):
+//! The candidates of a cut kvar:
 //!
 //! - A kvar with no self arguments has the single candidate [`Candidate::False`].
 //! - Otherwise, the first parameter of a qualifier ranges over the self arguments, and every other parameter over
 //!   every argument but the one the first parameter took. The other parameters may take the same argument.
 //! - Function-sorted arguments are skipped unless `higher_order` is set.
 //!
-//! Unlike LF, parameters range only over the kvar's arguments, not over globals.
+//! Parameters range only over the kvar's arguments, not over globals.
 
 use std::fmt::Debug;
 

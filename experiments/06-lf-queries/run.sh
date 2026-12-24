@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # What liquid-fixpoint sends to the solver: one check-sat per candidate
-# qualifier, and the left-hand side re-asserted for each constraint. Supports
-# batching (PLAN.md task F3) and scope reuse (F4).
+# qualifier, and the left-hand side re-asserted for each constraint.
 source "$(dirname "$0")/../common.sh"
 versions
 echo "# file | check-sat count | bytes sent"

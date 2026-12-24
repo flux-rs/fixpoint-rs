@@ -1,4 +1,4 @@
-//! Encoding a task into SMT (PLAN L5): [`ArenaEncoder`] declares what the task needs in an [`SmtContext`], and then
+//! Encoding a task into SMT: [`ArenaEncoder`] declares what the task needs in an [`SmtContext`], and then
 //! encodes its sorts, expressions and qualifiers for [`fixpoint_core`].
 //!
 //! Variables bound inside an expression are de Bruijn indices ([`NodeKind::Bound`]). The encoder keeps a stack of
@@ -9,7 +9,7 @@
 //!
 //! The sorts and functions of the theories are the solver's own (`Array`, `Set`, `String`, bitvectors, and
 //! [`TheoryFun`]). A sort of a constructor declared with `declare-sort` or `declare-ord-sort`, with or without
-//! arguments, is `Int`, as in LF, and `<` compares an ordered sort's values as integers. The z3 API can't make an
+//! arguments, is `Int`, and `<` compares an ordered sort's values as integers. The z3 API can't make an
 //! uninterpreted sort with arguments, which a datatype could use at a sort parameter.
 
 use std::fmt;
@@ -36,7 +36,7 @@ use crate::syntax::{Quantifier, Span};
 pub enum EncodeError {
     /// The backend failed.
     Smt(smt::Error),
-    /// Something the encoding doesn't support yet, such as a function-sorted value (PLAN L6) or a theory (PLAN S3).
+    /// Something the encoding doesn't support yet, such as a lambda.
     Unsupported {
         /// What it is.
         what: &'static str,
@@ -523,7 +523,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 }
             }
             NodeKind::Indexed(op) => unreachable!("elaboration calls `{op}`"),
-            // `((f x) y)`: `f` applied to all the arguments at once, as in LF (`splitEApp`).
+            // `((f x) y)`: `f` applied to all the arguments at once.
             NodeKind::Apply => {
                 let (head, spine) = arena.split_apply(e);
                 let args = self.encode_exprs(&spine, scope, cx)?;

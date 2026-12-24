@@ -1,4 +1,4 @@
-//! The solutions of acyclic kvars (PLAN 1.5).
+//! The solutions of acyclic kvars.
 //!
 //! The solution of an acyclic kvar `κ` with parameters `z̄` is the disjunction of its *cubes*, one for each head
 //! `κ(t̄)`:

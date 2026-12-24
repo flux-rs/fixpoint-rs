@@ -43,8 +43,9 @@ impl Dialect {
         }
     }
 
-    /// The command-line arguments: LF's (`Smt/Interface.hs`), plus cvc5's `decision` (PLAN 1.6) and `dt-nested-rec`
-    /// (nested-recursive datatypes); cvc5 needs `arrays-exp` for constant arrays.
+    /// The command-line arguments. cvc5 needs `arrays-exp` for constant arrays and `dt-nested-rec` for
+    /// nested-recursive datatypes. `decision=internal` is much faster on chains of Boolean guards
+    /// (`experiments/03-elim-encoding`).
     fn args(self) -> &'static [&'static str] {
         match self {
             Dialect::Z3 => &["-smt2", "-in"],
@@ -60,7 +61,7 @@ impl Dialect {
         }
     }
 
-    /// The commands that start a session; z3's options are LF's (`Smt/Theories.hs`, `Smt/Interface.hs`).
+    /// The commands that start a session.
     fn preamble(self, timeout: Option<Duration>) -> String {
         let (options, limit, logic) = match self {
             Dialect::Z3 => (

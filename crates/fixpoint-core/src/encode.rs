@@ -1,8 +1,9 @@
-//! Encoding into SMT (PLAN 1.4): what the client provides ([`Encoder`]) and the constants of the variables in scope
+//! Encoding into SMT: what the client provides ([`Encoder`]) and the constants of the variables in scope
 //! ([`Env`]).
 //!
 //! The core never looks inside an expression and never substitutes into one. To encode an expression, it binds
-//! the expression's variables to the backend's constants in an [`Env`], and asks the client. Encoding the same expression under another `Env` gives another instance of it.
+//! the expression's variables to the backend's constants in an [`Env`], and asks the client. Encoding the same
+//! expression under another `Env` gives another instance of it.
 
 use std::fmt;
 
@@ -133,10 +134,10 @@ impl<L: Lang, C: SmtContext> fmt::Debug for Env<L, C> {
 /// constraint are distinct, so a constant stays bound in the environment once declared, and a use of the variable
 /// outside the binder's scope can't happen.
 ///
-/// An eliminated kvar is expanded where it is used, as LF does (`applyKVar` in `Solver/Solution.hs`): the
-/// disjunction of its cubes, each under `exists` for its binders that aren't shared. While a cube is encoded, its
-/// binders are bound to the variables of its `exists`, so a kvar used in the cube refers to them for the binders
-/// it shares. This is exponential on chains of kvars whose cubes use the previous one (PLAN 1.6).
+/// An eliminated kvar is expanded where it is used: the disjunction of its cubes, each under `exists` for its binders
+/// that aren't shared. While a cube is encoded, its binders are bound to the variables of its `exists`, so a kvar used
+/// in the cube refers to them for the binders it shares. This is exponential on chains of kvars whose cubes use the
+/// previous one.
 pub(crate) struct Hyps<'a, L: Lang, C: SmtContext> {
     quals: &'a [L::Qual],
     solutions: &'a AcyclicSolutions<'a, L>,

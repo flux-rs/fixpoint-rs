@@ -49,8 +49,7 @@ pub enum GlobalKind {
         /// The field.
         field: u32,
     },
-    /// The tester of the constructor `ctor` of `datatype`, named `is$` and the name of the constructor, as in LF
-    /// (`testSymbol` in `Types/Names.hs`).
+    /// The tester of the constructor `ctor` of `datatype`, named `is$` and the name of the constructor.
     Tester {
         /// The datatype.
         datatype: SortCtor,

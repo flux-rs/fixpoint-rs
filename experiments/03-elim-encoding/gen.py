@@ -10,7 +10,7 @@ Usage: python3 -I gen.py MODE N BOUND, with MODE one of
   fixpoint  the Horn problem, for liquid-fixpoint
   defs-z3, defs-cvc5    one define-fun per kvar, with exists over the cube binders
   inst-z3, inst-cvc5    shared instances: existentials replaced by constants,
-                        each kvar used through one Boolean guard (PLAN.md 1.6)
+                        each kvar used through one Boolean guard
 """
 import sys
 

@@ -1,9 +1,13 @@
-//! Horn constraint solving: the [`Lang`] trait, the constraint tree ([`Constraint`]), the dependencies between
-//! kvars ([`Dep`]), pruned to what matters to the concrete heads ([`Dep::prune`]), the partition of the
-//! kvars into cut and acyclic ones ([`Partition`]), the scope of each kvar ([`Scope`]), the solutions of the
-//! acyclic kvars ([`AcyclicSolutions`]), predicate abstraction for the cut kvars ([`Qualifier`], [`Assignment`],
-//! [`solve`]), encoding into SMT ([`Encoder`], [`Env`]), checking the concrete heads ([`check`]), and the pipeline
-//! through all of them ([`verify`]).
+//! Horn constraint solving, independent of the expression language. A client implements [`Lang`] for its
+//! expressions and [`Encoder`] to encode them into SMT. [`verify`] runs the whole pipeline:
+//!
+//! 1. Build the constraint tree ([`Constraint`]).
+//! 2. Compute the dependencies between kvars ([`Dep`]), and prune what can't matter to the concrete heads
+//!    ([`Dep::prune`]).
+//! 3. Partition the kvars into cut and acyclic ones ([`Partition`]).
+//! 4. Compute the scope of each kvar ([`Scope`]) and the solutions of the acyclic kvars ([`AcyclicSolutions`]).
+//! 5. Solve the cut kvars by predicate abstraction ([`Qualifier`], [`Assignment`], [`solve`]).
+//! 6. Check the concrete heads ([`check`]).
 
 use std::fmt::Debug;
 use std::hash::Hash;

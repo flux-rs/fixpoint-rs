@@ -9,7 +9,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   # Pinned solver versions. Each solver's binary and the library its bindings link (Z3_VERSION and CVC5_VERSION in
-  # xtask/src/main.rs) use the same version. The experiments in experiments/ were run with z3 4.15.3 and cvc5 1.2.1.
+  # xtask/src/main.rs) use the same version.
   Z3_VERSION: 5.4.1
   CVC5_VERSION: 1.5.0
 

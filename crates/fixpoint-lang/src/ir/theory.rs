@@ -1,4 +1,4 @@
-//! The functions of the SMT-LIB theories that a task may use, by their SMT-LIB names (PLAN S3). A
+//! The functions of the SMT-LIB theories that a task may use, by their SMT-LIB names. A
 //! [`Context`](crate::check::Context) declares all of them before any item of a task. The theories' sorts are built
 //! in: every [`Arena`] has the sort constructors `Array` and `Set`, and `String` and `(_ BitVec n)` are sort kinds.
 

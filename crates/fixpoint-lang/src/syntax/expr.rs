@@ -26,8 +26,8 @@ pub struct Expr {
 }
 
 newtype_index! {
-    /// The id of a parsed expression or kvar application, like rustc's `HirId`: the parser numbers them densely
-    /// from 0, each after its subexpressions. Elaboration (L4) keeps what it finds about them in tables indexed by
+    /// The id of a parsed expression or kvar application. The parser numbers them densely from 0, each after its
+    /// subexpressions. Elaboration keeps what it finds about them in tables indexed by
     /// it.
     pub struct NodeId;
 }

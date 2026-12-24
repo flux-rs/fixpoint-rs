@@ -19,7 +19,7 @@
 //! term is an error where it is built. A bound variable used outside its quantifier is an error when the term is
 //! asserted. `(and t)` and `(or t)` are `t`, since cvc5 has no unary `and`. Constant arrays need cvc5's `arrays-exp`
 //! option, and a nested-recursive datatype (e.g. a field `Array Int Tree` of `Tree`) its `dt-nested-rec` option.
-//! Function values are encoded as LF encodes them (see `consts`).
+//! See `consts` for how function values are encoded.
 
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
@@ -751,7 +751,7 @@ mod tests {
             assert_ne!(f_int, f_bool);
             let one = cx.lit(Lit::int(1)).unwrap();
             assert!(cx.apply(f_bool, &[one]).is_err());
-            // `f[Int] = g[Int]` implies `f[Bool] true = g[Bool] true`, as in LF.
+            // `f[Int] = g[Int]` implies `f[Bool] true = g[Bool] true`.
             let tt = cx.lit(Lit::bool(true)).unwrap();
             let same = cx.eq(f_int, g_int).unwrap();
             let fb = cx.apply(f_bool, &[tt]).unwrap();

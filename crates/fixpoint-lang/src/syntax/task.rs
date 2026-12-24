@@ -175,30 +175,31 @@ pub struct Axiom {
     pub patterns: Vec<Vec<Expr>>,
 }
 
-/// An option of the task, `(set-option :name value)`. The CLI (T1) overrides the options set in the file.
+/// An option of the task, `(set-option :name value)`. The CLI overrides the options set in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskOption {
     /// `:eliminate-non-cut true|false`: whether the kvars that aren't cut are solved exactly, by elimination, rather
     /// than by predicate abstraction. By default, `true`.
     EliminateNonCut(bool),
-    /// `:padding explicit|scope` (PLAN 1.5). By default, `scope`.
+    /// `:padding explicit|scope`: which binders an eliminated kvar shares with its uses. By default, `scope`.
     Padding(Padding),
-    /// `:scrape none|head|both`: where qualifiers are scraped from (F5). By default, `none`.
+    /// `:scrape none|head|both`: where qualifiers are scraped from. By default, `none`. Scraping isn't implemented
+    /// yet, so this has no effect.
     Scrape(Scrape),
-    /// `:higher-order-qualifiers true|false`: whether qualifier parameters range over function-sorted arguments
-    /// too (F1). By default, `false`.
+    /// `:higher-order-qualifiers true|false`: whether qualifier parameters range over function-sorted arguments too.
+    /// By default, `false`.
     HigherOrderQualifiers(bool),
-    /// `:prune-dead true|false`: whether what can't matter to the concrete heads is pruned, neither solved nor
-    /// checked (C4). By default, `true`.
+    /// `:prune-dead true|false`: whether what can't matter to the concrete heads is pruned, neither solved nor checked.
+    /// By default, `true`.
     PruneDead(bool),
 }
 
-/// Which binders of an eliminated kvar's solution are shared with a use (PLAN 1.5).
+/// Which binders of an eliminated kvar's solution are shared with a use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Padding {
     /// `explicit`: none; the kvar carries information only through its arguments.
     Explicit,
-    /// `scope`: the binders in scope at every occurrence of the kvar, as in LF.
+    /// `scope`: the binders in scope at every occurrence of the kvar.
     Scope,
 }
 

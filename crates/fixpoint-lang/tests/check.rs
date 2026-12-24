@@ -1,5 +1,4 @@
-//! Solves and checks the files of the regression suite, encoded by `ArenaEncoder`, with both solvers (PLAN F2, L5,
-//! C2).
+//! Solves and checks the files of the regression suite, encoded by `ArenaEncoder`, with both solvers.
 
 #![allow(clippy::unwrap_used)]
 
@@ -52,11 +51,11 @@ fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
 
 /// The safe files of the suite that aren't proved safe yet, with what they wait for.
 const NOT_PROVED_YET: &[(&str, &str)] = &[
-    ("pos/hof_qual.smt2", "function sorts (L6)"),
-    ("pos/scrape00.smt2", "scraping (F5)"),
-    ("pos/scrape01.smt2", "scraping (F5)"),
-    ("pos/wild_lits00.smt2", "wildcard qualifiers (F6)"),
-    ("pos/wild_lits01.smt2", "wildcard qualifiers (F6)"),
+    ("pos/hof_qual.smt2", "lambdas"),
+    ("pos/scrape00.smt2", "scraping"),
+    ("pos/scrape01.smt2", "scraping"),
+    ("pos/wild_lits00.smt2", "wildcard qualifiers"),
+    ("pos/wild_lits01.smt2", "wildcard qualifiers"),
 ];
 
 /// The safe files of the suite that cvc5 doesn't prove safe, though z3 does, with why.
@@ -97,7 +96,7 @@ fn corpus() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Pruning what can't matter to the concrete heads (`:prune-dead`, C4) loses no proof of the suite: a file proved
+/// Pruning what can't matter to the concrete heads (`:prune-dead`) loses no proof of the suite: a file proved
 /// safe without it is proved safe with it. Pruning may prove more, since a bot kvar is solved to `false`, which
 /// predicate abstraction may not find.
 #[test]

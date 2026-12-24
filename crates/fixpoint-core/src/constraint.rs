@@ -1,4 +1,4 @@
-//! The constraint tree (PLAN 1.3):
+//! The constraint tree:
 //!
 //! ```text
 //! c ::= head p tag | head κ(e..) tag | c ∧ .. ∧ c | ∀ x:s. c | guards → c        guard ::= p | κ(e..)

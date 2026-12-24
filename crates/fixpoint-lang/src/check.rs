@@ -13,12 +13,11 @@
 //! handles. Its structure ([`SortKind`](ir::SortKind)) and its printing ([`ir::Arena::display_sort`]) go through the
 //! arena.
 //!
-//! Function sorts are curried, as in liquid-fixpoint (LF, `Types/Sorts.hs`): a function sort has one argument and a
-//! result. A sort constructor, unlike in LF, is applied to all its arguments at once, a [`SortList`](ir::SortList),
-//! and [`ir::Arena::app`] checks their number. A polymorphic sort is a [`SortKind::Forall`](ir::SortKind::Forall),
-//! whose parameters are [`SortKind::Param`](ir::SortKind::Param)s in its body; using it means instantiating it with
-//! fresh inference variables ([`SortKind::Infer`](ir::SortKind::Infer)), which unification binds. The variables stay
-//! in the arena's sorts, but no sort of the IR mentions them.
+//! Function sorts are curried: a function sort has one argument and a result. A sort constructor is applied to all its
+//! arguments at once, a [`SortList`](ir::SortList), and [`ir::Arena::app`] checks their number. A polymorphic sort is a
+//! [`SortKind::Forall`](ir::SortKind::Forall), whose parameters are [`SortKind::Param`](ir::SortKind::Param)s in its
+//! body; using it means instantiating it with fresh inference variables ([`SortKind::Infer`](ir::SortKind::Infer)),
+//! which unification binds. The variables stay in the arena's sorts, but no sort of the IR mentions them.
 //!
 //! Names are resolved by the context, in three namespaces: sort constructors, globals ([`Global`](ir::Global)) and
 //! kvars. A sort may share its name with a global, as a datatype with its constructor. Parsed sorts become sorts of

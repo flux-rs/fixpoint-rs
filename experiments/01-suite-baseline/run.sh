@@ -2,7 +2,7 @@
 # What does liquid-fixpoint actually conclude on each Horn regression test?
 # LF's own test suite checks only exit codes (pos: 0, neg: 1), and an error also
 # exits with 1. This records the verdict on z3 and cvc5 and which features each
-# file uses, to build the expected-outcome manifest (PLAN.md, task P1).
+# file uses. The directives of tests/horn record these outcomes.
 source "$(dirname "$0")/../common.sh"
 versions
 echo "# file | z3 | cvc5 | features | options in file"

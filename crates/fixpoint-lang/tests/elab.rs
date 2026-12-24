@@ -87,8 +87,7 @@ fn variables() {
     check(&cases, &errors);
 }
 
-/// A polymorphic global is instantiated at the sorts its uses take. A sort left open is an error, unlike in LF,
-/// which takes it as `Int`.
+/// A polymorphic global is instantiated at the sorts its uses take. A sort left open is an error.
 #[test]
 fn instances() {
     let cases = [

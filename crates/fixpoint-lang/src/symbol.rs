@@ -1,4 +1,4 @@
-//! Interned strings, after rustc's `Symbol`.
+//! Interned strings.
 //!
 //! A [`Symbol`] is a `u32` index into a table shared by the whole process, so it is `Copy`, compares and hashes as
 //! an integer, and needs no interner passed around: [`Symbol::intern`] and [`Symbol::as_str`] use the global table.
@@ -20,7 +20,7 @@ use rustc_hash::FxHashMap;
 /// An interned string.
 ///
 /// `==` and `Hash` use the index, but `Ord` compares the strings: indices depend on the order in which strings were
-/// first interned, by any thread, so ordering by index would make sorted output depend on it (PLAN 1.4, rule 6).
+/// first interned, by any thread, so ordering by index would make sorted output depend on it.
 /// `Display` writes the string and `Debug` writes it quoted; neither shows the index.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Symbol(NonZeroU32);

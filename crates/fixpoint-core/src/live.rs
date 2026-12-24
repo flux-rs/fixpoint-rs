@@ -1,4 +1,4 @@
-//! The heads, kvars and nodes of a constraint that matter to its concrete heads (PLAN C4), which [`Dep::prune`]
+//! The heads, kvars and nodes of a constraint that matter to its concrete heads, which [`Dep::prune`]
 //! keeps.
 //!
 //! Some kvars can be solved without predicate abstraction or elimination, and their heads then hold:

@@ -1,6 +1,6 @@
 //! Function values and constants of a [`TermArena`], encoded as the z3 backend encodes them.
 //!
-//! As in LF, every function sort is one uninterpreted sort `Fn`, and applying a function value of sort `A -> B` is a
+//! Every function sort is one uninterpreted sort `Fn`, and applying a function value of sort `A -> B` is a
 //! call of `apply_A_B : Fn × A -> B`, one per pair of encoded sorts, declared the first time. A function sort is
 //! interned as its own sort, printed as `Fn`, and a function term is wrapped in `TermKind::At` with its sort,
 //! printed as the term: `apply` reads it to pick `apply_A_B`. A function taken out of an array or a datatype has no
@@ -8,8 +8,8 @@
 //!
 //! A constant is one declared constant, or one bound variable for a quantifier's. A ground one is of its sort. A
 //! polymorphic one is of sort `Fn`: that is its value ([`SmtContext::value`]), which can
-//! be equated with another's. If its sort is a function sort, each instance is that value, at the instance's sort,
-//! as in LF; otherwise its instance at `S` is `inst_S` of it, an uninterpreted function `Fn -> S`, one per encoded
+//! be equated with another's. If its sort is a function sort, each instance is that value, at the instance's sort;
+//! otherwise its instance at `S` is `inst_S` of it, an uninterpreted function `Fn -> S`, one per encoded
 //! sort, declared the first time. So equal polymorphic values are equal at every instance.
 
 use super::{ConstId, FunId, SmtSort, SortCtor, SortKind, TermArena, TermId, TermKind, to_u32};

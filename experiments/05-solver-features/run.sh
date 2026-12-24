@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Solver features the plan relies on, checked on both solvers.
+# Checks that z3 and cvc5 support check-sat-assuming with get-value, and :global-declarations.
 source "$(dirname "$0")/../common.sh"
 D=$(dirname "$0")
 versions

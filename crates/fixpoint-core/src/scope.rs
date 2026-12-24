@@ -1,4 +1,4 @@
-//! The scope of each kvar (PLAN 1.5).
+//! The scope of each kvar.
 //!
 //! The scope of a kvar `κ` is a node `ρ(κ)`. The binders above `ρ(κ)` are shared between `κ`'s heads and its uses.
 //! The binders below it are existential in `κ`'s solution. `ρ(κ)` is always on the path from the root to the lowest
@@ -19,13 +19,13 @@ use fixpoint_profile::{Level, timer};
 
 use crate::{BinderId, Constraint, CstrId, Dep, KVarApp, KVarId, Lang, NodeKind, Pred};
 
-/// Which binders an eliminated kvar shares with its uses (PLAN 1.5).
+/// Which binders an eliminated kvar shares with its uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Padding {
-    /// Share only the binders that every occurrence passes as its last arguments. This is the standard meaning of
-    /// Horn constraints.
+    /// Share only the binders that every occurrence passes as an argument at the same position. This is the standard
+    /// meaning of Horn constraints.
     Explicit,
-    /// Share every binder above the LCA of the occurrences, as LF does.
+    /// Share every binder above the LCA of the occurrences.
     #[default]
     Scope,
 }

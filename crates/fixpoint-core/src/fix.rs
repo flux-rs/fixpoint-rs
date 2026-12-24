@@ -1,4 +1,4 @@
-//! Predicate abstraction for the cut kvars (PLAN 1.8; the paper's `PredAbs` and `Weaken`).
+//! Predicate abstraction for the cut kvars.
 //!
 //! The solution of a cut kvar is the conjunction of its *alive* candidates ([`Assignment`]). It starts with all of
 //! them, and [`solve`] weakens it until every head of a cut kvar holds: it asks the solver which candidates a

@@ -328,7 +328,7 @@ fn define_vec(cx: &mut Context) -> SortCtor {
     vec
 }
 
-/// Constructors, testers and selectors, with the sorts of LF's `dataDeclSymbols`.
+/// Constructors, testers and selectors, and their sorts.
 #[test]
 fn datatypes() {
     let mut cx = context();

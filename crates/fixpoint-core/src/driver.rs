@@ -1,6 +1,5 @@
-//! The pipeline from a constraint to an outcome (PLAN 1.9, D1): prune what can't matter to the concrete heads
-//! (C4), partition the kvars, eliminate the acyclic ones, solve the cut ones by predicate abstraction, and check the
-//! concrete heads.
+//! The pipeline from a constraint to an outcome: prune what can't matter to the concrete heads, partition the
+//! kvars, eliminate the acyclic ones, solve the cut ones by predicate abstraction, and check the concrete heads.
 
 use fixpoint_smt::Solver;
 
@@ -15,7 +14,7 @@ use crate::{
 pub struct Config {
     /// Whether the kvars that aren't cut are eliminated, rather than solved by predicate abstraction.
     pub eliminate_non_cut: bool,
-    /// The padding of eliminated kvars (PLAN 1.5).
+    /// The padding of eliminated kvars.
     pub padding: Padding,
     /// Whether qualifier parameters range over function-sorted arguments too.
     pub higher_order_qualifiers: bool,

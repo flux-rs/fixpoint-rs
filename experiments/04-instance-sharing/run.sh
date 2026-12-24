@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Uses of an eliminated kvar that hold simultaneously must not share an
-# instance. Justifies the sharing rule in PLAN.md 1.6 and Z2's acceptance test.
+# instance: sharing one is unsound.
 source "$(dirname "$0")/../common.sh"
 D=$(dirname "$0")
 versions

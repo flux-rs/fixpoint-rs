@@ -38,14 +38,13 @@ pub struct Options {
     /// Whether the kvars that aren't cut are eliminated, rather than solved by predicate abstraction. By default,
     /// `true`.
     pub eliminate_non_cut: bool,
-    /// The padding of eliminated kvars (PLAN 1.5). By default, [`Padding::Scope`].
+    /// The padding of eliminated kvars. By default, [`Padding::Scope`].
     pub padding: Padding,
-    /// Where qualifiers are scraped from (F5). By default, [`Scrape::None`].
+    /// Where qualifiers are scraped from. By default, [`Scrape::None`]. Scraping isn't implemented yet.
     pub scrape: Scrape,
-    /// Whether qualifier parameters range over function-sorted arguments too (F1). By default, `false`.
+    /// Whether qualifier parameters range over function-sorted arguments too. By default, `false`.
     pub higher_order_qualifiers: bool,
-    /// Whether what can't matter to the concrete heads is pruned, neither solved nor checked (C4). By default,
-    /// `true`.
+    /// Whether what can't matter to the concrete heads is pruned, neither solved nor checked. By default, `true`.
     pub prune_dead: bool,
 }
 
@@ -62,7 +61,7 @@ impl Options {
         }
     }
 
-    /// Returns the configuration of the core's [`verify`](fixpoint_core::verify). Scraping isn't in it yet (F5).
+    /// Returns the configuration of the core's [`verify`](fixpoint_core::verify). It ignores [`Options::scrape`].
     pub fn config(&self) -> Config {
         Config {
             eliminate_non_cut: self.eliminate_non_cut,

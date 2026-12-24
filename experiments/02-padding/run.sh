@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Which regression tests depend on liquid-fixpoint's implicit padding?
 # Each test is clausified (see clausify.py) and solved again; files whose
-# verdict changes are listed. Justifies Padding::Explicit as the default and the
-# two exceptions in the manifest (PLAN.md 1.5, Part 3 item 1).
+# verdict changes are listed: they need Padding::Scope.
 source "$(dirname "$0")/../common.sh"
 D=$(dirname "$0")
 versions

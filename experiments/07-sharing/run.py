@@ -20,7 +20,7 @@ TIMEOUT = float(os.environ.get("TIMEOUT", "60"))
 REPS = int(os.environ.get("REPS", "3"))
 QUICK = "--quick" in sys.argv
 
-# The options PLAN.md S2 plans for each solver.
+# The options fixpoint-rs starts each solver with.
 SOLVERS = {
     "z3": ["z3", "-smt2", "auto_config=false", "smt.mbqi=false"],
     "cvc5": ["cvc5", "--lang", "smt2", "--incremental", "--arrays-exp", "--term-db-mode=relevant",

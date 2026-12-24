@@ -1,4 +1,4 @@
-//! Checking the concrete heads of a constraint, once its kvars are solved (PLAN C2).
+//! Checking the concrete heads of a constraint, once its kvars are solved.
 
 use fixpoint_profile::{Level, time, timer};
 use fixpoint_smt::{SatResult, SmtContext, Solver};

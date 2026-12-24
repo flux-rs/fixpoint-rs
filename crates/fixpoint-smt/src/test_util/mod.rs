@@ -1,4 +1,4 @@
-//! Tests shared by the backends: S1's terms, random terms ([`random`]), comparing a backend's answers with a
+//! Tests shared by the backends: a fixed set of terms, random terms ([`random`]), comparing a backend's answers with a
 //! process solver's, and the promises of [`Solver`].
 #![allow(clippy::unwrap_used)]
 
@@ -44,7 +44,7 @@ struct Problem<T> {
     goals: Vec<(T, &'static str)>,
 }
 
-/// The terms of S1's tests. Axioms say `c = 0` and `f(x) = 2 * (x + c)`.
+/// The terms of the shared tests. Axioms say `c = 0` and `f(x) = 2 * (x + c)`.
 fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     let int = a.int_sort()?;
     let boolean = a.bool_sort()?;

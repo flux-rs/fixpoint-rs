@@ -1,7 +1,7 @@
 //! Constraints: their syntax tree, parser (`Parser::constraint`) and printer (`Display`). The grammar is in the docs
 //! of [`super`].
 //!
-//! Kvars occur only here, in predicates, never inside expressions (PLAN 1.2). A predicate `(and p..)` is flattened
+//! Kvars occur only here, in predicates, never inside expressions. A predicate `(and p..)` is flattened
 //! into the list of its conjuncts.
 
 use std::fmt;

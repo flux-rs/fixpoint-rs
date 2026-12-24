@@ -1,4 +1,4 @@
-//! Tests of elaborated sorts and unification, one per rule of LF's `unify1`.
+//! Tests of elaborated sorts and unification, one per rule of [`ItemCx::unify`].
 
 #![allow(clippy::unwrap_used)]
 
@@ -121,7 +121,7 @@ fn bound_variables_unify_their_sorts() {
     );
 }
 
-/// A variable is never bound to a sort it occurs in, so resolving always ends (LF has no occurs check).
+/// A variable is never bound to a sort it occurs in, so resolving always ends.
 #[test]
 fn occurs_check() {
     let Fruits { mut cx, vec, .. } = fruits();
@@ -173,7 +173,7 @@ fn structure() {
     assert_eq!(curried, two);
 }
 
-/// Unlike LF's `unify1 _ _ θ FInt FReal = return θ`, `Int` and `Real` don't unify.
+/// `Int` and `Real` don't unify.
 #[test]
 fn int_and_real_dont_mix() {
     let mut cx = Context::new();
@@ -302,7 +302,7 @@ fn reversed_variable_chains() {
     assert!(vars.iter().all(|&v| cx.resolve(v) == Sort::BOOL));
 }
 
-/// flux's rule: a numeric variable is bound only to `Int` or `Real`, and makes the variables it joins numeric.
+/// A numeric variable is bound only to `Int` or `Real`, and makes the variables it joins numeric.
 #[test]
 fn numeric_variables() {
     let Fruits { mut cx, apple, vec } = fruits();
@@ -370,7 +370,7 @@ fn polymorphic_sorts() {
     );
 }
 
-/// An application of a variable unifies with an application curried, as in Haskell: the variable stands for the
+/// An application of a variable unifies with a partial application: the variable stands for the
 /// head applied to all its arguments but the last ones, which unify pairwise.
 #[test]
 fn applications_unify_curried() {

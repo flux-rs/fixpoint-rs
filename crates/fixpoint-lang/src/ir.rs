@@ -313,8 +313,8 @@ struct Node {
 /// The tables of a task that are referred to by handles: sorts, declarations and expressions. See the module docs.
 #[derive(Debug)]
 pub struct Arena {
-    /// The sorts, hash-consed: [`Sort`] `n` is the `n`th. Interned through `&self`, as rustc's interners are, so
-    /// that a shared arena can make sorts ([`Arena::mk`]).
+    /// The sorts, hash-consed: [`Sort`] `n` is the `n`th. Interned through `&self`, so that a shared arena can make
+    /// sorts ([`Arena::mk`]).
     sort_kinds: RefCell<IndexSet<SortKind, FxBuildHasher>>,
     /// The lists of sorts, hash-consed: [`SortList`] `n` is the `n`th.
     sort_lists: ListInterner<Sort>,

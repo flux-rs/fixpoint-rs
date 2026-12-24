@@ -1,5 +1,5 @@
-; check-sat-assuming and get-value on Boolean terms, used by batched weakening
-; (PLAN.md task F3): assume candidate literals, read which ones a model falsifies.
+; check-sat-assuming and get-value on Boolean terms: assume candidate literals, and read
+; which ones a model falsifies. Batched weakening would need this.
 (set-option :produce-models true)
 (declare-const x Int)
 (declare-const p Bool)

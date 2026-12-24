@@ -16,7 +16,7 @@
 //! The context isn't reference counted: every AST lives until the context is dropped, so a handle stays valid for the
 //! context's lifetime. A definition is expanded: [`SmtContext::apply_def`] builds its body over the arguments. z3
 //! checks sorts as terms are built; an ill-sorted term is an error where it is built. z3 can't define a parametric
-//! datatype among mutually recursive ones. Function values are encoded as LF encodes them (see `consts`).
+//! datatype among mutually recursive ones. See `consts` for how function values are encoded.
 
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
@@ -875,7 +875,7 @@ mod tests {
             assert_ne!(f_int, f_bool);
             let one = cx.lit(Lit::int(1)).unwrap();
             assert!(cx.apply(f_bool, &[one]).is_err());
-            // `f[Int] = g[Int]` implies `f[Bool] true = g[Bool] true`, as in LF.
+            // `f[Int] = g[Int]` implies `f[Bool] true = g[Bool] true`.
             let tt = cx.lit(Lit::bool(true)).unwrap();
             let same = cx.eq(f_int, g_int).unwrap();
             let fb = cx.apply(f_bool, &[tt]).unwrap();

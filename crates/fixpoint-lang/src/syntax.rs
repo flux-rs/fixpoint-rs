@@ -1,8 +1,8 @@
 //! The surface syntax of the `.smt2` Horn format: lexer, s-expression reader, and parsers and printers for sorts,
 //! expressions, constraints and tasks.
 //!
-//! liquid-fixpoint's parser (LF, `Horn/Parse.hs`) is the reference for the syntax only. Here a source is first read
-//! into s-expressions ([`sexp::read`]), and everything else is parsed from those; [`parse`] does both.
+//! A source is first read into s-expressions ([`sexp::read`]), and everything else is parsed from those; [`parse`] does
+//! both.
 //!
 //! # Lexical grammar
 //!
@@ -19,7 +19,7 @@
 //! schar    ::= [A-Za-z0-9~!@$%^&*_\-+=<>.?/#']
 //! ```
 //!
-//! Symbols are SMT-LIB's simple symbols, plus LF's `#` and `'`; a kvar is a symbol that starts with `$`. Operators
+//! Symbols are SMT-LIB's simple symbols, plus `#` and `'`; a kvar is a symbol that starts with `$`. Operators
 //! such as `+` and `<=>` are symbols too, which the parsers recognise by name. An atom other than a string is a
 //! maximal run of `schar`s and `:`, so `x-1` is one symbol and `a:b` an error. A symbol that starts with a sign and
 //! a digit, such as `-1` or `+2.5`, is an error, although SMT-LIB allows it: numbers have no sign, and `-1` is
@@ -81,7 +81,7 @@
 //!
 //! A list is parsed by its head, with no backtracking: a keyword or operator makes it that form, and with the wrong
 //! number of arguments it is an error, never an application. `(- e)` is negation and `(- e1 e2)` subtraction. A
-//! list of one item is that item in parentheses: `(f)` is `f`, as LF has it and the corpus relies on.
+//! list of one item is that item in parentheses: `(f)` is `f`.
 //!
 //! # Tasks
 //!
@@ -141,17 +141,16 @@
 //! this way. `(declare-sort Name (k1 .. kn))` declares one whose argument `i` is a sort if `ki` is 0, and a sort
 //! constructor of `ki` arguments if not: `(declare-sort Monad (1))` makes `(Monad List)` a sort.
 //! `(declare-ord-sort Name n)` declares one whose sorts are ordered too: `<`, `<=`, `>` and `>=` compare their
-//! values, as they do numbers. The order is total, as LF has it: the sorts of both are encoded as `Int`.
+//! values, as they do numbers. The order is total: the sorts of both are encoded as `Int`.
 //!
 //! A qualifier names its sort parameters with `par` too. A sort parameter named by `par` stays abstract in the body:
 //! it unifies only with itself.
 //!
-//! So does a kvar: `(var $k (par (T) (T (par (A) (func (A) T)))))` takes a `T` and a function from any sort to `T`,
-//! for a sort `T` that each application instantiates, inferred from its arguments, as LF's kvar applications do with
-//! their substitutions of type variables (`[@t:=s]` in `.fq`). Each sort parameter must be in the sort of some
-//! parameter. The kvar's sort parameters can't stand for a sort with parameters of its own: an argument passed
-//! whole, at a polymorphic sort, is at that sort for some instance of the kvar's sort parameters that doesn't
-//! mention its own.
+//! So does a kvar: `(var $k (par (T) (T (par (A) (func (A) T)))))` takes a `T` and a function from any sort to `T`, for
+//! a sort `T` that each application instantiates, inferred from its arguments. Each sort parameter must be in the sort
+//! of some parameter. The kvar's sort parameters can't stand for a sort with parameters of its own: an argument passed
+//! whole, at a polymorphic sort, is at that sort for some instance of the kvar's sort parameters that doesn't mention
+//! its own.
 //!
 //! A hole `?a` may be in any sort, and is inferred from the expressions of its item, like the sort of a variable:
 //! `(forall ((x ?a)) (= x 1))` makes `?a` `Int`. A hole still open once the item is checked is an error, so a hole in
@@ -159,22 +158,21 @@
 //! is still open becomes a sort parameter of the qualifier. `(qualif Fst ((v ?a) (y ?b)) (= v (fst y)))` takes a
 //! pair `y`, as `(fst y)` needs, and `v` of its first component's sort, whatever the components' sorts are.
 //!
-//! An item not in the grammar is an error, `define` and `match` (which only PLE uses), LF's `numeric` and LF's
-//! `fixpoint` included.
+//! An item not in the grammar is an error.
 //!
-//! The options, [`TaskOption`], say how to solve the task; the CLI (T1) overrides the ones set in the file. Each may
+//! The options, [`TaskOption`], say how to solve the task; the CLI overrides the ones set in the file. Each may
 //! be set once, and an unknown option or value is an error.
 //!
 //! - `:eliminate-non-cut`: whether the kvars that aren't cut are solved exactly, by elimination (`true`, the
 //!   default), or, like the cut ones, by predicate abstraction (`false`).
-//! - `:padding`: the [`Padding`] of eliminated kvars, `scope` (the default) or `explicit` (PLAN 1.5).
-//! - `:scrape`: where qualifiers are scraped from: `none` (the default), `head`s, or `both` heads and guards (F5).
-//! - `:higher-order-qualifiers`: whether qualifier parameters range over function-sorted arguments too (F1); by
-//!   default, `false`. It replaces LF's `--allowhoqs`; LF's `--allowho` has no equivalent, since higher-order
-//!   values are always allowed (L6).
+//! - `:padding`: the [`Padding`] of eliminated kvars, `scope` (the default) or `explicit`.
+//! - `:scrape`: where qualifiers are scraped from: `none` (the default), `head`s, or `both` heads and guards. Scraping
+//!   isn't implemented yet, so this has no effect.
+//! - `:higher-order-qualifiers`: whether qualifier parameters range over function-sorted arguments too (by default,
+//!   `false`).
 //! - `:prune-dead`: whether what can't matter to the concrete heads is pruned (`true`, the default): the heads that
 //!   assume a bot kvar (one no head derives from facts), the heads of top kvars (those that don't flow into a
-//!   concrete head), and the subtrees with no head left to check (C4).
+//!   concrete head), and the subtrees with no head left to check.
 //!
 //! # Keywords
 //!

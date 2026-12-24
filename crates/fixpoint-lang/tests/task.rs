@@ -408,7 +408,7 @@ fn corpus() {
     let mut count = 0;
     for (path, src) in common::corpus() {
         let name = path.display();
-        // The `error` files have errors that elaboration finds (L4); they parse.
+        // The `error` files have errors that elaboration finds; they parse.
         let task = parse(&src).unwrap_or_else(|err| panic!("{name}: {}", err.display(&src)));
         let printed = task.to_string();
         assert_eq!(reprint(&printed), printed, "{name}");

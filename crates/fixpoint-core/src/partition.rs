@@ -1,13 +1,16 @@
-//! The partition of kvars into *cut* and *acyclic* ones (the paper's `Partition`; LF's `Graph/Deps.hs`).
+//! The partition of kvars into *cut* and *acyclic* ones.
 //!
 //! Cut kvars are solved by predicate abstraction, acyclic ones by elimination. Removing the cut kvars must leave the
-//! graph of [`Dep::succs`] acyclic. Only live kvars ([`Dep::is_live_kvar`]) are partitioned. Kvars the user declares `cut` are
-//! always cut, and so are kvars whose live applications have different instances ([`Lang::Inst`]): elimination
-//! solves a kvar with its heads' cubes, and a head at an instance gives a cube at that instance, so the solution is
-//! a formula at the kvar's sort parameters only if every application has the same instance. In each remaining cycle, the cut is chosen as LF chooses it (`edgeRankCut`): the kvar with the
-//! smallest *rank* is cut, and the rest of the cycle is searched again. The rank of a kvar is the id of the first
-//! head, in tree order, that has the kvar among its hypotheses. Different cut sets are all sound, but can change the
-//! verdict, so this keeps verdicts comparable with LF's.
+//! graph of [`Dep::succs`] acyclic. Only live kvars ([`Dep::is_live_kvar`]) are partitioned.
+//!
+//! Kvars the user declares `cut` are always cut. So are kvars whose live applications have different instances
+//! ([`Lang::Inst`]). Elimination solves a kvar with its heads' cubes, and a head at an instance gives a cube at that
+//! instance. So the solution is a formula at the kvar's sort parameters only if every application has the same
+//! instance.
+//!
+//! In each remaining cycle, the kvar with the smallest *rank* is cut, and the rest of the cycle is searched again.
+//! The rank of a kvar is the id of the first head, in tree order, that has the kvar among its hypotheses. Every cut
+//! set is sound, but different ones can give different verdicts.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

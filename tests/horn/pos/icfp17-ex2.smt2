@@ -1,6 +1,6 @@
 ;@ safe
 (set-option :padding scope)
-; Unsafe with explicit padding, see PLAN.md 1.5.
+; Unsafe with explicit padding: the solution of an eliminated kvar needs binders shared with its uses.
 
 
 

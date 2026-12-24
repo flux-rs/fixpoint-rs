@@ -1,8 +1,32 @@
 {- | Rewrites a liquid-fixpoint Horn query, as flux writes it and as fq2horn writes LH's, in fixpoint-rs's syntax.
 
 The query is read with LF's own parsers, item by item, so the items keep their order; or, from fq2horn, which has
-LH's in memory, it is given as its items. The rewrites are the ones tests/horn/README.md lists. A form this module
-doesn't know is an error, so no query is silently half-converted.
+LH's in memory, it is given as its items. A form this module doesn't know is an error, so no query is silently
+half-converted. The rewrites:
+
+* Options. `(fixpoint "--flag")` items become `(set-option :name value)` or are dropped: `--scrape=X` is
+  `:scrape X`, `--allowhoqs` is `:higher-order-qualifiers true`, `--eliminate=none` is `:eliminate-non-cut false`.
+  `--eliminate=horn`, `--eliminate=some`, `--allowho` and the options that only choose how LF solves are dropped.
+  Without `--allowho`, LF drops each kvar's function-sorted parameters but its self parameters, and their arguments
+  in its applications; so does this module.
+* Items. `constant`, `define_fun` and `datatype` are `declare-const`, `define-fun` and `declare-datatype`, with
+  SMT-LIB's syntax for datatypes. A qualifier's sort parameters are holes, `((v ?0) (xs (List ?0)))`, inferred from
+  its body, as LF drops the instances of a qualifier that don't sort. A qualifier equal to an earlier one up to
+  renaming is left out.
+* `distinct`. Each `(distinct x sort)` declares `x`; the `distinct` constants of each sort that isn't a function sort
+  become one `(distinct x y..)` item, if there are two or more.
+* Expressions. `(cast e sort)` is `e`. `(~~ a b)` is `(= a b)` if both sides have one sort, and `(= a (unpack b))` for
+  a list of `Char` and a string; other uses of `~~` and `!~` are errors.
+* Theories. Maps, sets, strings and bitvectors use SMT-LIB's (and cvc5's, for sets) names, uncurried: `(Array k v)`,
+  `select`, `store`, `(Set a)`, `set.union`, `String`, `str.len`, `(_ BitVec 32)`, `((_ int_to_bv 32) x)`, ...
+* Sorts. A sort LF doesn't know is declared with `declare-ord-sort`, as LF lets `<` compare the values of any sort. A
+  sort applied to different numbers of arguments is one sort per number: `Pred$2` for `Pred` applied to two. LH's
+  numeric marks on type variables (binders of sort `num` or `frac`) are dropped, and the variable is `Int` or `Real`
+  (`numericSorts`).
+* Names. LH's constants for a datatype's constructors, selectors and testers are left out. A variable named `_` is
+  `_$`.
+* Constraints. `(forall ((x Int) p) c)` is `(forall ((x Int)) (=> p c))`, or `(forall ((x Int)) c)` when `p` is
+  `(true)`.
 -}
 module Lf2Smt (Item (..), isFunctionSort, itemsToSmt, lf2smt) where
 

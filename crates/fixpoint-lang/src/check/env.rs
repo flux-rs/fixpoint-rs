@@ -28,9 +28,8 @@ impl Context {
         self.global_names.get(&name).copied()
     }
 
-    /// Defines the constructors of `datatype`, declared with [`SortCtorKind::Datatype`], and adds their globals, as
-    /// LF's `dataDeclSymbols` (`Types/Theories.hs`). With parameters `T..` and `D` the datatype applied to
-    /// them, a constructor `C` with fields `f: S..` gives
+    /// Defines the constructors of `datatype`, declared with [`SortCtorKind::Datatype`], and adds their globals. With
+    /// parameters `T..` and `D` the datatype applied to them, a constructor `C` with fields `f: S..` gives
     ///
     /// - `C : (par (T..) (func (S..) D))`,
     /// - `is$C : (par (T..) (func (D) Bool))`, and

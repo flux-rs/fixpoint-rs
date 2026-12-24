@@ -1,6 +1,6 @@
 //! Function values and constants of a [`Z3Cx`].
 //!
-//! As in LF, every function sort is one uninterpreted sort `Fn`, and applying a function value of sort `A -> B` is a
+//! Every function sort is one uninterpreted sort `Fn`, and applying a function value of sort `A -> B` is a
 //! call of `apply_A_B : Fn × A -> B`, one per pair of encoded sorts, declared the first time. z3 can't tell function
 //! sorts apart, so a function sort is `Fn` with the id of its argument and result sorts (see [`Z3Sort`]), and a
 //! function term carries that id (see [`Z3Term`]): `apply` reads it to pick `apply_A_B`. A function taken out of an
@@ -8,7 +8,7 @@
 //!
 //! A constant is one z3 constant. A ground one is of its sort. A polymorphic one is of sort `Fn`: that is its value
 //! ([`SmtContext::value`](crate::SmtContext::value)), which can be equated with another's. If its sort is a function
-//! sort, each instance is that value, at the instance's id, as in LF; otherwise its instance at `S` is `inst_S` of
+//! sort, each instance is that value, at the instance's id; otherwise its instance at `S` is `inst_S` of
 //! it, an uninterpreted function `Fn -> S`, one per encoded sort, declared the first time. So equal polymorphic
 //! values are equal at every instance. A quantifier's variables are constants, which it binds.
 

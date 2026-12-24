@@ -1,21 +1,19 @@
-//! Inference variables, instantiation and unification, with flux's rule for numbers.
+//! Inference variables, instantiation and unification.
 //!
 //! The inference variables are the keys of an `ena` union-find: unifying two unbound variables joins their classes,
 //! and a class is bound to a sort that isn't a variable, or unbound. The representative of a variable is what its
 //! class is bound to, or else the root of its class. Binding checks that the variable doesn't occur in the sort, so
-//! resolving always ends, unlike in LF, where unifying a sort variable with a sort that mentions it loops
-//! (`pos/qual-poly-constant`).
+//! resolving always ends.
 //!
-//! Numbers follow flux (`SortVarVal` in `flux-middle/src/rty/mod.rs`), not LF: an unbound class may be numeric, and
-//! then only `Int` or `Real` binds it. `Int` never unifies with `Real`, so numbers never mix. Likewise an unbound
-//! class may be of bitvectors, and then only a `(_ BitVec n)` binds it: the bitvector functions of the theories are
-//! polymorphic in the width this way. These are the [`Domain`]s of unbound classes. Binding a class to a qualifier's
-//! sort parameter bounds the parameter by the class's domain instead: the qualifier records it, and is
-//! instantiated only at sorts in it. A qualifier's holes are inference variables, and those left unbound once its
-//! body is checked become sort parameters of their classes' domains ([`ItemCx::generalize`]).
+//! An unbound class may be numeric, and then only `Int` or `Real` binds it. `Int` never unifies with `Real`, so numbers
+//! never mix. Likewise an unbound class may be of bitvectors, and then only a `(_ BitVec n)` binds it: the bitvector
+//! functions of the theories are polymorphic in the width this way. These are the [`Domain`]s of unbound classes.
+//! Binding a class to a qualifier's sort parameter bounds the parameter by the class's domain instead: the qualifier
+//! records it, and is instantiated only at sorts in it. A qualifier's holes are inference variables, and those left
+//! unbound once its body is checked become sort parameters of their classes' domains ([`ItemCx::generalize`]).
 //!
 //! Two polymorphic sorts unify if their binders have the same parameters and their bodies unify, instantiated with
-//! the same placeholders, made in a new universe, as rustc does. Each variable has the universe it was made in, and
+//! the same placeholders, made in a new universe. Each variable has the universe it was made in, and
 //! stands only for sorts whose placeholders are of its universe or earlier: so no variable from outside a
 //! polymorphic sort stands for one of its parameters, which would let the parameter escape its binder.
 
@@ -75,7 +73,7 @@ impl UnifyKey for InferVar {
 impl UnifyValue for VarValue {
     type Error = Failure;
 
-    /// Joins the values of two classes, as flux does: two unbound classes give one whose domain is their meet, in the
+    /// Joins the values of two classes: two unbound classes give one whose domain is their meet, in the
     /// earlier of their universes, and two bound classes must be bound to the same sort. An unbound class is bound
     /// only by [`ItemCx::unify`], which checks that the sort is in the class's domain first, since that needs the
     /// arena.
@@ -211,19 +209,18 @@ impl ItemCx<'_> {
         }
     }
 
-    /// Unifies `a` and `b`, binding inference variables, by LF's rules (`unify1` in `SortCheck.hs`) except for
-    /// numbers:
+    /// Unifies `a` and `b`, binding inference variables:
     ///
     /// - an unbound variable unifies with any sort in its domain it doesn't occur in, and is bound to it; two unbound
     ///   variables join, if some sort is in both their domains;
     /// - applications unify if they apply the same constructor to as many arguments and their arguments unify, and
     ///   functions if their arguments and results do;
-    /// - an application of a variable, a parameter or a placeholder unifies with an application curried, as in
-    ///   Haskell: `(h a1..an)` with `(g b1..bm)`, `n <= m`, if `h` unifies with `(g b1..b(m-n))` and the last `n`
+    /// - an application of a variable, a parameter or a placeholder unifies with a partial application of a
+    ///   constructor: `(h a1..an)` with `(g b1..bm)`, `n <= m`, if `h` unifies with `(g b1..b(m-n))` and the last `n`
     ///   arguments pairwise;
     /// - polymorphic sorts unify if their binders have the same parameters and their bodies unify, with the
     ///   parameters instantiated with the same placeholders;
-    /// - otherwise the sorts must be equal. Unlike in LF, `Int` and `Real` don't unify.
+    /// - otherwise the sorts must be equal. In particular, `Int` and `Real` don't unify.
     ///
     /// On an error, at `span`, variables bound before the failure stay bound.
     pub fn unify(&mut self, a: Sort, b: Sort, span: Span) -> Result<()> {

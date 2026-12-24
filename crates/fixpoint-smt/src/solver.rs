@@ -18,8 +18,8 @@ pub enum SatResult {
     Unknown,
 }
 
-/// An incremental SMT solver, which owns the [`SmtContext`] its terms are built in and lives for one fixpoint solve
-/// (PLAN 1.4, lifetime). Terms of another solver don't have its term type, so they can't be passed to it.
+/// An incremental SMT solver, which owns the [`SmtContext`] its terms are built in and lives for one fixpoint solve.
+/// Terms of another solver don't have its term type, so they can't be passed to it.
 ///
 /// Declarations made through [`cx`](Self::cx) are given to the solver before its next command, and survive `pop`.
 /// An axiom is an assertion: one made before the first `push` holds in every query. After an error other than

@@ -460,7 +460,6 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::io::Write as _;
     use std::process::{Command, Stdio};
 
     use proptest::prelude::*;

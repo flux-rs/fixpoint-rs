@@ -7,7 +7,7 @@
 //! 3. Partition the kvars into cut and acyclic ones ([`Partition`]).
 //! 4. Compute the scope of each kvar ([`Scope`]) and the solutions of the acyclic kvars ([`AcyclicSolutions`]).
 //! 5. Solve the cut kvars by predicate abstraction ([`Qualifier`], [`Assignment`], [`solve`]).
-//! 6. Check the concrete heads ([`check`]).
+//! 6. Check the concrete heads ([`check()`]).
 
 use std::fmt::Debug;
 use std::hash::Hash;

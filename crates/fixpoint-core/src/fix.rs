@@ -3,18 +3,20 @@
 //! The solution of a cut kvar is the conjunction of its *alive* candidates ([`Assignment`]). It starts with all of
 //! them, and [`solve`] weakens it until every head of a cut kvar holds: it asks the solver which candidates a
 //! head's hypotheses don't imply, one query per candidate, and drops them. Dropping candidates of `κ` can break the
-//! heads that read `κ`, so those are checked again. Alive sets only shrink, so this terminates.
+//! heads that `κ` reaches, so those are checked again. Alive sets only shrink, so this terminates.
 //!
-//! A head *reads* a cut kvar `κ` if `κ` is in its hypotheses, either directly or through acyclic kvars, whose
-//! solutions mention the kvars in their own heads' hypotheses. Heads are checked in the order of their kvar's
-//! *rank*, then in tree order. The rank orders the strongly connected components of the graph on cut kvars where
-//! `κ` has an edge to the kvar of each head that reads `κ`: a kvar comes after the kvars it reads.
+//! A cut kvar `κ` *reaches* a predicate if the predicate applies `κ`, or applies an acyclic kvar whose solution `κ`
+//! reaches. The solution of an acyclic kvar is built from the hypotheses of its heads, so this extends *flows into*
+//! ([`Dep`]) through acyclic kvars. `κ` reaches a head if it reaches one of the head's hypotheses. Heads are checked
+//! in the order of their kvar's *rank*, then in tree order. The rank orders the strongly connected components of the
+//! graph on cut kvars where `κ` has an edge to the kvar of each head that `κ` reaches. A kvar comes after the kvars
+//! that reach its heads.
 //!
 //! A [`Weakener`] keeps the hypotheses of the head weakened last asserted, so that the next weakening asserts only
 //! those that aren't asserted already. Its *cursor* stands at a node of the tree, and the solver holds the hypotheses
 //! of the path from the root down to it: the binders declared, and one solver scope for each implication, with its
-//! guards asserted. A step of the path, an implication, is *current* while none of the cut kvars its guards read has
-//! been weakened since they were asserted. The *reusable point* of a node is the deepest step of the cursor's path
+//! guards asserted. A step of the path, an implication, is *current* while none of the cut kvars that reach its
+//! guards has been weakened since they were asserted. The *reusable point* of a node is the deepest step of the cursor's path
 //! that is on the node's path and current, with every step above it. To move to a node, the cursor climbs up to its
 //! reusable point, closing the scopes below it, and descends from there to the node, opening a scope for each
 //! implication on the way.
@@ -167,7 +169,7 @@ struct Weakener<'a, L: Lang, S: Solver, T> {
     assignment: Assignment<L>,
     cstr: &'a Constraint<L>,
     partition: &'a Partition,
-    reads: Reads,
+    reach: Reach,
     hyps: Hyps<'a, L, S::Cx>,
     solver: &'a mut S,
     encoder: &'a mut T,
@@ -178,7 +180,7 @@ struct Weakener<'a, L: Lang, S: Solver, T> {
 /// A step of the cursor's path: an implication, whose guards are asserted in a solver scope of its own.
 struct Step {
     node: CstrId,
-    /// The cut kvars its guards read, with their versions when the guards were asserted.
+    /// The cut kvars that reach its guards, with their versions when the guards were asserted.
     kvar_versions: Vec<(KVarId, u32)>,
 }
 
@@ -202,7 +204,7 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
             assignment: Assignment::new(lang, cstr, partition, quals, higher_order),
             cstr,
             partition,
-            reads: Reads::new(cstr, dep, partition),
+            reach: Reach::new(cstr, dep, partition),
             hyps: Hyps::new(quals, solutions),
             solver,
             encoder,
@@ -214,15 +216,15 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     fn iterate(&mut self) -> Result<(), T::Error> {
         let cstr = self.cstr;
         let mut worklist = Worklist::new(cstr.heads().len());
-        for &h in &self.reads.cut_heads {
-            worklist.push(h, self.reads.rank[self.reads.kvar(cstr, h)]);
+        for &h in &self.reach.cut_heads {
+            worklist.push(h, self.reach.rank[self.reach.kvar(cstr, h)]);
         }
         while let Some(h) = worklist.pop() {
-            let k = self.reads.kvar(cstr, h);
+            let k = self.reach.kvar(cstr, h);
             let drop = self.weaken(h)?;
             if self.assignment.weaken(k, &drop) {
-                for &r in &self.reads.readers[k] {
-                    worklist.push(r, self.reads.rank[self.reads.kvar(cstr, r)]);
+                for &r in &self.reach.reached[k] {
+                    worklist.push(r, self.reach.rank[self.reach.kvar(cstr, r)]);
                 }
             }
         }
@@ -320,7 +322,7 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
                 .pred(g, &self.assignment, self.encoder, self.solver.cx())?;
             self.solver.assert(t)?;
             if let Pred::KVar(app) = g {
-                let kvars = self.reads.read_by(app.kvar, self.partition);
+                let kvars = self.reach.reaching(app.kvar, self.partition);
                 kvar_versions.extend(kvars.into_iter().map(|k| (k, self.assignment.version(k))));
             }
         }
@@ -333,7 +335,7 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
 }
 
 impl Step {
-    /// Whether none of the cut kvars its guards read has been weakened since they were asserted.
+    /// Whether none of the cut kvars that reach its guards has been weakened since they were asserted.
     fn is_current<L: Lang>(&self, assignment: &Assignment<L>) -> bool {
         self.kvar_versions
             .iter()
@@ -370,28 +372,29 @@ impl Worklist {
     }
 }
 
-/// Which heads read which cut kvars, and the rank of each cut kvar.
-struct Reads {
+/// Which cut kvars reach which heads, and the rank of each cut kvar.
+struct Reach {
     /// The heads of cut kvars, in tree order.
     cut_heads: Vec<HeadId>,
-    /// The heads of cut kvars that read each cut kvar, ascending.
-    readers: IndexVec<KVarId, Vec<HeadId>>,
-    /// The rank of each cut kvar: a kvar has a greater rank than the kvars it reads, outside its own component.
+    /// The heads of cut kvars that each cut kvar reaches, ascending.
+    reached: IndexVec<KVarId, Vec<HeadId>>,
+    /// The rank of each cut kvar. A kvar has a greater rank than the kvars that reach its heads, outside its own
+    /// component.
     rank: IndexVec<KVarId, u32>,
-    /// The cut kvars that the solution of each acyclic kvar reads.
+    /// The cut kvars that reach the solution of each acyclic kvar.
     through: IndexVec<KVarId, Vec<KVarId>>,
 }
 
-impl Reads {
-    fn new<L: Lang>(cstr: &Constraint<L>, dep: &Dep, partition: &Partition) -> Reads {
+impl Reach {
+    fn new<L: Lang>(cstr: &Constraint<L>, dep: &Dep, partition: &Partition) -> Reach {
         let n = cstr.kvars().len();
 
-        // The cut kvars that the solution of each acyclic kvar reads: those read by the hypotheses of its heads. An
+        // The cut kvars that reach the solution of each acyclic kvar: those that reach the hypotheses of its heads. An
         // acyclic kvar comes after those that flow into it, so theirs are known by then.
         let mut through: IndexVec<KVarId, Vec<KVarId>> = IndexVec::from_elem_n(Vec::new(), n);
         for &k in partition.acyclic() {
-            let read = dep.heads(k).iter().flat_map(|&h| dep.hyps(h));
-            through[k] = expand(read, partition, &through);
+            let hyps = dep.heads(k).iter().flat_map(|&h| dep.hyps(h));
+            through[k] = expand(hyps, partition, &through);
         }
 
         let cut_heads: Vec<HeadId> = cstr
@@ -400,14 +403,14 @@ impl Reads {
                 |&h| matches!(&cstr.head(h).pred, Pred::KVar(app) if partition.is_cut(app.kvar)),
             )
             .collect();
-        let mut readers = IndexVec::from_elem_n(Vec::new(), n);
+        let mut reached = IndexVec::from_elem_n(Vec::new(), n);
         let mut succs: IndexVec<KVarId, Vec<KVarId>> = IndexVec::from_elem_n(Vec::new(), n);
         for &h in &cut_heads {
             let Pred::KVar(app) = &cstr.head(h).pred else {
                 unreachable!("a head of a cut kvar")
             };
             for k in expand(dep.hyps(h).iter(), partition, &through) {
-                readers[k].push(h);
+                reached[k].push(h);
                 succs[k].push(app.kvar);
             }
         }
@@ -425,17 +428,17 @@ impl Reads {
                 rank[k] = u32::try_from(r).expect("fewer than 2^32 kvars");
             }
         }
-        Reads {
+        Reach {
             cut_heads,
-            readers,
+            reached,
             rank,
             through,
         }
     }
 
-    /// Returns the cut kvars that an application of `k` reads: `k` if it is cut, and otherwise those its solution
-    /// reads.
-    fn read_by(&self, k: KVarId, partition: &Partition) -> Vec<KVarId> {
+    /// Returns the cut kvars that reach an application of `k`. If `k` is cut, that is `k` itself. Otherwise it is the
+    /// cut kvars that reach the solution of `k`.
+    fn reaching(&self, k: KVarId, partition: &Partition) -> Vec<KVarId> {
         expand(std::iter::once(&k), partition, &self.through)
     }
 
@@ -448,8 +451,8 @@ impl Reads {
     }
 }
 
-/// Returns the cut kvars that `kvars` read: each cut kvar itself, and what each acyclic kvar reads, as `through`
-/// says. Ascending, without repetitions.
+/// Returns the cut kvars that reach applications of `kvars`. A cut kvar reaches its own applications, and `through`
+/// says which cut kvars reach the applications of an acyclic kvar. The result is ascending, without repetitions.
 fn expand<'a>(
     kvars: impl Iterator<Item = &'a KVarId>,
     partition: &Partition,

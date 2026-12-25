@@ -43,3 +43,11 @@ The sources are flux (MIT), tock (Apache-2.0 or MIT) and liquid-haskell (BSD-3-C
 the end prints where the verdicts differ and how the times compare. `serve` shows the table as an HTML page, read
 again on each reload, so it can watch a run in progress. fixpoint-rs must be built with the solver APIs (the features
 `z3-api` and `cvc5-api`). The docstring describes the options and the output.
+
+## Running fixpoint-rs alone
+
+    ./run_all.py [corpus...] [-- fixpoint-rs options]
+
+`run_all.py` solves each query with fixpoint-rs only, and writes a table of verdicts and times. An experiment can
+count things over the whole corpus by printing `stat <name> <number>` lines on stderr: the table gets a column for
+each, and the summary sums them per corpus. The docstring describes the options and the output.

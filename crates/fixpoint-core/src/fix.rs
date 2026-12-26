@@ -374,7 +374,8 @@ impl Worklist {
 
 /// Which cut kvars reach which heads, and the rank of each cut kvar.
 struct Reach {
-    /// The heads of cut kvars, in tree order.
+    /// The live heads of cut kvars, in tree order. A head that isn't live assumes a bot kvar, which is solved to
+    /// `false`, so it holds whatever its kvar's candidates; asking about it would only get `unsat` back.
     cut_heads: Vec<HeadId>,
     /// The heads of cut kvars that each cut kvar reaches, ascending.
     reached: IndexVec<KVarId, Vec<HeadId>>,
@@ -399,9 +400,10 @@ impl Reach {
 
         let cut_heads: Vec<HeadId> = cstr
             .heads()
-            .filter(
-                |&h| matches!(&cstr.head(h).pred, Pred::KVar(app) if partition.is_cut(app.kvar)),
-            )
+            .filter(|&h| {
+                dep.is_live_head(h)
+                    && matches!(&cstr.head(h).pred, Pred::KVar(app) if partition.is_cut(app.kvar))
+            })
             .collect();
         let mut reached = IndexVec::from_elem_n(Vec::new(), n);
         let mut succs: IndexVec<KVarId, Vec<KVarId>> = IndexVec::from_elem_n(Vec::new(), n);

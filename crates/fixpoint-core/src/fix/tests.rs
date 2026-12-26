@@ -6,7 +6,7 @@ use fixpoint_data_structures::Idx;
 
 use super::*;
 use crate::test_lang::{Q, S};
-use crate::{Builder, KVarDecl};
+use crate::{Builder, KVarApp, KVarDecl};
 
 fn kvar(
     b: &mut Builder<S>,
@@ -112,4 +112,35 @@ fn higher_order() {
         candidates(&sorts, 2, &quals, true),
         [qual(0, &[0]), qual(0, &[1])]
     );
+}
+
+/// A head of a cut kvar that assumes a bot kvar isn't live once pruned, so it isn't weakened: `k1` has no heads, so
+/// the second head of the cut `k0` holds whatever `k0`'s candidates.
+#[test]
+fn dead_cut_head() {
+    let mut b = Builder::<S>::new();
+    let k0 = kvar(&mut b, "k0", 0, 0, true);
+    let k1 = kvar(&mut b, "k1", 0, 0, false);
+    let app = |kvar| {
+        Pred::KVar(KVarApp {
+            kvar,
+            args: vec![],
+            inst: (),
+        })
+    };
+    let base = b.head(app(k0), "").unwrap();
+    let dead = b.head(app(k0), "").unwrap();
+    let dead = b.implies(vec![app(k1)], dead).unwrap();
+    let conc = b.head(Pred::Expr("p"), "").unwrap();
+    let conc = b.implies(vec![app(k0)], conc).unwrap();
+    let root = b.and(vec![base, dead, conc]).unwrap();
+    let c = b.finish(root).unwrap();
+    let mut dep = Dep::new(&c);
+    let cut_heads = |dep: &Dep| {
+        let partition = Partition::new(&c, dep, true);
+        Reach::new(&c, dep, &partition).cut_heads
+    };
+    assert_eq!(cut_heads(&dep), [HeadId::new(0), HeadId::new(1)]);
+    dep.prune(&S::default(), &c);
+    assert_eq!(cut_heads(&dep), [HeadId::new(0)]);
 }

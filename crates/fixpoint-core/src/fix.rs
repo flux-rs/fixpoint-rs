@@ -17,7 +17,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use fixpoint_data_structures::{BitSet, IndexVec, SetVec, newtype_index};
-use fixpoint_profile::{Level, time, timer};
+use fixpoint_profile::{Level, timer};
 use fixpoint_smt::{SatResult, SmtContext, Solver};
 
 use crate::cursor::Cursor;
@@ -129,15 +129,8 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     encoder: &mut T,
 ) -> Result<Assignment<L>, T::Error> {
     let _t = timer(Level::Phase, "solve");
-    let mut weakener = Weakener {
-        chcs,
-        assignment: Assignment::new(lang, chcs, higher_order),
-        cursor: Cursor::new(chcs),
-        solver,
-        encoder,
-    };
-    weakener.iterate()?;
-    weakener.cursor.close(weakener.solver)?;
+    let mut weakener = Weakener::new(lang, chcs, higher_order, encoder);
+    weakener.iterate_to_fixpoint(solver)?;
     Ok(weakener.assignment)
 }
 
@@ -145,15 +138,28 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
 struct Weakener<'a, L: Lang, S: Solver, T> {
     chcs: &'a ChcSystem<'a, L, S::Cx>,
     assignment: Assignment<L>,
-    /// The body whose hypotheses `solver` holds.
-    cursor: Cursor<'a, L, S>,
-    solver: &'a mut S,
     encoder: &'a mut T,
 }
 
-impl<L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'_, L, S, T> {
-    /// Weakens the assignment until every rule holds.
-    fn iterate(&mut self) -> Result<(), T::Error> {
+impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
+    /// A weakener of the strongest assignment of the kvars of `chcs`, whose candidates use function-sorted arguments only
+    /// if `higher_order` is set.
+    fn new(
+        lang: &L,
+        chcs: &'a ChcSystem<'a, L, S::Cx>,
+        higher_order: bool,
+        encoder: &'a mut T,
+    ) -> Self {
+        Self {
+            chcs,
+            assignment: Assignment::new(lang, chcs, higher_order),
+            encoder,
+        }
+    }
+
+    /// Weakens the assignment until every rule holds, in `solver`, which must have no scope open.
+    fn iterate_to_fixpoint(&mut self, solver: &mut S) -> Result<(), T::Error> {
+        let mut cursor = Cursor::new(self.chcs, solver);
         let rules = self.chcs.rules();
         let graph = RuleGraph::new(self.chcs);
         let mut worklist = Worklist::new(rules.len());
@@ -162,33 +168,30 @@ impl<L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'_, L, S, T> {
         }
         while let Some(r) = worklist.pop() {
             let k = rules[r].kvar;
-            let drop = self.weaken(r)?;
+            let drop = self.weaken(r, &mut cursor)?;
             if self.assignment.weaken(k, &drop) {
                 for &u in &graph.uses[k] {
                     worklist.push(u, graph.rank[rules[u].kvar]);
                 }
             }
         }
+        cursor.close()?;
         Ok(())
     }
 
     /// Returns the alive candidates of the kvar of the rule `r` that its body doesn't imply. Moves the cursor to the
     /// body, and asks about each candidate in turn.
-    fn weaken(&mut self, r: RuleId) -> Result<Vec<CandId>, T::Error> {
+    fn weaken(&mut self, r: RuleId, cursor: &mut Cursor<L, S>) -> Result<Vec<CandId>, T::Error> {
         let _t = timer(Level::Detail, "weaken");
         let rule = &self.chcs.rules()[r];
         let quals = self.chcs.quals();
-        self.cursor
-            .move_to(rule.body, &self.assignment, self.solver, self.encoder)?;
+        cursor.move_to(rule.body, &self.assignment, self.encoder)?;
         let mut drop = Vec::new();
         for (c, cand) in self.assignment.alive(rule.kvar) {
-            let cx = self.solver.cx();
+            let cx = cursor.cx();
             let t = lower::candidate(cand, &rule.args, rule.inst, quals, self.encoder, cx)?;
-            let not_t = self.solver.cx().not(t)?;
-            let result = time(Level::Detail, "check-sat", || {
-                self.solver.check_assuming(&[not_t])
-            })?;
-            if result != SatResult::Unsat {
+            let not_t = cursor.cx().not(t)?;
+            if cursor.check_assuming(&[not_t])? != SatResult::Unsat {
                 drop.push(c);
             }
         }

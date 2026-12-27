@@ -1,6 +1,7 @@
 //! Moving a solver between the bodies of a system of CHCs ([`Cursor`]).
 
-use fixpoint_smt::Solver;
+use fixpoint_profile::{Level, time};
+use fixpoint_smt::{SatResult, Solver, Term};
 
 use crate::encode::Encoder;
 use crate::lower::{BodyId, ChcSystem};
@@ -20,6 +21,8 @@ pub(crate) struct Cursor<'a, L: Lang, S: Solver> {
     chcs: &'a ChcSystem<'a, L, S::Cx>,
     /// The steps, outermost first.
     path: Vec<Step>,
+    /// The solver, with a scope open for each step.
+    solver: &'a mut S,
 }
 
 /// A step of the cursor's path: a body, whose own hypotheses are asserted in a solver scope of its own.
@@ -30,37 +33,51 @@ struct Step {
 }
 
 impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
-    /// A cursor at no body, over the bodies of `chcs`. The solver it moves must be the one `chcs` was made in, with no
-    /// scope open, and always the same.
-    pub(crate) fn new(chcs: &'a ChcSystem<'a, L, S::Cx>) -> Self {
+    /// A cursor at no body, over the bodies of `chcs`. `solver` must be the one `chcs` was made in, with no scope open.
+    pub(crate) fn new(chcs: &'a ChcSystem<'a, L, S::Cx>, solver: &'a mut S) -> Self {
         Cursor {
             chcs,
             path: Vec::new(),
+            solver,
         }
     }
 
-    /// Moves to `body`, or to no body if it is `None`, so that `solver` holds its hypotheses as `assignment` solves the
+    /// Moves to `body`, or to no body if it is `None`, so that the solver holds its hypotheses as `assignment` solves the
     /// kvars: climbs up to its reusable point, and descends from there.
     pub(crate) fn move_to<T: Encoder<L, S::Cx>>(
         &mut self,
         body: Option<BodyId>,
         assignment: &Assignment<L>,
-        solver: &mut S,
         encoder: &mut T,
     ) -> Result<(), T::Error> {
         let mut bodies: Vec<BodyId> = self.chcs.body_chain(body).collect();
         bodies.reverse();
         let kept = self.reusable_point(&bodies, assignment);
-        self.climb_to(kept, solver)?;
+        self.climb_to(kept)?;
         for &b in &bodies[kept..] {
-            self.descend(b, assignment, solver, encoder)?;
+            self.descend(b, assignment, encoder)?;
         }
         Ok(())
     }
 
+    /// Returns the context terms are built in.
+    pub(crate) fn cx(&mut self) -> &mut S::Cx {
+        self.solver.cx()
+    }
+
+    /// Checks the hypotheses of the body the cursor is at together with `assumptions`, which hold for this check only.
+    pub(crate) fn check_assuming(
+        &mut self,
+        assumptions: &[Term<S>],
+    ) -> fixpoint_smt::Result<SatResult> {
+        time(Level::Detail, "check-sat", || {
+            self.solver.check_assuming(assumptions)
+        })
+    }
+
     /// Moves to no body, closing every scope.
-    pub(crate) fn close(mut self, solver: &mut S) -> fixpoint_smt::Result<()> {
-        self.climb_to(0, solver)
+    pub(crate) fn close(mut self) -> fixpoint_smt::Result<()> {
+        self.climb_to(0)
     }
 
     /// Returns the depth of the reusable point of a body, given it and those it extends, outermost first: how many steps
@@ -74,9 +91,9 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
     }
 
     /// Climbs up until the path has `depth` steps, closing the scopes of the others.
-    fn climb_to(&mut self, depth: usize, solver: &mut S) -> fixpoint_smt::Result<()> {
+    fn climb_to(&mut self, depth: usize) -> fixpoint_smt::Result<()> {
         for _ in depth..self.path.len() {
-            solver.pop()?;
+            self.solver.pop()?;
         }
         self.path.truncate(depth);
         Ok(())
@@ -88,14 +105,13 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         &mut self,
         body: BodyId,
         assignment: &Assignment<L>,
-        solver: &mut S,
         encoder: &mut T,
     ) -> Result<(), T::Error> {
         let b = self.chcs.body(body);
-        solver.push()?;
+        self.solver.push()?;
         for hyp in &b.hyps {
-            let t = hyp.fill(assignment, self.chcs.quals(), encoder, solver.cx())?;
-            solver.assert(t)?;
+            let t = hyp.fill(assignment, self.chcs.quals(), encoder, self.solver.cx())?;
+            self.solver.assert(t)?;
         }
         let kvar_versions = b.kvars.iter().map(|&k| (k, assignment.version(k)));
         self.path.push(Step {

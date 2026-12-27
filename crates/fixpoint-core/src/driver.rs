@@ -70,7 +70,7 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     let partition = Partition::new(cstr, &dep, config.eliminate_non_cut);
     let scope = Scope::new(lang, cstr, &dep, config.padding);
     let solutions = AcyclicSolutions::new(cstr, &dep, &partition, &scope);
-    let preds = PredTables::lower(cstr, &dep, &solutions, encoder, solver.cx())?;
+    let preds = PredTables::lower(lang, cstr, &dep, &solutions, encoder, solver.cx())?;
     let assignment = solve(
         lang,
         cstr,

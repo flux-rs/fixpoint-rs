@@ -47,8 +47,8 @@ pub trait Encoder<L: Lang, C: SmtContext> {
     ) -> Result<C::Term, Self::Error>;
 }
 
-/// The backend's term of each variable in scope: the constant declared for a binder, which in a cube is the constant
-/// of the occurrence being encoded.
+/// The backend's term of each variable in scope: the constant declared for its binder. In a cube, it is the constant of
+/// the occurrence being encoded, or the argument of the use that the variable equals.
 pub struct Env<L: Lang, C: SmtContext> {
     vars: FxHashMap<L::Var, C::Term>,
 }

@@ -49,6 +49,9 @@ pub(crate) struct CutApp<'a, L: Lang, C: SmtContext> {
 /// time its guard is asserted. While a cube is lowered, its binders are bound to its constants, so a kvar used in the
 /// cube refers to them for the binders it shares. This is exponential on chains of kvars whose cubes use the previous
 /// one.
+///
+/// A binder that is itself an argument of the cube's head gets no constant. The cube equates it to the argument at the
+/// same position of the use, so it is *eliminated*: bound to the term of that argument, which makes the equality trivial.
 pub struct PredTables<'a, L: Lang, C: SmtContext> {
     /// The guards of each live implication. Empty for every other node.
     guards: IndexVec<CstrId, Vec<Hyp<'a, L, C>>>,
@@ -62,6 +65,7 @@ impl<'a, L: Lang, C: SmtContext> PredTables<'a, L, C> {
     /// Lowers the guards and heads of `cstr` that are live, as `dep` says, declaring in `cx` the constants they need.
     /// Each eliminated kvar is its solution in `solutions`.
     pub fn lower<T: Encoder<L, C>>(
+        lang: &L,
         cstr: &'a Constraint<L>,
         dep: &Dep,
         solutions: &AcyclicSolutions<'a, L>,
@@ -70,6 +74,7 @@ impl<'a, L: Lang, C: SmtContext> PredTables<'a, L, C> {
     ) -> Result<Self, T::Error> {
         let _t = timer(Level::Phase, "lower");
         let mut lcx = LoweringCx {
+            lang,
             cstr,
             dep,
             solutions,
@@ -104,10 +109,11 @@ impl<'a, L: Lang, C: SmtContext> PredTables<'a, L, C> {
 
 /// The walk over the live nodes of a constraint that fills in its [`PredTables`].
 struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
+    lang: &'p L,
     cstr: &'a Constraint<L>,
     dep: &'p Dep,
     solutions: &'p AcyclicSolutions<'a, L>,
-    /// The constants of the binders above the current node, and of the binders of the cubes being unfolded.
+    /// The terms of the binders above the current node, and of the binders of the cubes being unfolded.
     env: Env<L, C>,
     encoder: &'p mut T,
     cx: &'p mut C,
@@ -194,13 +200,14 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         Ok(Hyp::Term(self.cx.or(&disjuncts)?))
     }
 
-    /// Lowers an occurrence of `cube` applied to `args`, over constants of its own. Returns its conjuncts.
+    /// Lowers an occurrence of `cube` applied to `args`, over constants of its own for the binders that `args` doesn't
+    /// fix. Returns its conjuncts.
     fn cube(
         &mut self,
         cube: &Cube<'a, L>,
         args: &[C::Term],
     ) -> Result<Vec<Hyp<'a, L, C>>, T::Error> {
-        let olds = self.bind_cube(cube)?;
+        let olds = self.bind_cube(cube, args)?;
         let conjuncts = self.cube_body(cube, args)?;
         for (b, old) in cube.exists.iter().zip(olds) {
             self.env.restore(&b.var, old);
@@ -208,13 +215,27 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         Ok(conjuncts)
     }
 
-    /// Binds each binder of `cube` to a fresh constant. Returns what each was bound to before.
-    fn bind_cube(&mut self, cube: &Cube<'a, L>) -> Result<Vec<Option<C::Term>>, T::Error> {
-        cube.exists.iter().map(|b| self.bind(b)).collect()
+    /// Binds each binder of `cube`: to the term in `args` of the first argument of the cube's head that is the binder,
+    /// or to a fresh constant if there is none. Returns what each was bound to before.
+    fn bind_cube(
+        &mut self,
+        cube: &Cube<'a, L>,
+        args: &[C::Term],
+    ) -> Result<Vec<Option<C::Term>>, T::Error> {
+        let head_vars: Vec<_> = cube.args.iter().map(|e| self.lang.as_var(e)).collect();
+        let mut olds = Vec::new();
+        for b in &cube.exists {
+            let fixed = head_vars.iter().position(|v| v.as_ref() == Some(&b.var));
+            olds.push(match fixed {
+                Some(i) => self.env.bind(b.var.clone(), args[i]),
+                None => self.bind(b)?,
+            });
+        }
+        Ok(olds)
     }
 
     /// Lowers the guards of `cube` and the equalities between its head's arguments and `args`, in the current
-    /// environment. An equality between equal terms is left out.
+    /// environment. An equality between equal terms is left out, such as that of an argument that fixes a binder.
     fn cube_body(
         &mut self,
         cube: &Cube<'a, L>,

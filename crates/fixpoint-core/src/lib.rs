@@ -73,7 +73,8 @@ pub trait Lang {
     /// A qualifier, whose instances are the candidates of the cut kvars.
     type Qual: Qualifier<Self>;
 
-    /// Checks whether the expression `e` is a variable. If it is, returns it.
+    /// Checks whether the expression `e` is a variable. If it is, returns it. [`Encoder::expr`] must then encode `e` as
+    /// the term the variable is bound to.
     fn as_var(&self, e: &Self::Expr) -> Option<Self::Var>;
 
     /// Checks whether the parameter `i` of the kvar named `kvar` is of a function sort. Qualifier parameters take

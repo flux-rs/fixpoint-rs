@@ -17,9 +17,9 @@
 //!
 //! Nothing is copied or substituted: a solution borrows from the constraint. The variables of the `forall`s are
 //! distinct, so a cube can quantify them under their own names. Encoding a cube replaces the `exists`: each occurrence
-//! of the cube gets its own constants for those variables ([`PredTables`](crate::PredTables)). A guard that applies
-//! another kvar stays an application, so solutions refer to each other in the order of [`Partition::acyclic`], and
-//! their total size is linear in the constraint.
+//! of the cube gets its own constants for those variables ([`PredTables`](crate::PredTables)), except for those that
+//! the head's arguments fix. A guard that applies another kvar stays an application, so solutions refer to each other
+//! in the order of [`Partition::acyclic`], and their total size is linear in the constraint.
 
 use crate::{
     Binder, BinderId, Constraint, Dep, HeadId, KVarId, Lang, NodeKind, Partition, Pred, Scope,

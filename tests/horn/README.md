@@ -15,6 +15,7 @@ These tests are new:
 - `pos/kvar-sort-params` and `neg/kvar-sort-params` declare kvars with sort parameters.
 - `neg/stale-scope` checks that weakening a head drops the guards of a kvar that was weakened since they were
   asserted.
+- `pos/kvar-repeated-arg` has heads that pass a binder twice, which must still make the two arguments equal.
 - `neg/kvar-two-uses` uses an eliminated kvar twice on one path, which must not share the values of its cubes' binders.
 - `pos/fn-values` and `neg/fn-values` apply functions taken out of a datatype and an array, and use a polymorphic
   function at two instances.

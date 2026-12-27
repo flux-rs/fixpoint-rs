@@ -10,8 +10,8 @@ use fixpoint_smt::{Lit, SmtContext};
 
 use crate::encode::{Encoder, Env};
 use crate::{
-    AcyclicSolution, AcyclicSolutions, Assignment, Binder, Candidate, Constraint, CstrId, Cube,
-    Dep, HeadId, KVarDecl, KVarId, Lang, NodeKind, Pred,
+    AcyclicSolution, Assignment, Binder, Candidate, Constraint, CstrId, Cube, Dep, HeadId,
+    KVarDecl, KVarId, Lang, NodeKind, Partition, Pred, Scope, acyclic_solution,
 };
 
 newtype_index! {
@@ -115,13 +115,16 @@ pub(crate) enum Hyp<'a, L: Lang, C: SmtContext> {
 }
 
 impl<'a, L: Lang, C: SmtContext> LoweredConstraint<'a, L, C> {
-    /// Lowers what is live in `cstr`, as `dep` says, declaring in `cx` the constants it needs. Each eliminated kvar is
-    /// its solution in `solutions`. The candidates of the others are to be made from `quals`.
+    /// Lowers what is live in `cstr`, as `dep` says, declaring in `cx` the constants it needs. The kvars that
+    /// aren't cut in `partition` are eliminated, with the scopes in `scope`. The candidates of the others are to be made
+    /// from `quals`.
+    #[allow(clippy::too_many_arguments)]
     pub fn lower<T: Encoder<L, C>>(
         lang: &L,
         cstr: &'a Constraint<L>,
         dep: &Dep,
-        solutions: &AcyclicSolutions<'a, L>,
+        partition: &Partition,
+        scope: &Scope,
         quals: &'a [L::Qual],
         encoder: &mut T,
         cx: &mut C,
@@ -129,12 +132,13 @@ impl<'a, L: Lang, C: SmtContext> LoweredConstraint<'a, L, C> {
         let _t = timer(Level::Phase, "lower");
         let kvars = cstr
             .kvars()
-            .map(|k| (!solutions.is_eliminated(k)).then(|| cstr.kvar(k)));
+            .map(|k| partition.is_cut(k).then(|| cstr.kvar(k)));
         let mut lcx = LoweringCx {
             lang,
             cstr,
             dep,
-            solutions,
+            partition,
+            scope,
             env: Env::new(),
             encoder,
             cx,
@@ -189,7 +193,8 @@ struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
     lang: &'p L,
     cstr: &'a Constraint<L>,
     dep: &'p Dep,
-    solutions: &'p AcyclicSolutions<'a, L>,
+    partition: &'p Partition,
+    scope: &'p Scope,
     /// The terms of the binders above the current node, and of the binders of the cubes being unfolded.
     env: Env<L, C>,
     encoder: &'p mut T,
@@ -245,7 +250,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
                     term,
                 });
             }
-            Pred::KVar(app) if self.solutions.is_eliminated(app.kvar) => {}
+            Pred::KVar(app) if !self.partition.is_cut(app.kvar) => {}
             Pred::KVar(app) => {
                 let args = self.exprs(&app.args)?;
                 self.lowered.rules.push(Rule {
@@ -273,13 +278,15 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
             Pred::Expr(e) => Ok(Hyp::Term(self.expr(e)?)),
             Pred::KVar(app) => {
                 let args = self.exprs(&app.args)?;
-                match self.solutions.solution(app.kvar) {
-                    Some(solution) => self.unfold(&solution, &args),
-                    None => Ok(Hyp::KVar {
+                if self.partition.is_cut(app.kvar) {
+                    Ok(Hyp::KVar {
                         kvar: app.kvar,
                         args,
                         inst: &app.inst,
-                    }),
+                    })
+                } else {
+                    let solution = acyclic_solution(self.cstr, self.dep, self.scope, app.kvar);
+                    self.unfold(&solution, &args)
                 }
             }
         }

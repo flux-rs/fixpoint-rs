@@ -8,8 +8,7 @@ use fixpoint_smt::{Dialect, Lit, SmtSort, TermArena, TermId};
 use super::*;
 use crate::test_lang::{Q, S};
 use crate::{
-    AcyclicSolutions, Builder, Constraint, Dep, Env, KVarApp, KVarDecl, Padding, Partition, Pred,
-    Scope, Subst,
+    Builder, Constraint, Dep, Env, KVarApp, KVarDecl, Padding, Partition, Pred, Scope, Subst,
 };
 
 fn kvar(
@@ -40,9 +39,8 @@ fn candidates(
     let root = b.head(Pred::Expr("true"), "").unwrap();
     let c = b.finish(root).unwrap();
     let lang = S::with_kvars(&[("k", sorts)]);
-    let assignment = with_lowered(&lang, &c, &Dep::new(&c), quals, |lowered| {
-        Assignment::new(&lang, lowered, higher_order)
-    });
+    let lowered = lower(&lang, &c, &Dep::new(&c), quals);
+    let assignment = Assignment::new(&lang, &lowered, higher_order);
     assignment
         .candidates(k)
         .iter()
@@ -154,22 +152,20 @@ impl Encoder<S, TermArena> for True {
     }
 }
 
-/// Lowers `cstr`, whose dependencies are `dep`, with every expression encoded as `true`. Returns what `f` returns for
-/// it.
-fn with_lowered<R>(
+/// Lowers `cstr`, whose dependencies are `dep`, with every expression encoded as `true`.
+fn lower<'a>(
     lang: &S,
-    cstr: &Constraint<S>,
+    cstr: &'a Constraint<S>,
     dep: &Dep,
-    quals: &[Q],
-    f: impl FnOnce(&LoweredConstraint<'_, S, TermArena>) -> R,
-) -> R {
+    quals: &'a [Q],
+) -> LoweredConstraint<'a, S, TermArena> {
     let partition = Partition::new(cstr, dep, true);
     let scope = Scope::new(lang, cstr, dep, Padding::Scope);
-    let solutions = AcyclicSolutions::new(cstr, dep, &partition, &scope);
     let mut cx = TermArena::new(Dialect::Z3);
-    let lowered =
-        LoweredConstraint::lower(lang, cstr, dep, &solutions, quals, &mut True, &mut cx).unwrap();
-    f(&lowered)
+    LoweredConstraint::lower(
+        lang, cstr, dep, &partition, &scope, quals, &mut True, &mut cx,
+    )
+    .unwrap()
 }
 
 /// A head of a cut kvar that assumes a bot kvar isn't live once pruned, so it gives no rule: `k1` has no heads, so
@@ -196,10 +192,9 @@ fn dead_rule() {
     let mut dep = Dep::new(&c);
     // The kvar of each rule, and whether it has a body.
     let rules = |dep: &Dep| {
-        with_lowered(&S::default(), &c, dep, &[], |lowered| {
-            let rules = lowered.rules().iter().map(|r| (r.kvar, r.body.is_some()));
-            rules.collect::<Vec<_>>()
-        })
+        let lowered = lower(&S::default(), &c, dep, &[]);
+        let rules = lowered.rules().iter().map(|r| (r.kvar, r.body.is_some()));
+        rules.collect::<Vec<_>>()
     };
     assert_eq!(rules(&dep), [(k0, false), (k0, true)]);
     dep.prune(&S::default(), &c);

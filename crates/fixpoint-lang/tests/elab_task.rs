@@ -5,8 +5,8 @@
 mod common;
 
 use fixpoint_core::{
-    AcyclicSolutions, Candidate, Constraint, CstrId, Dep, KVarId, Lang, NodeKind, Padding,
-    Partition, Pred, Qualifier, Scope, candidates,
+    Candidate, Constraint, CstrId, Dep, KVarId, Lang, NodeKind, Padding, Partition, Pred,
+    Qualifier, Scope, acyclic_solution, candidates,
 };
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
@@ -151,13 +151,12 @@ fn check_scope(task: &Task) {
 /// head's path, and none of the solution's free variables.
 fn check_solution(c: &Constraint<Arena>, dep: &Dep, scope: &Scope, k: KVarId) {
     let partition = Partition::new(c, dep, true);
-    let solutions = AcyclicSolutions::new(c, dep, &partition, scope);
-    let Some(solution) = solutions.solution(k) else {
-        assert!(partition.is_cut(k));
+    if partition.is_cut(k) {
         return;
-    };
+    }
+    let solution = acyclic_solution(c, dep, scope, k);
     assert_eq!(solution.cubes.len(), dep.heads(k).len());
-    let shared: Vec<_> = solutions.shared(k).map(|b| c.binder(b).var).collect();
+    let shared: Vec<_> = scope.shared(c, k).map(|b| c.binder(b).var).collect();
     for cube in &solution.cubes {
         let node = c.head(cube.head).node;
         let on_path: Vec<_> = c

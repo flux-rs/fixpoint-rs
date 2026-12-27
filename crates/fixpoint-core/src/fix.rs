@@ -56,7 +56,7 @@ struct KVarState<L: Lang> {
 impl<L: Lang> Assignment<L> {
     /// Returns the strongest assignment of the kvars of `lowered`: every candidate made from its qualifiers is alive.
     /// Function-sorted arguments are used only if `higher_order` is set.
-    pub fn new<C: SmtContext>(
+    pub(crate) fn new<C: SmtContext>(
         lang: &L,
         lowered: &LoweredConstraint<'_, L, C>,
         higher_order: bool,
@@ -116,21 +116,22 @@ impl<L: Lang> Assignment<L> {
     }
 }
 
-/// Solves the kvars of `lowered` by predicate abstraction, in `solver`, starting from `assignment`, the strongest one
-/// ([`Assignment::new`]). Returns the weakest assignment made of its candidates under which every rule holds. A candidate
-/// that the solver can't decide is dropped.
+/// Solves the kvars of `lowered` by predicate abstraction over the candidates made from its qualifiers, in `solver`.
+/// Returns the strongest assignment of them, of those made of candidates, under which every rule holds. Function-sorted
+/// arguments are used only if `higher_order` is set. A candidate that the solver can't decide is dropped.
 ///
 /// `solver` must be the one `lowered` was made in, with the axioms asserted and no scope open.
 pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
+    lang: &L,
     lowered: &LoweredConstraint<'_, L, S::Cx>,
-    assignment: Assignment<L>,
+    higher_order: bool,
     solver: &mut S,
     encoder: &mut T,
 ) -> Result<Assignment<L>, T::Error> {
     let _t = timer(Level::Phase, "solve");
     let mut weakener = Weakener {
         lowered,
-        assignment,
+        assignment: Assignment::new(lang, lowered, higher_order),
         cursor: Cursor::new(lowered),
         solver,
         encoder,

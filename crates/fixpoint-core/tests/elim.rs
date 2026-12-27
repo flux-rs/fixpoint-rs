@@ -5,18 +5,18 @@
 mod common;
 
 use fixpoint_core::{
-    AcyclicSolutions, Binder, Builder, Constraint, CstrId, Cube, Dep, KVarApp, KVarDecl, KVarId,
-    Padding, Partition, Pred, Scope,
+    Binder, Builder, Constraint, CstrId, Cube, Dep, KVarApp, KVarDecl, KVarId, Padding, Partition,
+    Pred, Scope, acyclic_solution,
 };
 
 use common::S;
 
-fn kvar(b: &mut Builder<S>, name: &'static str, arity: usize, cut: bool) -> KVarId {
+fn kvar(b: &mut Builder<S>, name: &'static str, arity: usize) -> KVarId {
     b.declare_kvar(KVarDecl {
         name,
         arity,
         self_args: arity.min(1),
-        cut,
+        cut: false,
     })
 }
 
@@ -55,24 +55,15 @@ fn show(c: &Constraint<S>, cube: &Cube<'_, S>) -> String {
     )
 }
 
-/// Returns the cubes of the solution of `k`, and its free variables, innermost first. Returns `None` if `k` is cut.
-fn solution(
-    c: &Constraint<S>,
-    k: KVarId,
-    padding: Padding,
-) -> Option<(Vec<String>, Vec<&'static str>)> {
+/// Returns the cubes of the solution of the acyclic kvar `k`, and its free variables, innermost first.
+fn solution(c: &Constraint<S>, k: KVarId, padding: Padding) -> (Vec<String>, Vec<&'static str>) {
     let dep = Dep::new(c);
-    let partition = Partition::new(c, &dep, true);
+    assert!(!Partition::new(c, &dep, true).is_cut(k));
     let scope = Scope::new(&S::default(), c, &dep, padding);
-    let solutions = AcyclicSolutions::new(c, &dep, &partition, &scope);
-    let cubes = solutions
-        .solution(k)?
-        .cubes
-        .iter()
-        .map(|cube| show(c, cube))
-        .collect();
-    let shared = solutions.shared(k).map(|b| c.binder(b).var).collect();
-    Some((cubes, shared))
+    let solution = acyclic_solution(c, &dep, &scope, k);
+    let cubes = solution.cubes.iter().map(|cube| show(c, cube)).collect();
+    let shared = scope.shared(c, k).map(|b| c.binder(b).var).collect();
+    (cubes, shared)
 }
 
 /// The constraint
@@ -83,7 +74,7 @@ fn solution(
 /// ```
 fn example(head: &[&'static str], guard: &[&'static str]) -> (Constraint<S>, KVarId) {
     let mut b = Builder::<S>::new();
-    let k = kvar(&mut b, "k", head.len(), false);
+    let k = kvar(&mut b, "k", head.len());
     let h = b.head(app(k, head), "").unwrap();
     let hv = implies(&mut b, Pred::Expr("(= v y)"), h);
     let fv = forall(&mut b, "v", hv);
@@ -103,7 +94,7 @@ fn well_scoped() {
     let (c, k) = example(&["v", "y", "x"], &["w", "y", "x"]);
     for padding in [Padding::Explicit, Padding::Scope] {
         let expected = (vec!["∃v. (= v y); v, y, x".to_string()], vec!["y", "x"]);
-        assert_eq!(solution(&c, k, padding), Some(expected), "{padding:?}");
+        assert_eq!(solution(&c, k, padding), expected, "{padding:?}");
     }
 }
 
@@ -112,9 +103,9 @@ fn well_scoped() {
 fn binder_not_passed() {
     let (c, k) = example(&["v", "x"], &["w", "x"]);
     let explicit = (vec!["∃y v. (> y x), (= v y); v, x".to_string()], vec!["x"]);
-    assert_eq!(solution(&c, k, Padding::Explicit), Some(explicit));
+    assert_eq!(solution(&c, k, Padding::Explicit), explicit);
     let scope = (vec!["∃v. (= v y); v, x".to_string()], vec!["y", "x"]);
-    assert_eq!(solution(&c, k, Padding::Scope), Some(scope));
+    assert_eq!(solution(&c, k, Padding::Scope), scope);
 }
 
 /// A kvar has one cube for each head, in tree order. A guard that applies another kvar stays an application.
@@ -122,8 +113,8 @@ fn binder_not_passed() {
 fn cubes_and_nested_kvars() {
     // ∀x. and (κ0(x)) (∀y. κ0(y) → κ1(y)) (∀z. (> z 0) → κ1(z)) (∀w. κ1(w) → (> w 0))
     let mut b = Builder::<S>::new();
-    let k0 = kvar(&mut b, "k0", 1, false);
-    let k1 = kvar(&mut b, "k1", 1, false);
+    let k0 = kvar(&mut b, "k0", 1);
+    let k1 = kvar(&mut b, "k1", 1);
     let h0 = b.head(app(k0, &["x"]), "").unwrap();
     let h = b.head(app(k1, &["y"]), "").unwrap();
     let iy = implies(&mut b, app(k0, &["y"]), h);
@@ -143,42 +134,27 @@ fn cubes_and_nested_kvars() {
     // No occurrence of `κ1` passes `x`: `Explicit` makes it existential.
     let k1 = |c: &Constraint<S>, padding| solution(c, k1, padding);
     let explicit = cubes(&["∃x y. k0(y); y", "∃x z. (> z 0); z"]);
-    assert_eq!(k1(&c, Padding::Explicit), Some((explicit, vec![])));
+    assert_eq!(k1(&c, Padding::Explicit), (explicit, vec![]));
     let scope = cubes(&["∃y. k0(y); y", "∃z. (> z 0); z"]);
-    assert_eq!(k1(&c, Padding::Scope), Some((scope, vec!["x"])));
+    assert_eq!(k1(&c, Padding::Scope), (scope, vec!["x"]));
 
     // `κ0`'s head is at the `and`, the LCA of its occurrences: under `Scope`, its cube is empty.
     let k0 = |c: &Constraint<S>, padding| solution(c, k0, padding);
-    assert_eq!(
-        k0(&c, Padding::Explicit),
-        Some((cubes(&["∃x. ; x"]), vec![]))
-    );
-    assert_eq!(
-        k0(&c, Padding::Scope),
-        Some((cubes(&["∃. ; x"]), vec!["x"]))
-    );
+    assert_eq!(k0(&c, Padding::Explicit), (cubes(&["∃x. ; x"]), vec![]));
+    assert_eq!(k0(&c, Padding::Scope), (cubes(&["∃. ; x"]), vec!["x"]));
 }
 
-/// A kvar with no heads has no cubes: its solution is `false`. A cut kvar has no solution here.
+/// A kvar with no heads has no cubes: its solution is `false`.
 #[test]
-fn no_heads_and_cut() {
-    // ∀x. and (κ(x) → (> x 0)) (c(x) → (> x 1))
+fn no_heads() {
+    // ∀x. κ(x) → (> x 0)
     let mut b = Builder::<S>::new();
-    let k = kvar(&mut b, "k", 1, false);
-    let cut = kvar(&mut b, "c", 1, true);
+    let k = kvar(&mut b, "k", 1);
     let h = b.head(Pred::Expr("(> x 0)"), "").unwrap();
     let i = implies(&mut b, app(k, &["x"]), h);
-    let h = b.head(Pred::Expr("(> x 1)"), "").unwrap();
-    let j = implies(&mut b, app(cut, &["x"]), h);
-    let and = b.and(vec![i, j]).unwrap();
-    let fx = forall(&mut b, "x", and);
+    let fx = forall(&mut b, "x", i);
     let c = b.finish(fx).unwrap();
     for padding in [Padding::Explicit, Padding::Scope] {
-        assert_eq!(
-            solution(&c, k, padding),
-            Some((vec![], vec!["x"])),
-            "{padding:?}"
-        );
-        assert_eq!(solution(&c, cut, padding), None, "{padding:?}");
+        assert_eq!(solution(&c, k, padding), (vec![], vec!["x"]), "{padding:?}");
     }
 }

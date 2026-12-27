@@ -6,8 +6,8 @@ use fixpoint_smt::Solver;
 
 use crate::encode::Encoder;
 use crate::{
-    AcyclicSolutions, Assignment, Constraint, Dep, HeadId, Lang, LoweredConstraint, Padding,
-    Partition, Scope, check, solve,
+    Assignment, Constraint, Dep, HeadId, Lang, LoweredConstraint, Padding, Partition, Scope, check,
+    solve,
 };
 
 /// How to solve a constraint.
@@ -68,11 +68,18 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     }
     let partition = Partition::new(cstr, &dep, config.eliminate_non_cut);
     let scope = Scope::new(lang, cstr, &dep, config.padding);
-    let solutions = AcyclicSolutions::new(cstr, &dep, &partition, &scope);
-    let lowered =
-        LoweredConstraint::lower(lang, cstr, &dep, &solutions, quals, encoder, solver.cx())?;
-    let assignment = Assignment::new(lang, &lowered, config.higher_order_qualifiers);
-    let assignment = solve(&lowered, assignment, solver, encoder)?;
+    let lowered = LoweredConstraint::lower(
+        lang,
+        cstr,
+        &dep,
+        &partition,
+        &scope,
+        quals,
+        encoder,
+        solver.cx(),
+    )?;
+    let higher_order = config.higher_order_qualifiers;
+    let assignment = solve(lang, &lowered, higher_order, solver, encoder)?;
     let failed = check(&lowered, &assignment, solver, encoder)?;
     Ok(Outcome { assignment, failed })
 }

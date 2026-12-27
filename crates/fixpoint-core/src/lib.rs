@@ -6,9 +6,11 @@
 //!    ([`Dep::prune`]).
 //! 3. Partition the kvars into cut and acyclic ones ([`Partition`]).
 //! 4. Compute the scope of each kvar ([`Scope`]) and the solutions of the acyclic kvars ([`AcyclicSolutions`]).
-//! 5. Lower the live guards and heads to solver terms, once ([`PredTables`]).
-//! 6. Solve the cut kvars by predicate abstraction ([`Qualifier`], [`Assignment`], [`solve`]).
-//! 7. Check the concrete heads ([`check()`]).
+//! 5. Lower the live part of the constraint to solver terms, once, with the acyclic kvars unfolded
+//!    ([`LoweredConstraint`]). What is left is a system of constrained Horn clauses, *rules* and *queries*, over the cut
+//!    kvars.
+//! 6. Solve its kvars by predicate abstraction, so that the rules hold ([`Qualifier`], [`Assignment`], [`solve`]).
+//! 7. Check the queries ([`check()`]).
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -22,6 +24,7 @@ mod test_lang;
 
 mod check;
 mod constraint;
+mod cursor;
 mod dep;
 mod driver;
 mod elim;
@@ -44,7 +47,7 @@ pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
 pub use encode::{Encoder, Env};
 pub use fix::{Assignment, CandId, solve};
-pub use lower::PredTables;
+pub use lower::LoweredConstraint;
 pub use partition::Partition;
 pub use qual::{Candidate, QualId, Qualifier, Subst, candidates};
 pub use scope::{Padding, Scope};

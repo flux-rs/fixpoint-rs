@@ -7,7 +7,10 @@ use fixpoint_smt::{Dialect, Lit, SmtSort, TermArena, TermId};
 
 use super::*;
 use crate::test_lang::{Q, S};
-use crate::{AcyclicSolutions, Builder, Dep, Env, KVarApp, KVarDecl, Padding, Pred, Scope, Subst};
+use crate::{
+    AcyclicSolutions, Builder, Constraint, Dep, Env, KVarApp, KVarDecl, Padding, Partition, Pred,
+    Scope, Subst,
+};
 
 fn kvar(
     b: &mut Builder<S>,
@@ -36,9 +39,10 @@ fn candidates(
     let k = kvar(&mut b, "k", sorts.len(), self_args, true);
     let root = b.head(Pred::Expr("true"), "").unwrap();
     let c = b.finish(root).unwrap();
-    let partition = Partition::new(&c, &Dep::new(&c), true);
     let lang = S::with_kvars(&[("k", sorts)]);
-    let assignment = Assignment::new(&lang, &c, &partition, quals, higher_order);
+    let assignment = with_lowered(&lang, &c, &Dep::new(&c), quals, |lowered| {
+        Assignment::new(&lang, lowered, higher_order)
+    });
     assignment
         .candidates(k)
         .iter()
@@ -150,10 +154,28 @@ impl Encoder<S, TermArena> for True {
     }
 }
 
-/// A head of a cut kvar that assumes a bot kvar isn't live once pruned, so it isn't weakened: `k1` has no heads, so
+/// Lowers `cstr`, whose dependencies are `dep`, with every expression encoded as `true`. Returns what `f` returns for
+/// it.
+fn with_lowered<R>(
+    lang: &S,
+    cstr: &Constraint<S>,
+    dep: &Dep,
+    quals: &[Q],
+    f: impl FnOnce(&LoweredConstraint<'_, S, TermArena>) -> R,
+) -> R {
+    let partition = Partition::new(cstr, dep, true);
+    let scope = Scope::new(lang, cstr, dep, Padding::Scope);
+    let solutions = AcyclicSolutions::new(cstr, dep, &partition, &scope);
+    let mut cx = TermArena::new(Dialect::Z3);
+    let lowered =
+        LoweredConstraint::lower(lang, cstr, dep, &solutions, quals, &mut True, &mut cx).unwrap();
+    f(&lowered)
+}
+
+/// A head of a cut kvar that assumes a bot kvar isn't live once pruned, so it gives no rule: `k1` has no heads, so
 /// the second head of the cut `k0` holds whatever `k0`'s candidates.
 #[test]
-fn dead_cut_head() {
+fn dead_rule() {
     let mut b = Builder::<S>::new();
     let k0 = kvar(&mut b, "k0", 0, 0, true);
     let k1 = kvar(&mut b, "k1", 0, 0, false);
@@ -172,18 +194,14 @@ fn dead_cut_head() {
     let root = b.and(vec![base, dead, conc]).unwrap();
     let c = b.finish(root).unwrap();
     let mut dep = Dep::new(&c);
-    let cut_heads = |dep: &Dep| {
-        let lang = S::default();
-        let partition = Partition::new(&c, dep, true);
-        let scope = Scope::new(&lang, &c, dep, Padding::Scope);
-        let solutions = AcyclicSolutions::new(&c, dep, &partition, &scope);
-        let mut cx = TermArena::new(Dialect::Z3);
-        PredTables::lower(&lang, &c, dep, &solutions, &mut True, &mut cx)
-            .unwrap()
-            .cut_heads()
-            .collect::<Vec<_>>()
+    // The kvar of each rule, and whether it has a body.
+    let rules = |dep: &Dep| {
+        with_lowered(&S::default(), &c, dep, &[], |lowered| {
+            let rules = lowered.rules().iter().map(|r| (r.kvar, r.body.is_some()));
+            rules.collect::<Vec<_>>()
+        })
     };
-    assert_eq!(cut_heads(&dep), [HeadId::new(0), HeadId::new(1)]);
+    assert_eq!(rules(&dep), [(k0, false), (k0, true)]);
     dep.prune(&S::default(), &c);
-    assert_eq!(cut_heads(&dep), [HeadId::new(0)]);
+    assert_eq!(rules(&dep), [(k0, false)]);
 }

@@ -269,15 +269,6 @@ impl<L: Lang> Constraint<L> {
             p,
         }
     }
-
-    /// The kvar that the head `h` applies. Panics if `h` is a concrete head.
-    #[track_caller]
-    pub(crate) fn kvar_at_head(&self, h: HeadId) -> KVarId {
-        match &self.head(h).pred {
-            Pred::KVar(kapp) => kapp.kvar,
-            Pred::Expr(_) => panic!("expected kvar head"),
-        }
-    }
 }
 
 /// A builder of a [`Constraint`], bottom-up: children are made before their parents. It also declares the kvars, so

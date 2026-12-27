@@ -1,44 +1,36 @@
-//! Lowering a constraint's guards and heads to solver terms, once, before solving ([`PredTables`]).
+//! Lowering a constraint to solver terms, once, before solving ([`LoweredConstraint`]).
 //!
 //! The walk over the constraint ([`LoweringCx`]) asks the client to encode each expression ([`Encoder`]), and unfolds
-//! the eliminated kvars into their cubes. The applications of cut kvars are left open, since they depend on the
+//! the eliminated kvars into their cubes. The applications of the other kvars are left open, since they depend on the
 //! assignment. So solving encodes no expression: it only fills those in ([`Hyp::fill`]).
 
-use fixpoint_data_structures::{Idx, IndexVec};
+use fixpoint_data_structures::{Idx, IndexVec, newtype_index};
 use fixpoint_profile::{Level, timer};
 use fixpoint_smt::{Lit, SmtContext};
 
 use crate::encode::{Encoder, Env};
 use crate::{
     AcyclicSolution, AcyclicSolutions, Assignment, Binder, Candidate, Constraint, CstrId, Cube,
-    Dep, HeadId, KVarId, Lang, NodeKind, Pred,
+    Dep, HeadId, KVarDecl, KVarId, Lang, NodeKind, Pred,
 };
 
-/// A hypothesis over solver terms, with the applications of cut kvars left to fill in ([`fill`](Self::fill)): a guard,
-/// or a conjunct of a cube.
+newtype_index! {
+    /// A body of a lowered constraint.
+    pub(crate) struct BodyId;
+}
+
+newtype_index! {
+    /// A rule of a lowered constraint, numbered in tree order.
+    pub(crate) struct RuleId;
+}
+
+/// The live part of a constraint as solver terms, with the eliminated kvars unfolded: all that solving and checking
+/// need.
 ///
-/// Hypotheses are asserted and never negated, which is what lets [`PredTables`] skolemize the cubes in them.
-pub(crate) enum Hyp<'a, L: Lang, C: SmtContext> {
-    /// A hypothesis with no cut kvar: an expression, or an eliminated kvar that no cut kvar reaches.
-    Term(C::Term),
-    /// An application of a cut kvar.
-    Cut(CutApp<'a, L, C>),
-    /// The solution of an eliminated kvar that some cut kvar reaches: the disjunction of its cubes, each the
-    /// conjunction of its guards and of the equalities for its head's arguments.
-    Or(Vec<Vec<Self>>),
-}
-
-/// A cut kvar applied to solver terms.
-pub(crate) struct CutApp<'a, L: Lang, C: SmtContext> {
-    /// The kvar.
-    pub(crate) kvar: KVarId,
-    /// The terms of its arguments.
-    pub(crate) args: Vec<C::Term>,
-    /// The instance it is applied at.
-    pub(crate) inst: &'a L::Inst,
-}
-
-/// The live guards and heads of a constraint as solver terms, in tables indexed by the constraint's own ids.
+/// It is a system of constrained Horn clauses (CHCs). There is one clause for each live head, unless its kvar is
+/// eliminated. The clause is a *rule*, which derives a kvar, if the head applies a kvar, and a *query*, which must hold
+/// once the kvars are solved, if it is concrete. Its body has the guards on the path to the head, and clauses share the
+/// part of their bodies that they have in common.
 ///
 /// Each binder of a live `forall` gets one constant for the whole solve, at the sort the encoder gives it
 /// ([`Encoder::sort`]). The variables of a constraint are distinct, so outside the binder's subtree no assertion in
@@ -54,29 +46,90 @@ pub(crate) struct CutApp<'a, L: Lang, C: SmtContext> {
 ///
 /// A binder that is itself an argument of the cube's head gets no constant. The cube equates it to the argument at the
 /// same position of the use, so it is *eliminated*: bound to the term of that argument, which makes the equality trivial.
-pub struct PredTables<'a, L: Lang, C: SmtContext> {
-    /// The guards of each live implication. Empty for every other node.
-    guards: IndexVec<CstrId, Vec<Hyp<'a, L, C>>>,
-    /// The cut kvars left to fill in the guards of each node, ascending, without repetitions.
-    kvars_in_guard: IndexVec<CstrId, Vec<KVarId>>,
-    /// The live concrete heads. `None` for the others.
-    concrete_heads: IndexVec<HeadId, Option<C::Term>>,
-    /// The live heads of cut kvars. `None` for the others.
-    cut_heads: IndexVec<HeadId, Option<CutApp<'a, L, C>>>,
+pub struct LoweredConstraint<'a, L: Lang, C: SmtContext> {
+    /// The bodies, each after the one it extends.
+    bodies: IndexVec<BodyId, Body<'a, L, C>>,
+    /// The rules, in tree order.
+    rules: IndexVec<RuleId, Rule<'a, L, C>>,
+    /// The queries, in tree order.
+    queries: Vec<Query<C>>,
+    /// The declarations of the kvars left to solve. `None` for the others.
+    kvars: IndexVec<KVarId, Option<&'a KVarDecl<L>>>,
+    /// The qualifiers that the candidates of the kvars are made from.
+    quals: &'a [L::Qual],
 }
 
-impl<'a, L: Lang, C: SmtContext> PredTables<'a, L, C> {
-    /// Lowers the guards and heads of `cstr` that are live, as `dep` says, declaring in `cx` the constants they need.
-    /// Each eliminated kvar is its solution in `solutions`.
+/// A body of clauses: the conjunction of its own hypotheses, and of those of the body it extends. It comes from an
+/// implication.
+pub(crate) struct Body<'a, L: Lang, C: SmtContext> {
+    /// The body it extends, if any.
+    pub(crate) parent: Option<BodyId>,
+    /// Its own hypotheses.
+    pub(crate) hyps: Vec<Hyp<'a, L, C>>,
+    /// The kvars applied in `hyps`, ascending, without repetitions.
+    pub(crate) kvars: Vec<KVarId>,
+}
+
+/// A clause that derives a kvar: its body implies `kvar(args)`.
+pub(crate) struct Rule<'a, L: Lang, C: SmtContext> {
+    /// The body. `None` if there are no hypotheses.
+    pub(crate) body: Option<BodyId>,
+    /// The kvar.
+    pub(crate) kvar: KVarId,
+    /// The terms of its arguments.
+    pub(crate) args: Vec<C::Term>,
+    /// The instance it is applied at.
+    pub(crate) inst: &'a L::Inst,
+}
+
+/// A clause that must hold once the kvars are solved: its body implies `term`.
+pub(crate) struct Query<C: SmtContext> {
+    /// The body. `None` if there are no hypotheses.
+    pub(crate) body: Option<BodyId>,
+    /// The head it comes from.
+    pub(crate) head: HeadId,
+    /// The term of the head.
+    pub(crate) term: C::Term,
+}
+
+/// A hypothesis, with the applications of kvars left to fill in ([`fill`](Self::fill)): a guard, or a conjunct of a
+/// cube.
+///
+/// Hypotheses are asserted and never negated, which is what lets [`LoweredConstraint`] skolemize the cubes in them.
+pub(crate) enum Hyp<'a, L: Lang, C: SmtContext> {
+    /// A hypothesis that applies no kvar, once the eliminated ones are unfolded.
+    Term(C::Term),
+    /// An application of a kvar.
+    KVar {
+        /// The kvar.
+        kvar: KVarId,
+        /// The terms of its arguments.
+        args: Vec<C::Term>,
+        /// The instance it is applied at.
+        inst: &'a L::Inst,
+    },
+    /// The unfolded solution of an eliminated kvar, if it applies other kvars: the disjunction of its cubes, each the
+    /// conjunction of its guards and of the equalities for its head's arguments. A CHC has no disjunctions in its body,
+    /// so a clause with this hypothesis stands for several.
+    Or(Vec<Vec<Self>>),
+}
+
+impl<'a, L: Lang, C: SmtContext> LoweredConstraint<'a, L, C> {
+    /// Lowers what is live in `cstr`, as `dep` says, declaring in `cx` the constants it needs. Each eliminated kvar is
+    /// its solution in `solutions`. The candidates of the others are to be made from `quals`.
     pub fn lower<T: Encoder<L, C>>(
         lang: &L,
         cstr: &'a Constraint<L>,
         dep: &Dep,
         solutions: &AcyclicSolutions<'a, L>,
+        quals: &'a [L::Qual],
         encoder: &mut T,
         cx: &mut C,
     ) -> Result<Self, T::Error> {
         let _t = timer(Level::Phase, "lower");
+        let kvars = cstr
+            .kvars()
+            .map(|k| (!solutions.is_eliminated(k)).then(|| cstr.kvar(k)));
         let mut lcx = LoweringCx {
             lang,
             cstr,
@@ -85,48 +138,53 @@ impl<'a, L: Lang, C: SmtContext> PredTables<'a, L, C> {
             env: Env::new(),
             encoder,
             cx,
-            tables: PredTables {
-                guards: cstr.nodes().map(|_| Vec::new()).collect(),
-                kvars_in_guard: cstr.nodes().map(|_| Vec::new()).collect(),
-                concrete_heads: cstr.heads().map(|_| None).collect(),
-                cut_heads: cstr.heads().map(|_| None).collect(),
+            lowered: LoweredConstraint {
+                bodies: IndexVec::new(),
+                rules: IndexVec::new(),
+                queries: Vec::new(),
+                kvars: kvars.collect(),
+                quals,
             },
         };
-        lcx.node(cstr.root())?;
-        Ok(lcx.tables)
+        lcx.node(cstr.root(), None)?;
+        Ok(lcx.lowered)
     }
 
-    /// Returns the guards of `node`: none if it isn't a live implication.
-    pub(crate) fn guards(&self, node: CstrId) -> &[Hyp<'a, L, C>] {
-        &self.guards[node]
+    /// Returns the body `b`.
+    pub(crate) fn body(&self, b: BodyId) -> &Body<'a, L, C> {
+        &self.bodies[b]
     }
 
-    /// Returns the live heads of cut kvars, in tree order. A head that isn't live assumes a bot kvar, which is solved to
-    /// `false`, or is of a top kvar, which is solved to `true`. So it holds, and there is no need to ask about it.
-    pub(crate) fn cut_heads(&self) -> impl Iterator<Item = HeadId> {
-        self.cut_heads
-            .iter_enumerated()
-            .filter_map(|(h, app)| app.as_ref().map(|_| h))
+    /// Returns `body` and the bodies it extends, innermost first.
+    pub(crate) fn body_chain(&self, body: Option<BodyId>) -> impl Iterator<Item = BodyId> {
+        std::iter::successors(body, |&b| self.bodies[b].parent)
     }
 
-    /// Returns the term of the concrete head `h`, or `None` if it is a head of a kvar or isn't live.
-    pub(crate) fn concrete_head(&self, h: HeadId) -> Option<C::Term> {
-        self.concrete_heads[h]
+    /// Returns the rules, in tree order. A head of a kvar that isn't live gives none: it assumes a bot kvar, which is
+    /// solved to `false`, or is of a top kvar, which is solved to `true`. So it holds, and there is no need to ask
+    /// about it.
+    pub(crate) fn rules(&self) -> &IndexVec<RuleId, Rule<'a, L, C>> {
+        &self.rules
     }
 
-    /// Returns the head `h` of a cut kvar, or `None` if it isn't one or isn't live.
-    pub(crate) fn cut_head(&self, h: HeadId) -> Option<&CutApp<'a, L, C>> {
-        self.cut_heads[h].as_ref()
+    /// Returns the queries, in tree order. A concrete head that isn't live gives none: it holds, as it is trivially
+    /// true or assumes a bot kvar.
+    pub(crate) fn queries(&self) -> &[Query<C>] {
+        &self.queries
     }
 
-    /// Returns the cut kvars left to fill in the guards of `node`, ascending, without repetitions: those that reach
-    /// its guards.
-    pub(crate) fn kvars_in_guard(&self, node: CstrId) -> &[KVarId] {
-        &self.kvars_in_guard[node]
+    /// Returns the declaration of each kvar left to solve, and `None` for the others.
+    pub(crate) fn kvars(&self) -> &IndexVec<KVarId, Option<&'a KVarDecl<L>>> {
+        &self.kvars
+    }
+
+    /// Returns the qualifiers that the candidates of the kvars are made from.
+    pub(crate) fn quals(&self) -> &'a [L::Qual] {
+        self.quals
     }
 }
 
-/// The walk over the live nodes of a constraint that fills in its [`PredTables`].
+/// The walk over the live nodes of a constraint that makes its [`LoweredConstraint`].
 struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
     lang: &'p L,
     cstr: &'a Constraint<L>,
@@ -136,45 +194,62 @@ struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
     env: Env<L, C>,
     encoder: &'p mut T,
     cx: &'p mut C,
-    tables: PredTables<'a, L, C>,
+    lowered: LoweredConstraint<'a, L, C>,
 }
 
 impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
-    /// Lowers the guards and heads at `node` and under it, if it is live.
-    fn node(&mut self, node: CstrId) -> Result<(), T::Error> {
+    /// Lowers what is at `node` and under it, if it is live. `body` is the body of the implications above it.
+    fn node(&mut self, node: CstrId, body: Option<BodyId>) -> Result<(), T::Error> {
         if !self.dep.is_live_node(node) {
             return Ok(());
         }
         let cstr = self.cstr;
         match cstr.kind(node) {
-            NodeKind::Head(h) => self.head(*h)?,
+            NodeKind::Head(h) => self.head(*h, body)?,
             NodeKind::And(children) => {
                 for &c in children {
-                    self.node(c)?;
+                    self.node(c, body)?;
                 }
             }
-            NodeKind::Forall { binder, body } => {
+            NodeKind::Forall {
+                binder,
+                body: under,
+            } => {
                 self.bind(cstr.binder(*binder))?;
-                self.node(*body)?;
+                self.node(*under, body)?;
             }
-            NodeKind::Implies { guards, body } => {
+            NodeKind::Implies {
+                guards,
+                body: under,
+            } => {
                 let hyps = self.hyps(guards)?;
-                self.tables.kvars_in_guard[node] = cut_kvars(&hyps);
-                self.tables.guards[node] = hyps;
-                self.node(*body)?;
+                let extended = self.lowered.bodies.push(Body {
+                    parent: body,
+                    kvars: kvars(&hyps),
+                    hyps,
+                });
+                self.node(*under, Some(extended))?;
             }
         }
         Ok(())
     }
 
-    /// Lowers the live head `h`, unless its kvar is eliminated.
-    fn head(&mut self, h: HeadId) -> Result<(), T::Error> {
+    /// Lowers the live head `h`, under the hypotheses of `body`, to a rule or a query, unless its kvar is eliminated.
+    fn head(&mut self, h: HeadId, body: Option<BodyId>) -> Result<(), T::Error> {
         match &self.cstr.head(h).pred {
-            Pred::Expr(e) => self.tables.concrete_heads[h] = Some(self.expr(e)?),
+            Pred::Expr(e) => {
+                let term = self.expr(e)?;
+                self.lowered.queries.push(Query {
+                    body,
+                    head: h,
+                    term,
+                });
+            }
             Pred::KVar(app) if self.solutions.is_eliminated(app.kvar) => {}
             Pred::KVar(app) => {
                 let args = self.exprs(&app.args)?;
-                self.tables.cut_heads[h] = Some(CutApp {
+                self.lowered.rules.push(Rule {
+                    body,
                     kvar: app.kvar,
                     args,
                     inst: &app.inst,
@@ -200,17 +275,17 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
                 let args = self.exprs(&app.args)?;
                 match self.solutions.solution(app.kvar) {
                     Some(solution) => self.unfold(&solution, &args),
-                    None => Ok(Hyp::Cut(CutApp {
+                    None => Ok(Hyp::KVar {
                         kvar: app.kvar,
                         args,
                         inst: &app.inst,
-                    })),
+                    }),
                 }
             }
         }
     }
 
-    /// Lowers an occurrence of `solution` applied to `args`. If no cut kvar reaches it, folds it into one term.
+    /// Lowers an occurrence of `solution` applied to `args`. If it applies no other kvar, folds it into one term.
     fn unfold(
         &mut self,
         solution: &AcyclicSolution<'a, L>,
@@ -297,8 +372,8 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
     }
 }
 
-/// Returns the cut kvars left to fill in `hyps`, ascending, without repetitions.
-fn cut_kvars<L: Lang, C: SmtContext>(hyps: &[Hyp<'_, L, C>]) -> Vec<KVarId> {
+/// Returns the kvars applied in `hyps`, ascending, without repetitions.
+fn kvars<L: Lang, C: SmtContext>(hyps: &[Hyp<'_, L, C>]) -> Vec<KVarId> {
     let mut kvars = Vec::new();
     for hyp in hyps {
         hyp.for_each_kvar(&mut |k| kvars.push(k));
@@ -308,18 +383,18 @@ fn cut_kvars<L: Lang, C: SmtContext>(hyps: &[Hyp<'_, L, C>]) -> Vec<KVarId> {
     kvars
 }
 
-/// Returns the terms of `hyps`, or `None` if some of them has a cut kvar left to fill in.
+/// Returns the terms of `hyps`, or `None` if some of them applies a kvar.
 fn terms<L: Lang, C: SmtContext>(hyps: &[Hyp<'_, L, C>]) -> Option<Vec<C::Term>> {
     let terms = hyps.iter().map(|p| match p {
         Hyp::Term(t) => Some(*t),
-        Hyp::Cut(_) | Hyp::Or(_) => None,
+        Hyp::KVar { .. } | Hyp::Or(_) => None,
     });
     terms.collect()
 }
 
 impl<L: Lang, C: SmtContext> Hyp<'_, L, C> {
-    /// Returns the term of the hypothesis under `assignment`, whose candidates are made from `quals`: a cut kvar
-    /// applied to arguments is the conjunction of its alive candidates.
+    /// Returns the term of the hypothesis under `assignment`, whose candidates are made from `quals`: a kvar applied to
+    /// arguments is the conjunction of its alive candidates.
     pub(crate) fn fill<T: Encoder<L, C>>(
         &self,
         assignment: &Assignment<L>,
@@ -329,7 +404,7 @@ impl<L: Lang, C: SmtContext> Hyp<'_, L, C> {
     ) -> Result<C::Term, T::Error> {
         match self {
             Hyp::Term(t) => Ok(*t),
-            Hyp::Cut(CutApp { kvar, args, inst }) => {
+            Hyp::KVar { kvar, args, inst } => {
                 let mut conjuncts = Vec::new();
                 for (_, cand) in assignment.alive(*kvar) {
                     conjuncts.push(candidate(cand, args, inst, quals, encoder, cx)?);
@@ -348,13 +423,11 @@ impl<L: Lang, C: SmtContext> Hyp<'_, L, C> {
         }
     }
 
-    /// Calls `f` on the kvar of each application left to fill in, once for each.
+    /// Calls `f` on the kvar of each application in the hypothesis, once for each.
     fn for_each_kvar(&self, f: &mut impl FnMut(KVarId)) {
         match self {
             Hyp::Term(_) => {}
-            Hyp::Cut(CutApp { kvar, .. }) => {
-                f(*kvar);
-            }
+            Hyp::KVar { kvar, .. } => f(*kvar),
             Hyp::Or(cubes) => {
                 for cube in cubes {
                     for hyp in cube {

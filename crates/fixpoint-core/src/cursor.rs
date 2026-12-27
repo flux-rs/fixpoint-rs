@@ -1,9 +1,9 @@
-//! Moving a solver between the bodies of a lowered constraint ([`Cursor`]).
+//! Moving a solver between the bodies of a system of CHCs ([`Cursor`]).
 
 use fixpoint_smt::Solver;
 
 use crate::encode::Encoder;
-use crate::lower::{BodyId, LoweredConstraint};
+use crate::lower::{BodyId, ChcSystem};
 use crate::{Assignment, KVarId, Lang};
 
 /// The body whose hypotheses a solver holds.
@@ -17,7 +17,7 @@ use crate::{Assignment, KVarId, Lang};
 /// current, with every step above it. To move to a body, the cursor climbs up to its reusable point, closing the scopes
 /// below it, and descends from there to the body, opening a scope for each step on the way.
 pub(crate) struct Cursor<'a, L: Lang, S: Solver> {
-    lowered: &'a LoweredConstraint<'a, L, S::Cx>,
+    chcs: &'a ChcSystem<'a, L, S::Cx>,
     /// The steps, outermost first.
     path: Vec<Step>,
 }
@@ -30,11 +30,11 @@ struct Step {
 }
 
 impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
-    /// A cursor at no body, over the bodies of `lowered`. The solver it moves must be the one `lowered` was made in,
-    /// with no scope open, and always the same.
-    pub(crate) fn new(lowered: &'a LoweredConstraint<'a, L, S::Cx>) -> Self {
+    /// A cursor at no body, over the bodies of `chcs`. The solver it moves must be the one `chcs` was made in, with no
+    /// scope open, and always the same.
+    pub(crate) fn new(chcs: &'a ChcSystem<'a, L, S::Cx>) -> Self {
         Cursor {
-            lowered,
+            chcs,
             path: Vec::new(),
         }
     }
@@ -48,7 +48,7 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         solver: &mut S,
         encoder: &mut T,
     ) -> Result<(), T::Error> {
-        let mut bodies: Vec<BodyId> = self.lowered.body_chain(body).collect();
+        let mut bodies: Vec<BodyId> = self.chcs.body_chain(body).collect();
         bodies.reverse();
         let kept = self.reusable_point(&bodies, assignment);
         self.climb_to(kept, solver)?;
@@ -91,10 +91,10 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         solver: &mut S,
         encoder: &mut T,
     ) -> Result<(), T::Error> {
-        let b = self.lowered.body(body);
+        let b = self.chcs.body(body);
         solver.push()?;
         for hyp in &b.hyps {
-            let t = hyp.fill(assignment, self.lowered.quals(), encoder, solver.cx())?;
+            let t = hyp.fill(assignment, self.chcs.quals(), encoder, solver.cx())?;
             solver.assert(t)?;
         }
         let kvar_versions = b.kvars.iter().map(|&k| (k, assignment.version(k)));

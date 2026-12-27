@@ -39,8 +39,8 @@ fn candidates(
     let root = b.head(Pred::Expr("true"), "").unwrap();
     let c = b.finish(root).unwrap();
     let lang = S::with_kvars(&[("k", sorts)]);
-    let lowered = lower(&lang, &c, &Dep::new(&c), quals);
-    let assignment = Assignment::new(&lang, &lowered, higher_order);
+    let chcs = lower(&lang, &c, &Dep::new(&c), quals);
+    let assignment = Assignment::new(&lang, &chcs, higher_order);
     assignment
         .candidates(k)
         .iter()
@@ -158,11 +158,11 @@ fn lower<'a>(
     cstr: &'a Constraint<S>,
     dep: &Dep,
     quals: &'a [Q],
-) -> LoweredConstraint<'a, S, TermArena> {
+) -> ChcSystem<'a, S, TermArena> {
     let partition = Partition::new(cstr, dep, true);
     let scope = Scope::new(lang, cstr, dep, Padding::Scope);
     let mut cx = TermArena::new(Dialect::Z3);
-    LoweredConstraint::lower(
+    ChcSystem::lower(
         lang, cstr, dep, &partition, &scope, quals, &mut True, &mut cx,
     )
     .unwrap()
@@ -192,8 +192,8 @@ fn dead_rule() {
     let mut dep = Dep::new(&c);
     // The kvar of each rule, and whether it has a body.
     let rules = |dep: &Dep| {
-        let lowered = lower(&S::default(), &c, dep, &[]);
-        let rules = lowered.rules().iter().map(|r| (r.kvar, r.body.is_some()));
+        let chcs = lower(&S::default(), &c, dep, &[]);
+        let rules = chcs.rules().iter().map(|r| (r.kvar, r.body.is_some()));
         rules.collect::<Vec<_>>()
     };
     assert_eq!(rules(&dep), [(k0, false), (k0, true)]);

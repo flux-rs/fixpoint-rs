@@ -1,4 +1,4 @@
-//! Predicate abstraction for the kvars of a lowered constraint.
+//! Predicate abstraction for the kvars of a system of constrained Horn clauses (CHCs).
 //!
 //! The solution of a kvar is the conjunction of its *alive* candidates ([`Assignment`]). It starts with all of them, and
 //! [`solve`] weakens it until every rule holds: it asks the solver which candidates of the rule's kvar its body doesn't
@@ -9,9 +9,9 @@
 //! components of the graph on kvars where `κ` has an edge to the kvar of each rule that uses `κ`. A kvar comes after the
 //! kvars that its rules use.
 //!
-//! The constraint comes as solver terms ([`LoweredConstraint`]): the weakener only fills the assignment into the
-//! hypotheses. A [`Cursor`] keeps the body of the rule weakened last asserted, so that the next weakening asserts only
-//! the hypotheses that aren't asserted already.
+//! The constraint comes as solver terms ([`ChcSystem`]): the weakener only fills the assignment into the hypotheses. A
+//! [`Cursor`] keeps the body of the rule weakened last asserted, so that the next weakening asserts only the hypotheses
+//! that aren't asserted already.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -25,7 +25,7 @@ use crate::encode::Encoder;
 use crate::lower::{self, RuleId};
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
-use crate::{KVarId, Lang, LoweredConstraint};
+use crate::{ChcSystem, KVarId, Lang};
 
 #[cfg(test)]
 mod tests;
@@ -35,7 +35,7 @@ newtype_index! {
     pub struct CandId;
 }
 
-/// The current solution of each kvar of a lowered constraint: its candidates, and which of them are alive. The kvars that
+/// The current solution of each kvar of a system of CHCs: its candidates, and which of them are alive. The kvars that
 /// lowering unfolded have none.
 #[derive(Debug)]
 pub struct Assignment<L: Lang> {
@@ -54,16 +54,16 @@ struct KVarState<L: Lang> {
 }
 
 impl<L: Lang> Assignment<L> {
-    /// Returns the strongest assignment of the kvars of `lowered`: every candidate made from its qualifiers is alive.
+    /// Returns the strongest assignment of the kvars of `chcs`: every candidate made from its qualifiers is alive.
     /// Function-sorted arguments are used only if `higher_order` is set.
     pub(crate) fn new<C: SmtContext>(
         lang: &L,
-        lowered: &LoweredConstraint<'_, L, C>,
+        chcs: &ChcSystem<'_, L, C>,
         higher_order: bool,
     ) -> Self {
         let _t = timer(Level::Phase, "qualify");
-        let kvars = lowered.kvars().iter().map(|decl| {
-            let candidates = qual::candidates(lang, (*decl)?, lowered.quals(), higher_order);
+        let kvars = chcs.kvars().iter().map(|decl| {
+            let candidates = qual::candidates(lang, (*decl)?, chcs.quals(), higher_order);
             Some(KVarState {
                 alive: BitSet::new_filled(candidates.len()),
                 candidates: IndexVec::from_raw(candidates),
@@ -116,23 +116,23 @@ impl<L: Lang> Assignment<L> {
     }
 }
 
-/// Solves the kvars of `lowered` by predicate abstraction over the candidates made from its qualifiers, in `solver`.
+/// Solves the kvars of `chcs` by predicate abstraction over the candidates made from its qualifiers, in `solver`.
 /// Returns the strongest assignment of them, of those made of candidates, under which every rule holds. Function-sorted
 /// arguments are used only if `higher_order` is set. A candidate that the solver can't decide is dropped.
 ///
-/// `solver` must be the one `lowered` was made in, with the axioms asserted and no scope open.
+/// `solver` must be the one `chcs` was made in, with the axioms asserted and no scope open.
 pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     lang: &L,
-    lowered: &LoweredConstraint<'_, L, S::Cx>,
+    chcs: &ChcSystem<'_, L, S::Cx>,
     higher_order: bool,
     solver: &mut S,
     encoder: &mut T,
 ) -> Result<Assignment<L>, T::Error> {
     let _t = timer(Level::Phase, "solve");
     let mut weakener = Weakener {
-        lowered,
-        assignment: Assignment::new(lang, lowered, higher_order),
-        cursor: Cursor::new(lowered),
+        chcs,
+        assignment: Assignment::new(lang, chcs, higher_order),
+        cursor: Cursor::new(chcs),
         solver,
         encoder,
     };
@@ -143,7 +143,7 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
 
 /// Weakens the assignment of the kvars until every rule holds.
 struct Weakener<'a, L: Lang, S: Solver, T> {
-    lowered: &'a LoweredConstraint<'a, L, S::Cx>,
+    chcs: &'a ChcSystem<'a, L, S::Cx>,
     assignment: Assignment<L>,
     /// The body whose hypotheses `solver` holds.
     cursor: Cursor<'a, L, S>,
@@ -154,8 +154,8 @@ struct Weakener<'a, L: Lang, S: Solver, T> {
 impl<L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'_, L, S, T> {
     /// Weakens the assignment until every rule holds.
     fn iterate(&mut self) -> Result<(), T::Error> {
-        let rules = self.lowered.rules();
-        let graph = RuleGraph::new(self.lowered);
+        let rules = self.chcs.rules();
+        let graph = RuleGraph::new(self.chcs);
         let mut worklist = Worklist::new(rules.len());
         for (r, rule) in rules.iter_enumerated() {
             worklist.push(r, graph.rank[rule.kvar]);
@@ -176,8 +176,8 @@ impl<L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'_, L, S, T> {
     /// body, and asks about each candidate in turn.
     fn weaken(&mut self, r: RuleId) -> Result<Vec<CandId>, T::Error> {
         let _t = timer(Level::Detail, "weaken");
-        let rule = &self.lowered.rules()[r];
-        let quals = self.lowered.quals();
+        let rule = &self.chcs.rules()[r];
+        let quals = self.chcs.quals();
         self.cursor
             .move_to(rule.body, &self.assignment, self.solver, self.encoder)?;
         let mut drop = Vec::new();
@@ -234,15 +234,15 @@ struct RuleGraph {
 }
 
 impl RuleGraph {
-    fn new<L: Lang, C: SmtContext>(lowered: &LoweredConstraint<'_, L, C>) -> RuleGraph {
-        let n = lowered.kvars().len();
+    fn new<L: Lang, C: SmtContext>(chcs: &ChcSystem<'_, L, C>) -> RuleGraph {
+        let n = chcs.kvars().len();
         let mut uses = IndexVec::from_elem_n(Vec::new(), n);
         let mut succs: IndexVec<KVarId, Vec<KVarId>> = IndexVec::from_elem_n(Vec::new(), n);
         let mut used: SetVec<KVarId> = SetVec::new(n);
-        for (r, rule) in lowered.rules().iter_enumerated() {
+        for (r, rule) in chcs.rules().iter_enumerated() {
             used.truncate(0);
-            for b in lowered.body_chain(rule.body) {
-                for &k in &lowered.body(b).kvars {
+            for b in chcs.body_chain(rule.body) {
+                for &k in &chcs.body(b).kvars {
                     used.push(k);
                 }
             }
@@ -257,7 +257,7 @@ impl RuleGraph {
         }
 
         // Tarjan gives each component after the components it has edges to, so the last one gets rank 0.
-        let kvars = lowered.kvars().iter_enumerated();
+        let kvars = chcs.kvars().iter_enumerated();
         let kvars: Vec<KVarId> = kvars.filter_map(|(k, decl)| decl.map(|_| k)).collect();
         let comps = Scc::new(n).components(|k| &succs[k], &kvars);
         let mut rank = IndexVec::from_elem_n(0, n);

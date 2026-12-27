@@ -1,4 +1,4 @@
-//! Lowering a constraint to solver terms, once, before solving ([`LoweredConstraint`]).
+//! Lowering a constraint to solver terms, once, before solving ([`ChcSystem`]).
 //!
 //! The walk over the constraint ([`LoweringCx`]) asks the client to encode each expression ([`Encoder`]), and unfolds
 //! the eliminated kvars into their cubes. The applications of the other kvars are left open, since they depend on the
@@ -15,22 +15,21 @@ use crate::{
 };
 
 newtype_index! {
-    /// A body of a lowered constraint.
+    /// A body of a system of CHCs.
     pub(crate) struct BodyId;
 }
 
 newtype_index! {
-    /// A rule of a lowered constraint, numbered in tree order.
+    /// A rule of a system of CHCs, numbered in tree order.
     pub(crate) struct RuleId;
 }
 
-/// The live part of a constraint as solver terms, with the eliminated kvars unfolded: all that solving and checking
-/// need.
+/// The system of constrained Horn clauses (CHCs) that a constraint lowers to: its live part as solver terms, with the
+/// eliminated kvars unfolded. It is all that solving and checking need.
 ///
-/// It is a system of constrained Horn clauses (CHCs). There is one clause for each live head, unless its kvar is
-/// eliminated. The clause is a *rule*, which derives a kvar, if the head applies a kvar, and a *query*, which must hold
-/// once the kvars are solved, if it is concrete. Its body has the guards on the path to the head, and clauses share the
-/// part of their bodies that they have in common.
+/// There is one clause for each live head, unless its kvar is eliminated. The clause is a *rule*, which derives a kvar,
+/// if the head applies a kvar, and a *query*, which must hold once the kvars are solved, if it is concrete. Its body
+/// has the guards on the path to the head, and clauses share the part of their bodies that they have in common.
 ///
 /// Each binder of a live `forall` gets one constant for the whole solve, at the sort the encoder gives it
 /// ([`Encoder::sort`]). The variables of a constraint are distinct, so outside the binder's subtree no assertion in
@@ -46,7 +45,7 @@ newtype_index! {
 ///
 /// A binder that is itself an argument of the cube's head gets no constant. The cube equates it to the argument at the
 /// same position of the use, so it is *eliminated*: bound to the term of that argument, which makes the equality trivial.
-pub struct LoweredConstraint<'a, L: Lang, C: SmtContext> {
+pub struct ChcSystem<'a, L: Lang, C: SmtContext> {
     /// The bodies, each after the one it extends.
     bodies: IndexVec<BodyId, Body<'a, L, C>>,
     /// The rules, in tree order.
@@ -95,7 +94,7 @@ pub(crate) struct Query<C: SmtContext> {
 /// A hypothesis, with the applications of kvars left to fill in ([`fill`](Self::fill)): a guard, or a conjunct of a
 /// cube.
 ///
-/// Hypotheses are asserted and never negated, which is what lets [`LoweredConstraint`] skolemize the cubes in them.
+/// Hypotheses are asserted and never negated, which is what lets [`ChcSystem`] skolemize the cubes in them.
 pub(crate) enum Hyp<'a, L: Lang, C: SmtContext> {
     /// A hypothesis that applies no kvar, once the eliminated ones are unfolded.
     Term(C::Term),
@@ -114,7 +113,7 @@ pub(crate) enum Hyp<'a, L: Lang, C: SmtContext> {
     Or(Vec<Vec<Self>>),
 }
 
-impl<'a, L: Lang, C: SmtContext> LoweredConstraint<'a, L, C> {
+impl<'a, L: Lang, C: SmtContext> ChcSystem<'a, L, C> {
     /// Lowers what is live in `cstr`, as `dep` says, declaring in `cx` the constants it needs. The kvars that
     /// aren't cut in `partition` are eliminated, with the scopes in `scope`. The candidates of the others are to be made
     /// from `quals`.
@@ -142,7 +141,7 @@ impl<'a, L: Lang, C: SmtContext> LoweredConstraint<'a, L, C> {
             env: Env::new(),
             encoder,
             cx,
-            lowered: LoweredConstraint {
+            chcs: ChcSystem {
                 bodies: IndexVec::new(),
                 rules: IndexVec::new(),
                 queries: Vec::new(),
@@ -151,7 +150,7 @@ impl<'a, L: Lang, C: SmtContext> LoweredConstraint<'a, L, C> {
             },
         };
         lcx.node(cstr.root(), None)?;
-        Ok(lcx.lowered)
+        Ok(lcx.chcs)
     }
 
     /// Returns the body `b`.
@@ -188,7 +187,7 @@ impl<'a, L: Lang, C: SmtContext> LoweredConstraint<'a, L, C> {
     }
 }
 
-/// The walk over the live nodes of a constraint that makes its [`LoweredConstraint`].
+/// The walk over the live nodes of a constraint that makes its [`ChcSystem`].
 struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
     lang: &'p L,
     cstr: &'a Constraint<L>,
@@ -199,7 +198,7 @@ struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
     env: Env<L, C>,
     encoder: &'p mut T,
     cx: &'p mut C,
-    lowered: LoweredConstraint<'a, L, C>,
+    chcs: ChcSystem<'a, L, C>,
 }
 
 impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
@@ -228,7 +227,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
                 body: under,
             } => {
                 let hyps = self.hyps(guards)?;
-                let extended = self.lowered.bodies.push(Body {
+                let extended = self.chcs.bodies.push(Body {
                     parent: body,
                     kvars: kvars(&hyps),
                     hyps,
@@ -244,7 +243,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         match &self.cstr.head(h).pred {
             Pred::Expr(e) => {
                 let term = self.expr(e)?;
-                self.lowered.queries.push(Query {
+                self.chcs.queries.push(Query {
                     body,
                     head: h,
                     term,
@@ -253,7 +252,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
             Pred::KVar(app) if !self.partition.is_cut(app.kvar) => {}
             Pred::KVar(app) => {
                 let args = self.exprs(&app.args)?;
-                self.lowered.rules.push(Rule {
+                self.chcs.rules.push(Rule {
                     body,
                     kvar: app.kvar,
                     args,

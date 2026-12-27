@@ -1,9 +1,11 @@
-//! The pipeline from a constraint to an outcome: prune what can't matter to the concrete heads, partition the
-//! kvars, eliminate the acyclic ones, solve the cut ones by predicate abstraction, and check the concrete heads.
+//! The pipeline from a constraint to an outcome: prune what can't matter to the concrete heads, partition the kvars,
+//! eliminate the acyclic ones, lower the guards and heads to solver terms, solve the cut kvars by predicate
+//! abstraction, and check the concrete heads.
 
 use fixpoint_smt::Solver;
 
 use crate::encode::Encoder;
+use crate::lower::PredTables;
 use crate::{
     AcyclicSolutions, Assignment, Constraint, Dep, HeadId, Lang, Padding, Partition, Scope, check,
     solve,
@@ -68,6 +70,7 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     let partition = Partition::new(cstr, &dep, config.eliminate_non_cut);
     let scope = Scope::new(lang, cstr, &dep, config.padding);
     let solutions = AcyclicSolutions::new(cstr, &dep, &partition, &scope);
+    let preds = PredTables::lower(cstr, &dep, &solutions, encoder, solver.cx())?;
     let assignment = solve(
         lang,
         cstr,
@@ -75,10 +78,10 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
         &partition,
         quals,
         config.higher_order_qualifiers,
-        &solutions,
+        &preds,
         solver,
         encoder,
     )?;
-    let failed = check(cstr, quals, &dep, &assignment, &solutions, solver, encoder)?;
+    let failed = check(cstr, quals, &dep, &assignment, &preds, solver, encoder)?;
     Ok(Outcome { assignment, failed })
 }

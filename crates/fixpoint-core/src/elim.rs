@@ -16,9 +16,10 @@
 //! searched for among conjunctions of qualifiers.
 //!
 //! Nothing is copied or substituted: a solution borrows from the constraint. The variables of the `forall`s are
-//! distinct, so a cube can quantify them under their own names. A guard that applies another kvar stays an
-//! application, so solutions refer to each other in the order of [`Partition::acyclic`], and their total size is
-//! linear in the constraint.
+//! distinct, so a cube can quantify them under their own names. Encoding a cube replaces the `exists`: each occurrence
+//! of the cube gets its own constants for those variables ([`PredTables`](crate::PredTables)). A guard that applies
+//! another kvar stays an application, so solutions refer to each other in the order of [`Partition::acyclic`], and
+//! their total size is linear in the constraint.
 
 use crate::{
     Binder, BinderId, Constraint, Dep, HeadId, KVarId, Lang, NodeKind, Partition, Pred, Scope,
@@ -71,9 +72,14 @@ impl<'a, L: Lang> AcyclicSolutions<'a, L> {
         }
     }
 
+    /// Whether `k` is eliminated, rather than cut.
+    pub fn is_eliminated(&self, k: KVarId) -> bool {
+        !self.partition.is_cut(k)
+    }
+
     /// Returns the solution of `k`. Returns `None` if `k` is cut.
     pub fn solution(&self, k: KVarId) -> Option<AcyclicSolution<'a, L>> {
-        if self.partition.is_cut(k) {
+        if !self.is_eliminated(k) {
             return None;
         }
         let cubes = self.dep.heads(k).iter().map(|&h| self.cube(k, h)).collect();

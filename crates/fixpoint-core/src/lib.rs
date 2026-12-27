@@ -6,8 +6,9 @@
 //!    ([`Dep::prune`]).
 //! 3. Partition the kvars into cut and acyclic ones ([`Partition`]).
 //! 4. Compute the scope of each kvar ([`Scope`]) and the solutions of the acyclic kvars ([`AcyclicSolutions`]).
-//! 5. Solve the cut kvars by predicate abstraction ([`Qualifier`], [`Assignment`], [`solve`]).
-//! 6. Check the concrete heads ([`check()`]).
+//! 5. Lower the live guards and heads to solver terms, once ([`PredTables`]).
+//! 6. Solve the cut kvars by predicate abstraction ([`Qualifier`], [`Assignment`], [`solve`]).
+//! 7. Check the concrete heads ([`check()`]).
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -27,6 +28,7 @@ mod elim;
 mod encode;
 mod fix;
 mod live;
+mod lower;
 mod partition;
 mod qual;
 mod scc;
@@ -42,6 +44,7 @@ pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, AcyclicSolutions, Cube};
 pub use encode::{Encoder, Env};
 pub use fix::{Assignment, CandId, solve};
+pub use lower::PredTables;
 pub use partition::Partition;
 pub use qual::{Candidate, QualId, Qualifier, Subst, candidates};
 pub use scope::{Padding, Scope};

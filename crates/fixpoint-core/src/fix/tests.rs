@@ -3,10 +3,11 @@
 #![allow(clippy::unwrap_used)]
 
 use fixpoint_data_structures::Idx;
+use fixpoint_smt::{Dialect, Lit, SmtSort, TermArena, TermId};
 
 use super::*;
 use crate::test_lang::{Q, S};
-use crate::{Builder, KVarApp, KVarDecl};
+use crate::{AcyclicSolutions, Builder, Dep, Env, KVarApp, KVarDecl, Padding, Pred, Scope, Subst};
 
 fn kvar(
     b: &mut Builder<S>,
@@ -114,6 +115,41 @@ fn higher_order() {
     );
 }
 
+/// Encodes every expression and qualifier as `true`.
+struct True;
+
+impl Encoder<S, TermArena> for True {
+    type Error = fixpoint_smt::Error;
+
+    fn hint(&self, v: &&'static str) -> &str {
+        v
+    }
+
+    fn sort(&mut self, _: &&'static str, cx: &mut TermArena) -> fixpoint_smt::Result<SmtSort> {
+        cx.bool_sort()
+    }
+
+    fn expr(
+        &mut self,
+        _: &&'static str,
+        _: &Env<S, TermArena>,
+        cx: &mut TermArena,
+    ) -> fixpoint_smt::Result<TermId> {
+        cx.lit(Lit::bool(true))
+    }
+
+    fn qual(
+        &mut self,
+        _: &Q,
+        _: &[TermId],
+        _: &Subst<S>,
+        (): &(),
+        cx: &mut TermArena,
+    ) -> fixpoint_smt::Result<TermId> {
+        cx.lit(Lit::bool(true))
+    }
+}
+
 /// A head of a cut kvar that assumes a bot kvar isn't live once pruned, so it isn't weakened: `k1` has no heads, so
 /// the second head of the cut `k0` holds whatever `k0`'s candidates.
 #[test]
@@ -137,8 +173,15 @@ fn dead_cut_head() {
     let c = b.finish(root).unwrap();
     let mut dep = Dep::new(&c);
     let cut_heads = |dep: &Dep| {
+        let lang = S::default();
         let partition = Partition::new(&c, dep, true);
-        Reach::new(&c, dep, &partition).cut_heads
+        let scope = Scope::new(&lang, &c, dep, Padding::Scope);
+        let solutions = AcyclicSolutions::new(&c, dep, &partition, &scope);
+        let mut cx = TermArena::new(Dialect::Z3);
+        PredTables::lower(&lang, &c, dep, &solutions, &mut True, &mut cx)
+            .unwrap()
+            .cut_heads()
+            .collect::<Vec<_>>()
     };
     assert_eq!(cut_heads(&dep), [HeadId::new(0), HeadId::new(1)]);
     dep.prune(&S::default(), &c);

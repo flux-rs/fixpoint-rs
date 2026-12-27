@@ -3,7 +3,7 @@
 //! The hypotheses of a head are the guards on its path. A kvar `κ` *flows into* a kvar `κ'` if `κ` is applied in a
 //! guard on the path to a head of `κ'`: a solution of `κ` is assumed to find one of `κ'`.
 
-use fixpoint_data_structures::IndexVec;
+use fixpoint_data_structures::{IndexVec, SetVec};
 use fixpoint_profile::{Level, timer};
 
 use crate::live::Live;
@@ -33,49 +33,37 @@ impl Dep {
         let mut kvar_guards = IndexVec::from_elem_n(Vec::new(), nkvars);
         let mut hyps = IndexVec::from_elem_n(Vec::new(), cstr.heads().len());
 
-        // The kvars applied in guards on the path to the current node, each once, and how many guards on the path
-        // apply each.
-        let mut path: Vec<KVarId> = Vec::new();
-        let mut on_path: IndexVec<KVarId, u32> = IndexVec::from_elem_n(0, nkvars);
-        // `(node, true)` enters `node`, `(node, false)` leaves it. Children are entered in order.
-        let mut stack = vec![(cstr.root(), true)];
-        while let Some((node, enter)) = stack.pop() {
-            match cstr.kind(node) {
-                NodeKind::Head(h) if enter => {
-                    if let Pred::KVar(app) = &cstr.head(*h).pred {
-                        heads[app.kvar].push(*h);
+        enum Step {
+            Enter(CstrId),
+            /// Leaves an implication: `path` goes back to the length it had before.
+            Leave(usize),
+        }
+        // The kvars applied in guards on the path to the current node. Children are entered in order.
+        let mut path: SetVec<KVarId> = SetVec::new(nkvars);
+        let mut stack = vec![Step::Enter(cstr.root())];
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Enter(node) => match cstr.kind(node) {
+                    NodeKind::Head(h) => {
+                        if let Pred::KVar(app) = &cstr.head(*h).pred {
+                            heads[app.kvar].push(*h);
+                        }
+                        hyps[*h] = path.to_vec();
                     }
-                    hyps[*h] = path.clone();
-                }
-                NodeKind::Head(_) => {}
-                NodeKind::And(children) if enter => {
-                    stack.extend(children.iter().rev().map(|&c| (c, true)));
-                }
-                NodeKind::And(_) => {}
-                NodeKind::Forall { body, .. } if enter => stack.push((*body, true)),
-                NodeKind::Forall { .. } => {}
-                NodeKind::Implies { guards, body } => {
-                    for (index, k) in guard_kvars(guards) {
-                        if enter {
+                    NodeKind::And(children) => {
+                        stack.extend(children.iter().rev().map(|&c| Step::Enter(c)));
+                    }
+                    NodeKind::Forall { body, .. } => stack.push(Step::Enter(*body)),
+                    NodeKind::Implies { guards, body } => {
+                        stack.push(Step::Leave(path.len()));
+                        for (index, k) in guard_kvars(guards) {
                             kvar_guards[k].push(GuardId { node, index });
-                            if on_path[k] == 0 {
-                                path.push(k);
-                            }
-                            on_path[k] += 1;
-                        } else {
-                            on_path[k] -= 1;
+                            path.push(k);
                         }
+                        stack.push(Step::Enter(*body));
                     }
-                    if enter {
-                        stack.push((node, false));
-                        stack.push((*body, true));
-                    } else {
-                        // The kvars no longer on the path are those this node added last.
-                        while path.last().is_some_and(|&k| on_path[k] == 0) {
-                            path.pop();
-                        }
-                    }
-                }
+                },
+                Step::Leave(len) => path.truncate(len),
             }
         }
 

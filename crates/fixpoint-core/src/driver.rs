@@ -74,7 +74,6 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     let assignment = solve(
         lang,
         cstr,
-        &dep,
         &partition,
         quals,
         config.higher_order_qualifiers,

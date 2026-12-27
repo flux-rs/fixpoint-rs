@@ -11,7 +11,7 @@ use fixpoint_smt::{Lit, SmtContext};
 use crate::encode::{Encoder, Env};
 use crate::{
     AcyclicSolution, AcyclicSolutions, Assignment, Binder, Candidate, Constraint, CstrId, Cube,
-    Dep, HeadId, KVarApp, Lang, NodeKind, Pred,
+    Dep, HeadId, KVarId, Lang, NodeKind, Pred,
 };
 
 /// A hypothesis over solver terms, with the applications of cut kvars left to fill in ([`fill`](Self::fill)): a guard,
@@ -30,10 +30,12 @@ pub(crate) enum Hyp<'a, L: Lang, C: SmtContext> {
 
 /// A cut kvar applied to solver terms.
 pub(crate) struct CutApp<'a, L: Lang, C: SmtContext> {
-    /// The application.
-    pub(crate) app: &'a KVarApp<L>,
+    /// The kvar.
+    pub(crate) kvar: KVarId,
     /// The terms of its arguments.
     pub(crate) args: Vec<C::Term>,
+    /// The instance it is applied at.
+    pub(crate) inst: &'a L::Inst,
 }
 
 /// The live guards and heads of a constraint as solver terms, in tables indexed by the constraint's own ids.
@@ -55,6 +57,8 @@ pub(crate) struct CutApp<'a, L: Lang, C: SmtContext> {
 pub struct PredTables<'a, L: Lang, C: SmtContext> {
     /// The guards of each live implication. Empty for every other node.
     guards: IndexVec<CstrId, Vec<Hyp<'a, L, C>>>,
+    /// The cut kvars left to fill in the guards of each node, ascending, without repetitions.
+    kvars_in_guard: IndexVec<CstrId, Vec<KVarId>>,
     /// The live concrete heads. `None` for the others.
     concrete_heads: IndexVec<HeadId, Option<C::Term>>,
     /// The live heads of cut kvars. `None` for the others.
@@ -83,6 +87,7 @@ impl<'a, L: Lang, C: SmtContext> PredTables<'a, L, C> {
             cx,
             tables: PredTables {
                 guards: cstr.nodes().map(|_| Vec::new()).collect(),
+                kvars_in_guard: cstr.nodes().map(|_| Vec::new()).collect(),
                 concrete_heads: cstr.heads().map(|_| None).collect(),
                 cut_heads: cstr.heads().map(|_| None).collect(),
             },
@@ -96,6 +101,14 @@ impl<'a, L: Lang, C: SmtContext> PredTables<'a, L, C> {
         &self.guards[node]
     }
 
+    /// Returns the live heads of cut kvars, in tree order. A head that isn't live assumes a bot kvar, which is solved to
+    /// `false`, or is of a top kvar, which is solved to `true`. So it holds, and there is no need to ask about it.
+    pub(crate) fn cut_heads(&self) -> impl Iterator<Item = HeadId> {
+        self.cut_heads
+            .iter_enumerated()
+            .filter_map(|(h, app)| app.as_ref().map(|_| h))
+    }
+
     /// Returns the term of the concrete head `h`, or `None` if it is a head of a kvar or isn't live.
     pub(crate) fn concrete_head(&self, h: HeadId) -> Option<C::Term> {
         self.concrete_heads[h]
@@ -104,6 +117,12 @@ impl<'a, L: Lang, C: SmtContext> PredTables<'a, L, C> {
     /// Returns the head `h` of a cut kvar, or `None` if it isn't one or isn't live.
     pub(crate) fn cut_head(&self, h: HeadId) -> Option<&CutApp<'a, L, C>> {
         self.cut_heads[h].as_ref()
+    }
+
+    /// Returns the cut kvars left to fill in the guards of `node`, ascending, without repetitions: those that reach
+    /// its guards.
+    pub(crate) fn kvars_in_guard(&self, node: CstrId) -> &[KVarId] {
+        &self.kvars_in_guard[node]
     }
 }
 
@@ -139,7 +158,9 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
                 self.node(*body)?;
             }
             NodeKind::Implies { guards, body } => {
-                self.tables.guards[node] = self.hyps(guards)?;
+                let hyps = self.hyps(guards)?;
+                self.tables.kvars_in_guard[node] = cut_kvars(&hyps);
+                self.tables.guards[node] = hyps;
                 self.node(*body)?;
             }
         }
@@ -153,7 +174,11 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
             Pred::KVar(app) if self.solutions.is_eliminated(app.kvar) => {}
             Pred::KVar(app) => {
                 let args = self.exprs(&app.args)?;
-                self.tables.cut_heads[h] = Some(CutApp { app, args });
+                self.tables.cut_heads[h] = Some(CutApp {
+                    kvar: app.kvar,
+                    args,
+                    inst: &app.inst,
+                });
             }
         }
         Ok(())
@@ -169,14 +194,19 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
 
     /// Lowers the hypothesis `p`, unfolding it if it applies an eliminated kvar.
     fn hyp(&mut self, p: &'a Pred<L>) -> Result<Hyp<'a, L, C>, T::Error> {
-        let app = match p {
-            Pred::Expr(e) => return Ok(Hyp::Term(self.expr(e)?)),
-            Pred::KVar(app) => app,
-        };
-        let args = self.exprs(&app.args)?;
-        match self.solutions.solution(app.kvar) {
-            Some(solution) => self.unfold(&solution, &args),
-            None => Ok(Hyp::Cut(CutApp { app, args })),
+        match p {
+            Pred::Expr(e) => Ok(Hyp::Term(self.expr(e)?)),
+            Pred::KVar(app) => {
+                let args = self.exprs(&app.args)?;
+                match self.solutions.solution(app.kvar) {
+                    Some(solution) => self.unfold(&solution, &args),
+                    None => Ok(Hyp::Cut(CutApp {
+                        kvar: app.kvar,
+                        args,
+                        inst: &app.inst,
+                    })),
+                }
+            }
         }
     }
 
@@ -267,6 +297,17 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
     }
 }
 
+/// Returns the cut kvars left to fill in `hyps`, ascending, without repetitions.
+fn cut_kvars<L: Lang, C: SmtContext>(hyps: &[Hyp<'_, L, C>]) -> Vec<KVarId> {
+    let mut kvars = Vec::new();
+    for hyp in hyps {
+        hyp.for_each_kvar(&mut |k| kvars.push(k));
+    }
+    kvars.sort_unstable();
+    kvars.dedup();
+    kvars
+}
+
 /// Returns the terms of `hyps`, or `None` if some of them has a cut kvar left to fill in.
 fn terms<L: Lang, C: SmtContext>(hyps: &[Hyp<'_, L, C>]) -> Option<Vec<C::Term>> {
     let terms = hyps.iter().map(|p| match p {
@@ -288,10 +329,10 @@ impl<L: Lang, C: SmtContext> Hyp<'_, L, C> {
     ) -> Result<C::Term, T::Error> {
         match self {
             Hyp::Term(t) => Ok(*t),
-            Hyp::Cut(CutApp { app, args }) => {
+            Hyp::Cut(CutApp { kvar, args, inst }) => {
                 let mut conjuncts = Vec::new();
-                for (_, cand) in assignment.alive(app.kvar) {
-                    conjuncts.push(candidate(cand, args, &app.inst, quals, encoder, cx)?);
+                for (_, cand) in assignment.alive(*kvar) {
+                    conjuncts.push(candidate(cand, args, inst, quals, encoder, cx)?);
                 }
                 Ok(cx.and(&conjuncts)?)
             }
@@ -303,6 +344,23 @@ impl<L: Lang, C: SmtContext> Hyp<'_, L, C> {
                     disjuncts.push(cx.and(&conjuncts)?);
                 }
                 Ok(cx.or(&disjuncts)?)
+            }
+        }
+    }
+
+    /// Calls `f` on the kvar of each application left to fill in, once for each.
+    fn for_each_kvar(&self, f: &mut impl FnMut(KVarId)) {
+        match self {
+            Hyp::Term(_) => {}
+            Hyp::Cut(CutApp { kvar, .. }) => {
+                f(*kvar);
+            }
+            Hyp::Or(cubes) => {
+                for cube in cubes {
+                    for hyp in cube {
+                        hyp.for_each_kvar(f);
+                    }
+                }
             }
         }
     }

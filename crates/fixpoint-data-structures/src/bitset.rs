@@ -46,7 +46,8 @@ impl<I: Idx> BitSet<I> {
         self.words[word] & bit != 0
     }
 
-    /// Adds `i`. Returns whether it wasn't in the set already.
+    /// Adds `i` to the set. Returns whether it was newly inserted: `true` if the set didn't contain it, and `false` if
+    /// it did.
     pub fn insert(&mut self, i: I) -> bool {
         let (word, bit) = self.position(i);
         let absent = self.words[word] & bit == 0;

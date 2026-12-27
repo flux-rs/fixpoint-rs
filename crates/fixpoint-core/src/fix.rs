@@ -7,10 +7,10 @@
 //!
 //! A cut kvar `κ` *reaches* a predicate if the predicate applies `κ`, or applies an acyclic kvar whose solution `κ`
 //! reaches. The solution of an acyclic kvar is built from the hypotheses of its heads, so this extends *flows into*
-//! ([`Dep`]) through acyclic kvars. `κ` reaches a head if it reaches one of the head's hypotheses. Heads are checked
-//! in the order of their kvar's *rank*, then in tree order. The rank orders the strongly connected components of the
-//! graph on cut kvars where `κ` has an edge to the kvar of each head that `κ` reaches. A kvar comes after the kvars
-//! that reach its heads.
+//! ([`Dep`](crate::Dep)) through acyclic kvars. `κ` reaches a head if it reaches one of the head's hypotheses. Heads
+//! are checked in the order of their kvar's *rank*, then in tree order. The rank orders the strongly connected
+//! components of the graph on cut kvars where `κ` has an edge to the kvar of each head that `κ` reaches. A kvar comes
+//! after the kvars that reach its heads.
 //!
 //! The guards and heads come as solver terms ([`PredTables`]): the weakener only fills the assignment into the guards.
 //! A [`Weakener`] keeps the hypotheses of the head weakened last asserted, so that the next weakening asserts only
@@ -24,7 +24,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use fixpoint_data_structures::{BitSet, IndexVec, newtype_index};
+use fixpoint_data_structures::{BitSet, IndexVec, SetVec, newtype_index};
 use fixpoint_profile::{Level, time, timer};
 use fixpoint_smt::{SatResult, SmtContext, Solver};
 
@@ -32,7 +32,7 @@ use crate::encode::Encoder;
 use crate::lower::{self, CutApp, PredTables};
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
-use crate::{Constraint, CstrId, Dep, HeadId, KVarId, Lang, NodeKind, Partition, Pred};
+use crate::{Constraint, CstrId, HeadId, KVarId, Lang, NodeKind, Partition};
 
 #[cfg(test)]
 mod tests;
@@ -130,14 +130,13 @@ impl<L: Lang> Assignment<L> {
 /// Solves the cut kvars of `cstr` by predicate abstraction over the candidates made from `quals`, in `solver`.
 /// Returns the weakest assignment of them, of those made of candidates, under which every head of a cut kvar holds.
 /// Function-sorted arguments are used only if `higher_order` is set. A query the solver can't decide drops the
-/// candidate. The guards and heads of `cstr` come from `preds`, which must be made from `dep` and `partition`.
+/// candidate. The guards and heads of `cstr` come from `preds`, which must be made from `cstr` and `partition`.
 ///
 /// `solver` must be the one `preds` was made in, with the axioms asserted and no scope open.
 #[allow(clippy::too_many_arguments)]
 pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     lang: &L,
     cstr: &Constraint<L>,
-    dep: &Dep,
     partition: &Partition,
     quals: &[L::Qual],
     higher_order: bool,
@@ -149,7 +148,6 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     let mut weakener = Weakener::new(
         lang,
         cstr,
-        dep,
         partition,
         quals,
         higher_order,
@@ -168,7 +166,6 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
 struct Weakener<'a, L: Lang, S: Solver, T> {
     assignment: Assignment<L>,
     cstr: &'a Constraint<L>,
-    partition: &'a Partition,
     reach: Reach,
     preds: &'a PredTables<'a, L, S::Cx>,
     quals: &'a [L::Qual],
@@ -188,12 +185,11 @@ struct Step {
 impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     /// A weakener of the heads of `cstr`, with every candidate alive and the cursor at the root, in `solver`, which
     /// has no scope open. The candidates are made from `quals`, with function-sorted arguments only if
-    /// `higher_order` is set, and the guards and heads come from `preds`, made from `dep` and `partition`.
+    /// `higher_order` is set, and the guards and heads come from `preds`, made from `cstr` and `partition`.
     #[allow(clippy::too_many_arguments)]
     fn new(
         lang: &L,
         cstr: &'a Constraint<L>,
-        dep: &Dep,
         partition: &'a Partition,
         quals: &'a [L::Qual],
         higher_order: bool,
@@ -204,8 +200,7 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
         Weakener {
             assignment: Assignment::new(lang, cstr, partition, quals, higher_order),
             cstr,
-            partition,
-            reach: Reach::new(cstr, dep, partition),
+            reach: Reach::new(cstr, preds, partition),
             preds,
             quals,
             solver,
@@ -218,15 +213,15 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     fn iterate(&mut self) -> Result<(), T::Error> {
         let cstr = self.cstr;
         let mut worklist = Worklist::new(cstr.heads().len());
-        for &h in &self.reach.cut_heads {
-            worklist.push(h, self.reach.rank[self.reach.kvar(cstr, h)]);
+        for h in self.preds.cut_heads() {
+            worklist.push(h, self.reach.rank[self.cstr.kvar_at_head(h)]);
         }
         while let Some(h) = worklist.pop() {
-            let k = self.reach.kvar(cstr, h);
+            let k = self.cstr.kvar_at_head(h);
             let drop = self.weaken(h)?;
             if self.assignment.weaken(k, &drop) {
                 for &r in &self.reach.reached[k] {
-                    worklist.push(r, self.reach.rank[self.reach.kvar(cstr, r)]);
+                    worklist.push(r, self.reach.rank[self.cstr.kvar_at_head(r)]);
                 }
             }
         }
@@ -237,14 +232,14 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     /// imply. Moves the cursor to `h`, and asks about each candidate in turn.
     fn weaken(&mut self, h: HeadId) -> Result<Vec<CandId>, T::Error> {
         let _t = timer(Level::Detail, "weaken");
-        let Some(CutApp { app, args }) = self.preds.cut_head(h) else {
+        let Some(CutApp { kvar, inst, args }) = self.preds.cut_head(h) else {
             unreachable!("only live heads of cut kvars are weakened")
         };
         self.move_to(self.cstr.head(h).node)?;
         let mut drop = Vec::new();
-        for (c, cand) in self.assignment.alive(app.kvar) {
+        for (c, cand) in self.assignment.alive(*kvar) {
             let cx = self.solver.cx();
-            let t = lower::candidate(cand, args, &app.inst, self.quals, self.encoder, cx)?;
+            let t = lower::candidate(cand, args, inst, self.quals, self.encoder, cx)?;
             let not_t = self.solver.cx().not(t)?;
             let result = time(Level::Detail, "check-sat", || {
                 self.solver.check_assuming(&[not_t])
@@ -300,20 +295,18 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     /// Descends through the implication `node`: opens a scope for it, and asserts its guards there, as the
     /// assignment solves the cut kvars.
     fn descend(&mut self, node: CstrId) -> Result<(), T::Error> {
-        let NodeKind::Implies { guards, .. } = self.cstr.kind(node) else {
-            unreachable!("the cursor descends through implications")
-        };
         self.solver.push()?;
-        let mut kvar_versions = Vec::new();
-        for (g, hyp) in guards.iter().zip(self.preds.guards(node)) {
+        for hyp in self.preds.guards(node) {
             let cx = self.solver.cx();
             let t = hyp.fill(&self.assignment, self.quals, self.encoder, cx)?;
             self.solver.assert(t)?;
-            if let Pred::KVar(app) = g {
-                let kvars = self.reach.reaching(app.kvar, self.partition);
-                kvar_versions.extend(kvars.into_iter().map(|k| (k, self.assignment.version(k))));
-            }
         }
+        let kvar_versions = self
+            .preds
+            .kvars_in_guard(node)
+            .iter()
+            .map(|&k| (k, self.assignment.version(k)))
+            .collect();
         self.path.push(Step {
             node,
             kvar_versions,
@@ -362,48 +355,58 @@ impl Worklist {
 
 /// Which cut kvars reach which heads, and the rank of each cut kvar.
 struct Reach {
-    /// The live heads of cut kvars, in tree order. A head that isn't live assumes a bot kvar, which is solved to
-    /// `false`, so it holds whatever its kvar's candidates; asking about it would only get `unsat` back.
-    cut_heads: Vec<HeadId>,
     /// The heads of cut kvars that each cut kvar reaches, ascending.
     reached: IndexVec<KVarId, Vec<HeadId>>,
     /// The rank of each cut kvar. A kvar has a greater rank than the kvars that reach its heads, outside its own
     /// component.
     rank: IndexVec<KVarId, u32>,
-    /// The cut kvars that reach the solution of each acyclic kvar.
-    through: IndexVec<KVarId, Vec<KVarId>>,
 }
 
 impl Reach {
-    fn new<L: Lang>(cstr: &Constraint<L>, dep: &Dep, partition: &Partition) -> Reach {
+    fn new<L: Lang, C: SmtContext>(
+        cstr: &Constraint<L>,
+        preds: &PredTables<L, C>,
+        partition: &Partition,
+    ) -> Reach {
         let n = cstr.kvars().len();
 
-        // The cut kvars that reach the solution of each acyclic kvar: those that reach the hypotheses of its heads. An
-        // acyclic kvar comes after those that flow into it, so theirs are known by then.
-        let mut through: IndexVec<KVarId, Vec<KVarId>> = IndexVec::from_elem_n(Vec::new(), n);
-        for &k in partition.acyclic() {
-            let hyps = dep.heads(k).iter().flat_map(|&h| dep.hyps(h));
-            through[k] = expand(hyps, partition, &through);
+        enum Step {
+            Enter(CstrId),
+            Leave(usize),
         }
-
-        let cut_heads: Vec<HeadId> = cstr
-            .heads()
-            .filter(|&h| {
-                dep.is_live_head(h)
-                    && matches!(&cstr.head(h).pred, Pred::KVar(app) if partition.is_cut(app.kvar))
-            })
-            .collect();
         let mut reached = IndexVec::from_elem_n(Vec::new(), n);
         let mut succs: IndexVec<KVarId, Vec<KVarId>> = IndexVec::from_elem_n(Vec::new(), n);
-        for &h in &cut_heads {
-            let Pred::KVar(app) = &cstr.head(h).pred else {
-                unreachable!("a head of a cut kvar")
-            };
-            for k in expand(dep.hyps(h).iter(), partition, &through) {
-                reached[k].push(h);
-                succs[k].push(app.kvar);
+        let mut path: SetVec<KVarId> = SetVec::new(n);
+        let mut stack = vec![Step::Enter(cstr.root())];
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Enter(node) => match cstr.kind(node) {
+                    NodeKind::Head(h) => {
+                        let Some(app) = preds.cut_head(*h) else {
+                            continue;
+                        };
+
+                        for k in path.iter() {
+                            reached[k].push(*h);
+                            succs[k].push(app.kvar);
+                        }
+                    }
+                    NodeKind::And(children) => {
+                        stack.extend(children.iter().rev().map(|&c| Step::Enter(c)));
+                    }
+                    NodeKind::Forall { body, .. } => stack.push(Step::Enter(*body)),
+                    NodeKind::Implies { body, .. } => {
+                        stack.push(Step::Leave(path.len()));
+                        for &k in preds.kvars_in_guard(node) {
+                            path.push(k);
+                        }
+                        stack.push(Step::Enter(*body));
+                    }
+                },
+                Step::Leave(len) => path.truncate(len),
             }
         }
+
         for s in succs.iter_mut() {
             s.sort_unstable();
             s.dedup();
@@ -418,45 +421,6 @@ impl Reach {
                 rank[k] = u32::try_from(r).expect("fewer than 2^32 kvars");
             }
         }
-        Reach {
-            cut_heads,
-            reached,
-            rank,
-            through,
-        }
+        Reach { reached, rank }
     }
-
-    /// Returns the cut kvars that reach an application of `k`. If `k` is cut, that is `k` itself. Otherwise it is the
-    /// cut kvars that reach the solution of `k`.
-    fn reaching(&self, k: KVarId, partition: &Partition) -> Vec<KVarId> {
-        expand(std::iter::once(&k), partition, &self.through)
-    }
-
-    /// Returns the kvar of `h`, a head of a cut kvar.
-    fn kvar<L: Lang>(&self, cstr: &Constraint<L>, h: HeadId) -> KVarId {
-        match &cstr.head(h).pred {
-            Pred::KVar(app) => app.kvar,
-            Pred::Expr(_) => unreachable!("only heads of cut kvars are queued"),
-        }
-    }
-}
-
-/// Returns the cut kvars that reach applications of `kvars`. A cut kvar reaches its own applications, and `through`
-/// says which cut kvars reach the applications of an acyclic kvar. The result is ascending, without repetitions.
-fn expand<'a>(
-    kvars: impl Iterator<Item = &'a KVarId>,
-    partition: &Partition,
-    through: &IndexVec<KVarId, Vec<KVarId>>,
-) -> Vec<KVarId> {
-    let mut out = Vec::new();
-    for &k in kvars {
-        if partition.is_cut(k) {
-            out.push(k);
-        } else {
-            out.extend(&through[k]);
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
-    out
 }

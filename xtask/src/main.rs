@@ -5,8 +5,8 @@
 //! from the workspace root, with both bindings. Arguments for cargo go after `--`, e.g.
 //! `cargo x test -- -p fixpoint-smt`.
 //!
-//! `cargo x run <file> [-- args..]` does the same for `cargo run -p fixpoint-cli`, running `fixpoint [args..] file`,
-//! e.g. `cargo x run tests/horn/pos/mod00.smt2 -- --api`.
+//! `cargo x run [file] [-- args..]` does the same for `cargo run -p fixpoint-cli`, running `fixpoint [args..] [file]`,
+//! e.g. `cargo x run tests/horn/pos/mod00.smt2 -- --api`. Without a file, `fixpoint` reads the task from stdin.
 //!
 //! `--no-z3` and `--no-cvc5` (e.g. `cargo x test --no-z3`) build without that solver's bindings, and don't download it.
 
@@ -52,10 +52,10 @@ mod flags {
                 /// Arguments for cargo, after `--`.
                 repeated args: String
             }
-            /// Run `fixpoint` on a task file.
+            /// Run `fixpoint` on a task file, or on stdin.
             cmd run {
-                /// The task file.
-                required file: PathBuf
+                /// The task file. Without it, the task is read from stdin.
+                optional file: PathBuf
                 /// Arguments for `fixpoint`, after `--`.
                 repeated args: String
             }
@@ -82,12 +82,21 @@ fn main() -> Result<()> {
         flags::XtaskCmd::Test(c) => ("test", c.args),
         flags::XtaskCmd::Clippy(c) => ("clippy", c.args),
         flags::XtaskCmd::Run(c) => {
-            // Cargo runs from the workspace root, so a path relative to where `cargo x` was run must be made absolute.
-            let file = fs::canonicalize(&c.file)
-                .with_context(|| format!("can't find {}", c.file.display()))?;
             let mut args = vec!["-p".into(), "fixpoint-cli".into(), "--".into()];
+            // Without a file, xflags takes the first argument after `--` for it.
+            let (option, file) = match c.file {
+                Some(f) if f.as_os_str().as_encoded_bytes().starts_with(b"-") => (Some(f), None),
+                file => (None, file),
+            };
+            args.extend(option.map(|o| o.display().to_string()));
             args.extend(c.args);
-            args.push(file.display().to_string());
+            if let Some(file) = file {
+                // Cargo runs from the workspace root, so a path relative to where `cargo x` was run must be made
+                // absolute.
+                let file = fs::canonicalize(&file)
+                    .with_context(|| format!("can't find {}", file.display()))?;
+                args.push(file.display().to_string());
+            }
             ("run", args)
         }
     };

@@ -18,7 +18,7 @@ use std::collections::BinaryHeap;
 use std::iter;
 
 use fixpoint_data_structures::{BitSet, IndexVec, SetVec, newtype_index};
-use fixpoint_profile::{Level, timer};
+use fixpoint_profile::timer;
 use fixpoint_smt::{SatResult, SmtContext, Solver};
 
 use crate::cursor::Cursor;
@@ -62,7 +62,7 @@ impl<L: Lang> Assignment<L> {
         chcs: &ChcSystem<'_, L, C>,
         higher_order: bool,
     ) -> Self {
-        let _t = timer(Level::Phase, "qualify");
+        let _t = timer("qualify");
         let kvars = chcs.kvars().iter().map(|decl| {
             let candidates = qual::candidates(lang, (*decl)?, chcs.quals(), higher_order);
             Some(KVarState {
@@ -129,7 +129,7 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     solver: &mut S,
     encoder: &mut T,
 ) -> Result<Assignment<L>, T::Error> {
-    let _t = timer(Level::Phase, "solve");
+    let _t = timer("solve");
     let mut weakener = Weakener::new(lang, chcs, higher_order, encoder);
     weakener.iterate_to_fixpoint(solver)?;
     Ok(weakener.assignment)
@@ -183,7 +183,7 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     /// Returns the alive candidates of the kvar of the rule `r` that its body doesn't imply. Moves the cursor to the
     /// body, and asks about all the candidates at once, each on its own.
     fn weaken(&mut self, r: RuleId, cursor: &mut Cursor<L, S>) -> Result<Vec<CandId>, T::Error> {
-        let _t = timer(Level::Detail, "weaken");
+        let _t = timer("weaken");
         let rule = &self.chcs.rules()[r];
         let quals = self.chcs.quals();
         cursor.move_to(rule.body, &self.assignment, self.encoder)?;

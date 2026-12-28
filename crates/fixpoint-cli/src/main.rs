@@ -16,7 +16,7 @@ use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaEncoder, EncodeError, Task};
 use fixpoint_lang::syntax::{self, TaskOption, parse};
-use fixpoint_profile::{Level, Recorder, Timer, enabled, time, timer};
+use fixpoint_profile::{Recorder, Timer, enabled, time_it, timer};
 use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver};
 
 /// Solves the Horn constraints of a task file, and says whether they hold.
@@ -58,21 +58,13 @@ struct Args {
     /// solver's API must be built in, with the feature `z3-api` or `cvc5-api`.
     #[arg(long, conflicts_with_all = ["solver_path", "transcript"])]
     api: bool,
-    /// Times the phases of solving, and prints their times on stderr at the end; with `detail`, also each weakening
-    /// of a head and each query to the solver.
-    #[arg(long, value_enum, value_name = "phases|detail", num_args = 0..=1, require_equals = true)]
-    #[arg(default_missing_value = "phases")]
-    time: Option<TimeLevel>,
-    /// A file that gets the times as JSON, at the level `--time` says, or of the phases without it.
+    /// Times the phases of solving, each weakening of a head and each query to the solver, and prints their times on
+    /// stderr at the end.
+    #[arg(long)]
+    timings: bool,
+    /// A file that gets the times as JSON.
     #[arg(long, value_name = "PATH")]
-    time_json: Option<PathBuf>,
-}
-
-/// How fine the times of `--time` are.
-#[derive(Clone, Copy, ValueEnum)]
-enum TimeLevel {
-    Phases,
-    Detail,
+    timings_json: Option<PathBuf>,
 }
 
 /// A solver the tool can run.
@@ -98,16 +90,14 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs [`run`], timed as `--time` and `--time-json` say, and reports the times.
+/// Runs [`run`], timed if `--timings` or `--timings-json` is given, and reports the times.
 fn timed(args: Args) -> Result<bool> {
-    let level = match (args.time, &args.time_json) {
-        (Some(TimeLevel::Phases), _) | (None, Some(_)) => Level::Phase,
-        (Some(TimeLevel::Detail), _) => Level::Detail,
-        (None, None) => return run(args),
-    };
-    let print = args.time.is_some();
-    let json = args.time_json.clone();
-    let recorder = Recorder::install(level, "fixpoint");
+    if !args.timings && args.timings_json.is_none() {
+        return run(args);
+    }
+    let print = args.timings;
+    let json = args.timings_json.clone();
+    let recorder = Recorder::install("fixpoint");
     let safe = run(args);
     let profile = recorder.finish();
     if print {
@@ -154,7 +144,7 @@ fn run(args: Args) -> Result<bool> {
     }
     let timeout = args.timeout.map(Duration::from_secs);
     let seed = task.options.random_seed;
-    let start = timer(Level::Phase, "start-solver");
+    let start = timer("start-solver");
     let failed = match (args.solver, args.api) {
         (solver, false) => {
             let dialect = match solver {
@@ -212,7 +202,7 @@ fn run(args: Args) -> Result<bool> {
 /// from the first check.
 fn start_process(config: &ProcessConfig) -> Result<ProcessSolver, fixpoint_smt::Error> {
     let mut solver = ProcessSolver::new(config)?;
-    if enabled(Level::Phase) {
+    if enabled() {
         solver.wait_ready()?;
     }
     Ok(solver)
@@ -227,7 +217,7 @@ fn verify_and_stop<S: Solver>(
 ) -> Result<Vec<String>, EncodeError> {
     drop(start);
     let failed = verify_task(task, &mut solver);
-    time(Level::Phase, "stop-solver", || drop(solver));
+    time_it("stop-solver", || drop(solver));
     failed
 }
 

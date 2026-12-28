@@ -5,7 +5,7 @@
 //! assignment. So solving encodes no expression: it only fills those in ([`Hyp::fill`]).
 
 use fixpoint_data_structures::{Idx, IndexVec, newtype_index};
-use fixpoint_profile::{Level, timer};
+use fixpoint_profile::timer;
 use fixpoint_smt::{Lit, SmtContext};
 
 use crate::encode::{Encoder, Env};
@@ -128,7 +128,7 @@ impl<'a, L: Lang, C: SmtContext> ChcSystem<'a, L, C> {
         encoder: &mut T,
         cx: &mut C,
     ) -> Result<Self, T::Error> {
-        let _t = timer(Level::Phase, "lower");
+        let _t = timer("lower");
         let kvars = cstr
             .kvars()
             .map(|k| partition.is_cut(k).then(|| cstr.kvar(k)));

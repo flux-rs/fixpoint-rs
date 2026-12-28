@@ -1,6 +1,6 @@
 //! Moving a solver between the bodies of a system of CHCs ([`Cursor`]).
 
-use fixpoint_profile::{Level, time};
+use fixpoint_profile::time_it;
 use fixpoint_smt::{SatResult, Solver, Term};
 
 use crate::encode::Encoder;
@@ -70,9 +70,7 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         &mut self,
         assumptions: &[Term<S>],
     ) -> fixpoint_smt::Result<SatResult> {
-        time(Level::Detail, "check-sat", || {
-            self.solver.check_assuming(assumptions)
-        })
+        time_it("check-sat", || self.solver.check_assuming(assumptions))
     }
 
     /// Does the same as [`check_assuming`](Self::check_assuming) for each of `assumptions` alone.
@@ -80,7 +78,7 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         &mut self,
         assumptions: &[Term<S>],
     ) -> fixpoint_smt::Result<Vec<SatResult>> {
-        time(Level::Detail, "check-sat", || {
+        time_it("check-sat", || {
             self.solver.check_assuming_batch(assumptions)
         })
     }

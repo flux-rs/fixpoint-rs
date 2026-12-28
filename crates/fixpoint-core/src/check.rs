@@ -1,6 +1,6 @@
 //! Checking the queries of a system of constrained Horn clauses (CHCs), once its kvars are solved.
 
-use fixpoint_profile::{Level, timer};
+use fixpoint_profile::timer;
 use fixpoint_smt::{SatResult, SmtContext, Solver};
 
 use crate::cursor::Cursor;
@@ -18,7 +18,7 @@ pub fn check<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     solver: &mut S,
     encoder: &mut T,
 ) -> Result<Vec<HeadId>, T::Error> {
-    let _t = timer(Level::Phase, "check");
+    let _t = timer("check");
     let mut failed = Vec::new();
     let mut cursor = Cursor::<L, S>::new(chcs, solver);
     for query in chcs.queries() {

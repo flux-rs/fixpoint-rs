@@ -15,7 +15,7 @@
 //! On well-scoped input, where every occurrence passes all the binders above the LCA, both paddings give the LCA.
 
 use fixpoint_data_structures::IndexVec;
-use fixpoint_profile::{Level, timer};
+use fixpoint_profile::timer;
 
 use crate::{BinderId, Constraint, CstrId, Dep, KVarApp, KVarId, Lang, NodeKind, Pred};
 
@@ -39,7 +39,7 @@ pub struct Scope {
 impl Scope {
     /// Computes the scope of every kvar of `cstr`, whose dependencies are `dep`.
     pub fn new<L: Lang>(lang: &L, cstr: &Constraint<L>, dep: &Dep, padding: Padding) -> Scope {
-        let _t = timer(Level::Phase, "scope");
+        let _t = timer("scope");
         let nodes = cstr.kvars().map(|k| {
             let lca = cstr.lca(occurrences(cstr, dep, k).map(|(node, _)| node))?;
             Some(match padding {

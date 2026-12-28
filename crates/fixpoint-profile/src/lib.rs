@@ -1,10 +1,9 @@
 //! Timing the phases of fixpoint-rs: nested timers whose times are added up, per path of names, in a tree of the
 //! current thread.
 //!
-//! A client installs a [`Recorder`] at a [`Level`], runs the code to time, and takes the [`Profile`] from it. Each
-//! [`timer`] made while the recorder is installed, at a level it records, adds its time to the node of the tree at
-//! the path of the timers open around it, and counts one entry. Without a recorder, or at a level it doesn't
-//! record, a timer does nothing.
+//! A client installs a [`Recorder`], runs the code to time, and takes the [`Profile`] from it. Each [`timer`] made
+//! while the recorder is installed adds its time to the node of the tree at the path of the timers open around it,
+//! and counts one entry. Without a recorder, a timer does nothing.
 //!
 //! The times are summed, not logged, and each recorded timer reads the clock twice, some tens of nanoseconds: time
 //! phases and solver calls, not inner loops.
@@ -17,15 +16,6 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 mod tests;
 
-/// How fine the timers are. A recorder at a level records the timers at that level and at the coarser ones.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Level {
-    /// The phases of solving: parsing, elaborating, partitioning, the fixpoint, the check.
-    Phase,
-    /// The steps inside the phases: each weakening of a head, each query to the solver.
-    Detail,
-}
-
 /// A node of the tree a recorder fills.
 struct Node {
     name: &'static str,
@@ -37,7 +27,6 @@ struct Node {
 
 /// The tree an installed recorder fills.
 struct Tree {
-    level: Level,
     /// The root is the first.
     nodes: Vec<Node>,
     /// The nodes of the open timers, the root first.
@@ -105,8 +94,8 @@ impl Tree {
     }
 }
 
-/// Times the code from its start to its drop, if the installed recorder records its level. Not `Send`: it belongs
-/// to its thread's recorder.
+/// Times the code from its start to its drop, if a recorder is installed. Not `Send`: it belongs to its thread's
+/// recorder.
 #[must_use = "a timer times the code until it is dropped"]
 pub struct Timer {
     /// The node it adds to and when it started, if it is recorded.
@@ -114,27 +103,23 @@ pub struct Timer {
     not_send: PhantomData<*const ()>,
 }
 
-/// Starts a timer named `name` at `level`, nested in the timers open on this thread.
-pub fn timer(level: Level, name: &'static str) -> Timer {
-    let node = TREE.with_borrow_mut(|tree| match tree {
-        Some(tree) if level <= tree.level => Some(tree.open(name)),
-        _ => None,
-    });
+/// Starts a timer named `name`, nested in the timers open on this thread.
+pub fn timer(name: &'static str) -> Timer {
+    let node = TREE.with_borrow_mut(|tree| tree.as_mut().map(|tree| tree.open(name)));
     Timer {
         recorded: node.map(|n| (n, Instant::now())),
         not_send: PhantomData,
     }
 }
 
-/// Whether the recorder installed on this thread records the timers at `level`: to do, only when timing, what
-/// makes the times right.
-pub fn enabled(level: Level) -> bool {
-    TREE.with_borrow(|tree| tree.as_ref().is_some_and(|t| level <= t.level))
+/// Whether a recorder is installed on this thread: to do, only when timing, what makes the times right.
+pub fn enabled() -> bool {
+    TREE.with_borrow(Option::is_some)
 }
 
-/// Runs `f` in a timer named `name` at `level`.
-pub fn time<R>(level: Level, name: &'static str, f: impl FnOnce() -> R) -> R {
-    let _t = timer(level, name);
+/// Runs `f` in a timer named `name`.
+pub fn time_it<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    let _t = timer(name);
     f()
 }
 
@@ -161,20 +146,19 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// Installs a recorder on this thread that records the timers at `level` and the coarser ones, under a root
-    /// named `name` that times the recorder itself.
+    /// Installs a recorder on this thread that records its timers, under a root named `name` that times the recorder
+    /// itself.
     ///
     /// # Panics
     ///
     /// If a recorder is already installed on this thread.
-    pub fn install(level: Level, name: &'static str) -> Recorder {
+    pub fn install(name: &'static str) -> Recorder {
         TREE.with_borrow_mut(|tree| {
             assert!(
                 tree.is_none(),
                 "a recorder is already installed on this thread"
             );
             *tree = Some(Tree {
-                level,
                 nodes: vec![Node::new(name)],
                 open: vec![0],
             });

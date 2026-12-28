@@ -5,9 +5,11 @@
 //! doesn't imply, each on its own, and drops them. Dropping candidates of `κ` can break the rules that *use* `κ`, those
 //! that apply it in their body, so they are checked again. Alive sets only shrink, so this terminates.
 //!
-//! Rules are checked in the order of their kvar's *rank*, then in tree order. The rank orders the strongly connected
-//! components of the graph on kvars where `κ` has an edge to the kvar of each rule that uses `κ`. A kvar comes after the
-//! kvars that its rules use.
+//! Rules are checked in the order of their kvar's *rank*. The rank orders the strongly connected components of the
+//! graph on kvars where `κ` has an edge to the kvar of each rule that uses `κ`. A kvar comes after the kvars that its
+//! rules use. Within a component, *recursive* rules, those that use a kvar of the component, go last: the others are
+//! checked only once, and the candidates they drop aren't assumed by the recursive ones. Ties are broken by tree
+//! order.
 //!
 //! The constraint comes as solver terms ([`ChcSystem`]): the weakener only fills the assignment into the hypotheses. A
 //! [`Cursor`] keeps the body of the rule weakened last asserted, so that the next weakening asserts only the hypotheses
@@ -164,15 +166,15 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
         let rules = self.chcs.rules();
         let graph = RuleGraph::new(self.chcs);
         let mut worklist = Worklist::new(rules.len());
-        for (r, rule) in rules.iter_enumerated() {
-            worklist.push(r, graph.rank[rule.kvar]);
+        for r in rules.indices() {
+            worklist.push(r, graph.priority[r]);
         }
         while let Some(r) = worklist.pop() {
             let k = rules[r].kvar;
             let drop = self.weaken(r, &mut cursor)?;
             if self.assignment.weaken(k, &drop) {
                 for &u in &graph.uses[k] {
-                    worklist.push(u, graph.rank[rules[u].kvar]);
+                    worklist.push(u, graph.priority[u]);
                 }
             }
         }
@@ -205,9 +207,19 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     }
 }
 
-/// The rules left to check, smallest rank first, then in tree order, each at most once.
+/// When a rule is checked: the smallest goes first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Priority {
+    /// The rank of the rule's kvar. It is greater than the ranks of the kvars the rule uses, outside its kvar's own
+    /// component.
+    rank: u32,
+    /// Whether the rule uses a kvar of its kvar's component.
+    recursive: bool,
+}
+
+/// The rules left to check, by priority, then in tree order, each at most once.
 struct Worklist {
-    heap: BinaryHeap<Reverse<(u32, RuleId)>>,
+    heap: BinaryHeap<Reverse<(Priority, RuleId)>>,
     queued: BitSet<RuleId>,
 }
 
@@ -219,10 +231,10 @@ impl Worklist {
         }
     }
 
-    /// Adds `r`, whose kvar has rank `rank`, unless it is queued already.
-    fn push(&mut self, r: RuleId, rank: u32) {
+    /// Adds `r`, whose priority is `priority`, unless it is queued already.
+    fn push(&mut self, r: RuleId, priority: Priority) {
         if self.queued.insert(r) {
-            self.heap.push(Reverse((rank, r)));
+            self.heap.push(Reverse((priority, r)));
         }
     }
 
@@ -234,12 +246,12 @@ impl Worklist {
     }
 }
 
-/// Which rules use which kvars, and the rank of each kvar.
+/// Which rules use which kvars, and the priority of each rule.
 struct RuleGraph {
     /// The rules that apply each kvar in their body, ascending.
     uses: IndexVec<KVarId, Vec<RuleId>>,
-    /// The rank of each kvar. A kvar has a greater rank than the kvars its rules use, outside its own component.
-    rank: IndexVec<KVarId, u32>,
+    /// The priority of each rule.
+    priority: IndexVec<RuleId, Priority>,
 }
 
 impl RuleGraph {
@@ -275,6 +287,21 @@ impl RuleGraph {
                 rank[k] = u32::try_from(r).expect("fewer than 2^32 kvars");
             }
         }
-        RuleGraph { uses, rank }
+
+        let rules = chcs.rules();
+        let mut priority: IndexVec<RuleId, Priority> = IndexVec::new();
+        for rule in rules.iter() {
+            priority.push(Priority {
+                rank: rank[rule.kvar],
+                recursive: false,
+            });
+        }
+        for (k, uses) in uses.iter_enumerated() {
+            for &r in uses {
+                // Kvars have the same rank if they are in the same component.
+                priority[r].recursive |= rank[k] == rank[rules[r].kvar];
+            }
+        }
+        RuleGraph { uses, priority }
     }
 }

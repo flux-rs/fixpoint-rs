@@ -1,4 +1,4 @@
-//! Tests of the candidates of cut kvars.
+//! Tests of the candidates of cut kvars, and of the order in which rules are checked.
 
 #![allow(clippy::unwrap_used)]
 
@@ -166,6 +166,48 @@ fn lower<'a>(
         lang, cstr, dep, &partition, &scope, quals, &mut True, &mut cx,
     )
     .unwrap()
+}
+
+/// Rules are checked by component, those that aren't recursive first within each, and then in tree order.
+#[test]
+fn rule_order() {
+    let mut b = Builder::<S>::new();
+    let ks = ["k0", "k1", "k2"].map(|name| kvar(&mut b, name, 0, 0, true));
+    let app = |k: usize| {
+        Pred::KVar(KVarApp {
+            kvar: ks[k],
+            args: vec![],
+            inst: (),
+        })
+    };
+    // Each rule as the kvar its body applies, if any, and its own. `k0` and `k1` are a component, and `k2` uses it.
+    let rules = [
+        (Some(1), 2),
+        (Some(0), 0),
+        (Some(1), 0),
+        (Some(0), 1),
+        (None, 0),
+        (None, 2),
+        (None, 1),
+    ];
+    let rules = rules.map(|(body, head)| {
+        let head = b.head(app(head), "").unwrap();
+        match body {
+            Some(k) => b.implies(vec![app(k)], head).unwrap(),
+            None => head,
+        }
+    });
+    let root = b.and(rules.to_vec()).unwrap();
+    let c = b.finish(root).unwrap();
+    let chcs = lower(&S::default(), &c, &Dep::new(&c), &[]);
+    let graph = RuleGraph::new(&chcs);
+    let mut worklist = Worklist::new(chcs.rules().len());
+    for r in chcs.rules().indices() {
+        worklist.push(r, graph.priority[r]);
+    }
+    let order = std::iter::from_fn(|| worklist.pop());
+    let order: Vec<usize> = order.map(RuleId::index).collect();
+    assert_eq!(order, [4, 6, 1, 2, 3, 0, 5]);
 }
 
 /// A head of a cut kvar that assumes a bot kvar isn't live once pruned, so it gives no rule: `k1` has no heads, so

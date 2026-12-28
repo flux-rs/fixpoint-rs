@@ -40,6 +40,13 @@ pub trait Solver {
     /// Checks the assertions together with `assumptions`, which hold for this check only.
     fn check_assuming(&mut self, assumptions: &[Term<Self>]) -> Result<SatResult>;
 
+    /// Checks the assertions together with each of `assumptions` alone. Returns the answers in the same order. A solver
+    /// in another process gets many checks at once, rather than one after each answer.
+    fn check_assuming_batch(&mut self, assumptions: &[Term<Self>]) -> Result<Vec<SatResult>> {
+        let checks = assumptions.iter().map(|&t| self.check_assuming(&[t]));
+        checks.collect()
+    }
+
     /// Checks the assertions.
     fn check(&mut self) -> Result<SatResult> {
         self.check_assuming(&[])

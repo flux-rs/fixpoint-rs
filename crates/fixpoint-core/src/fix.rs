@@ -1,9 +1,9 @@
 //! Predicate abstraction for the kvars of a system of constrained Horn clauses (CHCs).
 //!
-//! The solution of a kvar is the conjunction of its *alive* candidates ([`Assignment`]). It starts with all of them, and
-//! [`solve`] weakens it until every rule holds: it asks the solver which candidates of the rule's kvar its body doesn't
-//! imply, one at a time, and drops them. Dropping candidates of `κ` can break the rules that *use* `κ`, those that apply
-//! it in their body, so they are checked again. Alive sets only shrink, so this terminates.
+//! The solution of a kvar is the conjunction of its *alive* candidates ([`Assignment`]). It starts with all of them,
+//! and [`solve`] weakens it until every rule holds: it asks the solver which candidates of the rule's kvar its body
+//! doesn't imply, each on its own, and drops them. Dropping candidates of `κ` can break the rules that *use* `κ`, those
+//! that apply it in their body, so they are checked again. Alive sets only shrink, so this terminates.
 //!
 //! Rules are checked in the order of their kvar's *rank*, then in tree order. The rank orders the strongly connected
 //! components of the graph on kvars where `κ` has an edge to the kvar of each rule that uses `κ`. A kvar comes after the
@@ -180,22 +180,24 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     }
 
     /// Returns the alive candidates of the kvar of the rule `r` that its body doesn't imply. Moves the cursor to the
-    /// body, and asks about each candidate in turn.
+    /// body, and asks about all the candidates at once, each on its own.
     fn weaken(&mut self, r: RuleId, cursor: &mut Cursor<L, S>) -> Result<Vec<CandId>, T::Error> {
         let _t = timer(Level::Detail, "weaken");
         let rule = &self.chcs.rules()[r];
         let quals = self.chcs.quals();
         cursor.move_to(rule.body, &self.assignment, self.encoder)?;
-        let mut drop = Vec::new();
+        let mut cands = Vec::new();
+        let mut negated = Vec::new();
         for (c, cand) in self.assignment.alive(rule.kvar) {
             let cx = cursor.cx();
             let t = lower::candidate(cand, &rule.args, rule.inst, quals, self.encoder, cx)?;
-            let not_t = cursor.cx().not(t)?;
-            if cursor.check_assuming(&[not_t])? != SatResult::Unsat {
-                drop.push(c);
-            }
+            cands.push(c);
+            negated.push(cursor.cx().not(t)?);
         }
-        Ok(drop)
+        let results = cursor.check_assuming_batch(&negated)?;
+        let dropped = cands.into_iter().zip(results);
+        let dropped = dropped.filter(|&(_, result)| result != SatResult::Unsat);
+        Ok(dropped.map(|(c, _)| c).collect())
     }
 }
 

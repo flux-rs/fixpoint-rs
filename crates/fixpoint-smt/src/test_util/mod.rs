@@ -458,6 +458,15 @@ pub(crate) fn check_solver<S: Solver>(s: &mut S) {
     assert_eq!(s.check_assuming(&[x_neg, y_neg]).unwrap(), SatResult::Sat);
     let y_pos = s.cx().op(Op::Gt(y, zero)).unwrap();
     assert_eq!(s.check_assuming(&[y_neg, y_pos]).unwrap(), SatResult::Unsat);
+    // Each check of a batch has one assumption, and the answers are in order. The batch is larger than what is sent at
+    // once to a process.
+    s.push().unwrap();
+    s.assert(x_pos).unwrap();
+    let batch = [x_neg, y_neg, x_neg, y_pos].repeat(500);
+    let expected = [SatResult::Unsat, SatResult::Sat].repeat(1000);
+    assert_eq!(s.check_assuming_batch(&batch).unwrap(), expected);
+    assert_eq!(s.check_assuming_batch(&[]).unwrap(), []);
+    s.pop().unwrap();
     assert!(matches!(s.pop(), Err(Error::NoScope)));
 }
 

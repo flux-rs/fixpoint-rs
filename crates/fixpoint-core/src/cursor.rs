@@ -75,6 +75,16 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         })
     }
 
+    /// Does the same as [`check_assuming`](Self::check_assuming) for each of `assumptions` alone.
+    pub(crate) fn check_assuming_batch(
+        &mut self,
+        assumptions: &[Term<S>],
+    ) -> fixpoint_smt::Result<Vec<SatResult>> {
+        time(Level::Detail, "check-sat", || {
+            self.solver.check_assuming_batch(assumptions)
+        })
+    }
+
     /// Moves to no body, closing every scope.
     pub(crate) fn close(mut self) -> fixpoint_smt::Result<()> {
         self.climb_to(0)

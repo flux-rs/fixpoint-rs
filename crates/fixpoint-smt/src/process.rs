@@ -1,6 +1,6 @@
 //! [`ProcessSolver`]: a [`Solver`] that runs z3 or cvc5 as a child process and talks SMT-LIB 2.6 to it.
 //!
-//! Commands are buffered and sent when an answer is needed, at a check. Other commands print nothing
+//! Commands are buffered and sent when an answer is needed, at a check or a batch of them. Other commands print nothing
 //! (`:print-success` is off), except an error, so an error is read before the answer of the next check, and is
 //! reported there; that is also where an ill-sorted term, which [`TermArena`] doesn't check, fails.
 //! z3 goes on after an error and cvc5 exits; either way, the solver fails every call after one that failed.
@@ -21,6 +21,10 @@ use crate::{Error, Names, Result, TermArena, TermId};
 
 /// How long after its own timeout a solver may take to answer before it is killed.
 const GRACE: Duration = Duration::from_secs(1);
+
+/// How many bytes of a batch of checks are sent before reading their answers. It is less than what a pipe holds, so
+/// that a solver that hangs doesn't block us while we send, where no deadline applies.
+const BATCH: usize = 1 << 15;
 
 /// How much of a solver's stderr is kept, from the end, for the error when it exits.
 const STDERR_TAIL: usize = 4096;
@@ -199,12 +203,23 @@ impl ProcessSolver {
 
     /// Sends the buffered commands, and reads the answer to the last one: its text and its tokens.
     fn answer(&mut self) -> Result<(String, Vec<Token>)> {
+        self.send()?;
+        self.read_answer()
+    }
+
+    /// Sends the buffered commands.
+    fn send(&mut self) -> Result<()> {
         if let Some(t) = &mut self.transcript {
             t.write_all(&self.buf)?;
             t.flush()?;
         }
         self.process.send(&self.buf);
         self.buf.clear();
+        Ok(())
+    }
+
+    /// Reads the next answer: its text and its tokens.
+    fn read_answer(&mut self) -> Result<(String, Vec<Token>)> {
         let deadline = self.timeout.map(|t| t + GRACE);
         let start = Instant::now();
         let mut text = String::new();
@@ -232,6 +247,17 @@ impl ProcessSolver {
                 message,
             }),
             None => Ok((text, tokens)),
+        }
+    }
+
+    /// Reads the answer to a check.
+    fn read_result(&mut self) -> Result<SatResult> {
+        let (text, tokens) = self.read_answer()?;
+        match &tokens[..] {
+            [Token::Atom(a)] if a == "sat" => Ok(SatResult::Sat),
+            [Token::Atom(a)] if a == "unsat" => Ok(SatResult::Unsat),
+            [Token::Atom(a)] if a == "unknown" => Ok(SatResult::Unknown),
+            _ => Err(self.unexpected(text)),
         }
     }
 
@@ -378,13 +404,24 @@ impl Solver for ProcessSolver {
     fn check_assuming(&mut self, assumptions: &[TermId]) -> Result<SatResult> {
         self.run(|s| {
             s.command("check-sat-assuming", assumptions)?;
-            let (text, tokens) = s.answer()?;
-            match &tokens[..] {
-                [Token::Atom(a)] if a == "sat" => Ok(SatResult::Sat),
-                [Token::Atom(a)] if a == "unsat" => Ok(SatResult::Unsat),
-                [Token::Atom(a)] if a == "unknown" => Ok(SatResult::Unknown),
-                _ => Err(s.unexpected(text)),
+            s.send()?;
+            s.read_result()
+        })
+    }
+
+    fn check_assuming_batch(&mut self, assumptions: &[TermId]) -> Result<Vec<SatResult>> {
+        self.run(|s| {
+            let mut results = Vec::with_capacity(assumptions.len());
+            for (i, &t) in assumptions.iter().enumerate() {
+                s.command("check-sat-assuming", &[t])?;
+                if s.buf.len() >= BATCH || i + 1 == assumptions.len() {
+                    s.send()?;
+                    while results.len() <= i {
+                        results.push(s.read_result()?);
+                    }
+                }
             }
+            Ok(results)
         })
     }
 }
@@ -624,6 +661,19 @@ mod tests {
             s.process.child.wait().unwrap().to_string(),
             "signal: 9 (SIGKILL)"
         );
+    }
+
+    /// So is one that doesn't read a batch of checks larger than what a pipe holds.
+    #[test]
+    fn hangs_in_batch() {
+        let mut s = fake(
+            "hangs-in-batch",
+            "exec sleep 100",
+            Some(Duration::from_millis(10)),
+        );
+        let t = s.cx().lit(Lit::bool(true)).unwrap();
+        let e = s.check_assuming_batch(&[t; 10_000]).unwrap_err();
+        assert!(matches!(e, Error::Timeout { .. }), "{e}");
     }
 
     #[test]

@@ -117,6 +117,7 @@ fn items() {
             "(set-option :prune-dead false)",
             "(set-option :prune-dead false)",
         ),
+        ("(set-option :random-seed 3)", "(set-option :random-seed 3)"),
         ("(constraint ((> x 0)))", "(constraint ((> x 0)))"),
     ];
     for (src, printed) in cases {
@@ -340,6 +341,14 @@ fn errors() {
         (
             "(set-option :eliminate-non-cut (true))",
             "1:32: expected `true` or `false`, found a list",
+        ),
+        (
+            "(set-option :random-seed 4294967296)",
+            "1:26: expected a numeral below 2^32, found `4294967296`",
+        ),
+        (
+            "(set-option :random-seed x)",
+            "1:26: expected a numeral below 2^32, found `x`",
         ),
         (
             "(set-option :scrape head)\n(set-option :padding scope)\n(set-option :scrape head)",

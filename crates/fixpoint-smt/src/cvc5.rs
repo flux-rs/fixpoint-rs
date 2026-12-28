@@ -649,7 +649,7 @@ mod tests {
     /// Runs `f` on a new solver, with a timeout of 2s per check.
     fn with_solver<R>(f: impl for<'id> FnOnce(&mut Cvc5Solver<'id>) -> R) -> R {
         let timeout = Some(std::time::Duration::from_secs(2));
-        Cvc5Cx::with(|a| f(&mut Cvc5Solver::new(a, timeout).unwrap()))
+        Cvc5Cx::with(|a| f(&mut Cvc5Solver::new(a, timeout, None).unwrap()))
     }
 
     #[test]
@@ -680,11 +680,21 @@ mod tests {
         with_solver(|s| check_solver(s));
     }
 
+    /// The solver accepts a seed.
+    #[test]
+    fn seed() {
+        Cvc5Cx::with(|a| {
+            let mut s = Cvc5Solver::new(a, None, Some(3)).unwrap();
+            assert_eq!(s.check().unwrap(), SatResult::Sat);
+        });
+    }
+
     /// A check that reaches the timeout is `unknown`.
     #[test]
     fn solver_timeout() {
         Cvc5Cx::with(|a| {
-            let mut s = Cvc5Solver::new(a, Some(std::time::Duration::from_millis(100))).unwrap();
+            let mut s =
+                Cvc5Solver::new(a, Some(std::time::Duration::from_millis(100)), None).unwrap();
             let t = hard(s.cx()).unwrap();
             assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Unknown);
         });

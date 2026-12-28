@@ -966,13 +966,15 @@ fn options() {
 (set-option :padding scope)
 (set-option :scrape head)
 (set-option :higher-order-qualifiers true)
-(set-option :prune-dead false)";
+(set-option :prune-dead false)
+(set-option :random-seed 3)";
     let expected = Options {
         eliminate_non_cut: false,
         padding: Padding::Scope,
         scrape: Scrape::Head,
         higher_order_qualifiers: true,
         prune_dead: false,
+        random_seed: Some(3),
     };
     assert_eq!(elaborate(src).unwrap().options, expected);
 }

@@ -62,20 +62,25 @@ impl Dialect {
     }
 
     /// The commands that start a session.
-    fn preamble(self, timeout: Option<Duration>) -> String {
-        let (options, limit, logic) = match self {
+    fn preamble(self, timeout: Option<Duration>, seed: Option<u32>) -> String {
+        let (options, limit, seed_option, logic) = match self {
             Dialect::Z3 => (
                 "(set-option :auto-config false)\n(set-option :smt.mbqi false)\n",
                 "timeout",
+                // z3 accepts the standard `:random-seed`, but it doesn't change the seed of the SMT solver.
+                "smt.random_seed",
                 "",
             ),
             // Without a logic, cvc5 warns on stderr, and then enables every theory.
-            Dialect::Cvc5 => ("", "tlimit-per", "(set-logic ALL)\n"),
+            Dialect::Cvc5 => ("", "tlimit-per", "seed", "(set-logic ALL)\n"),
         };
         let limit = timeout.map_or(String::new(), |t| {
             format!("(set-option :{limit} {})\n", millis(t))
         });
-        format!("{options}(set-option :global-declarations true)\n{limit}{logic}")
+        let seed = seed.map_or(String::new(), |s| {
+            format!("(set-option :{seed_option} {s})\n")
+        });
+        format!("{options}(set-option :global-declarations true)\n{limit}{seed}{logic}")
     }
 }
 
@@ -89,17 +94,20 @@ pub struct ProcessConfig {
     /// The solver gives up on a check after this long, and answers `unknown`. If no answer arrives a second after
     /// that, the process is killed and the call fails with [`Error::Timeout`].
     pub timeout: Option<Duration>,
+    /// The seed of the solver's random choices; by default, the solver's own.
+    pub seed: Option<u32>,
     /// A file that gets every command sent, and the solver's answers as comments.
     pub transcript: Option<PathBuf>,
 }
 
 impl ProcessConfig {
-    /// The binary of `dialect` in `PATH`, without timeout or transcript.
+    /// The binary of `dialect` in `PATH`, without timeout, seed or transcript.
     pub fn new(dialect: Dialect) -> Self {
         ProcessConfig {
             dialect,
             path: None,
             timeout: None,
+            seed: None,
             transcript: None,
         }
     }
@@ -140,7 +148,10 @@ impl ProcessSolver {
             names: Names::default(),
             sent: 0,
             scopes: Scopes::default(),
-            buf: config.dialect.preamble(config.timeout).into_bytes(),
+            buf: config
+                .dialect
+                .preamble(config.timeout, config.seed)
+                .into_bytes(),
             process,
             timeout: config.timeout,
             transcript: transcript.map(BufWriter::new),
@@ -507,6 +518,19 @@ mod tests {
             let mut s = ProcessSolver::new(&config).unwrap();
             let t = hard(s.cx()).unwrap();
             assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Unknown, "{d:?}");
+        }
+    }
+
+    /// Both solvers accept a seed.
+    #[test]
+    fn seed() {
+        for d in DIALECTS {
+            let config = ProcessConfig {
+                seed: Some(3),
+                ..ProcessConfig::new(d)
+            };
+            let mut s = ProcessSolver::new(&config).unwrap();
+            assert_eq!(s.check().unwrap(), SatResult::Sat, "{d:?}");
         }
     }
 

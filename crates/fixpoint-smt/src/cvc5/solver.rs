@@ -19,7 +19,8 @@ pub struct Cvc5Solver<'id> {
 
 impl<'id> Cvc5Solver<'id> {
     /// A solver for the terms of `cx`, which gives up on a check after `timeout`, answering `unknown`.
-    pub fn new(cx: Cvc5Cx<'id>, timeout: Option<Duration>) -> Result<Self> {
+    /// `seed` is the seed of its random choices; without one, it uses its own.
+    pub fn new(cx: Cvc5Cx<'id>, timeout: Option<Duration>, seed: Option<u32>) -> Result<Self> {
         let solver = ffi!(new(cx.tm))?;
         let s = Cvc5Solver {
             cx,
@@ -27,6 +28,7 @@ impl<'id> Cvc5Solver<'id> {
             scopes: Scopes::default(),
         };
         let limit = timeout.map(|t| millis(t).to_string());
+        let seed = seed.map(|s| s.to_string());
         let options = [
             ("incremental", "true"),
             ("arrays-exp", "true"),
@@ -36,7 +38,8 @@ impl<'id> Cvc5Solver<'id> {
         ];
         let options = options
             .into_iter()
-            .chain(limit.as_deref().map(|l| ("tlimit-per", l)));
+            .chain(limit.as_deref().map(|l| ("tlimit-per", l)))
+            .chain(seed.as_deref().map(|s| ("seed", s)));
         for (key, value) in options {
             // Neither has a NUL.
             let key = CString::new(key).unwrap_or_default();

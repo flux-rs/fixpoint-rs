@@ -1,6 +1,7 @@
 //! Tasks: the items of a file, their parser (`Parser::task`) and printer (`Display`). The grammar is in the
 //! docs of [`super`].
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
@@ -192,6 +193,8 @@ pub enum TaskOption {
     /// `:prune-dead true|false`: whether what can't matter to the concrete heads is pruned, neither solved nor checked.
     /// By default, `true`.
     PruneDead(bool),
+    /// `:random-seed n`: the seed of the solver's random choices. By default, the solver's own.
+    RandomSeed(u32),
 }
 
 /// Which binders of an eliminated kvar's solution are shared with a use.
@@ -215,8 +218,8 @@ pub enum Scrape {
 }
 
 impl TaskOption {
-    /// Every option with every value, to parse them.
-    const ALL: [TaskOption; 11] = [
+    /// Every option that takes one of a few words, with every value, to parse them.
+    const WORDS: [TaskOption; 11] = [
         TaskOption::EliminateNonCut(true),
         TaskOption::EliminateNonCut(false),
         TaskOption::Padding(Padding::Explicit),
@@ -233,15 +236,30 @@ impl TaskOption {
     /// Returns the option `name` set to `value`, such as `:padding` and `scope`. If there is no such option, or
     /// it can't take that value, returns the message of the error.
     pub fn parse(name: &str, value: &str) -> Result<TaskOption, String> {
-        let options: Vec<_> = Self::ALL.into_iter().filter(|o| o.name() == name).collect();
+        match Self::lookup(name, value) {
+            Ok(option) => Ok(option),
+            Err(None) => Err(format!("unknown option `{name}`")),
+            Err(Some(values)) => Err(format!("expected {values}")),
+        }
+    }
+
+    /// Does the same as [`parse`](Self::parse), but fails with `None` if there is no such option, and with a
+    /// description of its values if it can't take `value`.
+    fn lookup(name: &str, value: &str) -> Result<TaskOption, Option<String>> {
+        if name == TaskOption::RandomSeed(0).name() {
+            let seed = value.parse().map(TaskOption::RandomSeed);
+            return seed.map_err(|_| Some("a numeral below 2^32".to_owned()));
+        }
+        let options = Self::WORDS.into_iter().filter(|o| o.name() == name);
+        let options: Vec<_> = options.collect();
         if options.is_empty() {
-            return Err(format!("unknown option `{name}`"));
+            return Err(None);
         }
         if let Some(&option) = options.iter().find(|o| o.value() == value) {
             return Ok(option);
         }
         let values: Vec<_> = options.iter().map(|o| format!("`{}`", o.value())).collect();
-        Err(format!("expected {}", values.join(" or ")))
+        Err(Some(values.join(" or ")))
     }
 
     /// The option's name, such as `:padding`.
@@ -252,12 +270,14 @@ impl TaskOption {
             TaskOption::Scrape(_) => ":scrape",
             TaskOption::HigherOrderQualifiers(_) => ":higher-order-qualifiers",
             TaskOption::PruneDead(_) => ":prune-dead",
+            TaskOption::RandomSeed(_) => ":random-seed",
         }
     }
 
     /// The option's value as written, such as `scope`.
-    pub fn value(self) -> &'static str {
-        match self {
+    pub fn value(self) -> Cow<'static, str> {
+        let word = match self {
+            TaskOption::RandomSeed(n) => return n.to_string().into(),
             TaskOption::EliminateNonCut(true)
             | TaskOption::HigherOrderQualifiers(true)
             | TaskOption::PruneDead(true) => "true",
@@ -269,7 +289,8 @@ impl TaskOption {
             TaskOption::Scrape(Scrape::None) => "none",
             TaskOption::Scrape(Scrape::Head) => "head",
             TaskOption::Scrape(Scrape::Both) => "both",
-        }
+        };
+        word.into()
     }
 }
 
@@ -601,19 +622,13 @@ impl<'a> Parser<'a> {
 
     /// The option `name` with the value `value`.
     fn option(&self, name: &SExpr, value: &SExpr) -> Result<TaskOption> {
-        let options: Vec<_> = TaskOption::ALL
-            .into_iter()
-            .filter(|o| o.name() == self.text(name))
-            .collect();
-        if options.is_empty() {
-            let msg = format!("unknown option `{}`", self.text(name));
-            return Err(Error::new(name.span, msg));
-        }
-        if let Some(&option) = options.iter().find(|o| o.value() == self.text(value)) {
-            return Ok(option);
-        }
-        let values: Vec<_> = options.iter().map(|o| format!("`{}`", o.value())).collect();
-        Err(self.expected(&values.join(" or "), value))
+        TaskOption::lookup(self.text(name), self.text(value)).map_err(|values| match values {
+            None => {
+                let msg = format!("unknown option `{}`", self.text(name));
+                Error::new(name.span, msg)
+            }
+            Some(values) => self.expected(&values, value),
+        })
     }
 }
 

@@ -28,6 +28,7 @@ fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
     // cvc5 answers `unknown` to the query of `neg/axiom01`, at the timeout, as it finds no model for its axiom.
     let config = ProcessConfig {
         timeout: Some(Duration::from_secs(2)),
+        seed: task.options.random_seed,
         transcript: std::env::var_os("TRANSCRIPT").map(Into::into),
         ..ProcessConfig::new(dialect)
     };
@@ -61,7 +62,7 @@ const NOT_PROVED_YET: &[(&str, &str)] = &[
 /// The safe files of the suite that cvc5 doesn't prove safe, though z3 does, with why.
 const NOT_PROVED_BY_CVC5: &[(&str, &str)] = &[(
     "pos/bitv.smt2",
-    "its last query takes cvc5 6s, past the timeout",
+    "its last query takes cvc5 4s, past the timeout: no seed up to 72 is fast enough",
 )];
 
 /// Every file of the suite with a verdict, solved on both solvers. No unsafe file is proved safe, and the safe files

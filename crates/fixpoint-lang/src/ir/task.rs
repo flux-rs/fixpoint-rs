@@ -46,6 +46,8 @@ pub struct Options {
     pub higher_order_qualifiers: bool,
     /// Whether what can't matter to the concrete heads is pruned, neither solved nor checked. By default, `true`.
     pub prune_dead: bool,
+    /// The seed of the solver's random choices. By default, `None`: the solver's own.
+    pub random_seed: Option<u32>,
 }
 
 impl Options {
@@ -58,10 +60,12 @@ impl Options {
             TaskOption::Scrape(s) => self.scrape = s,
             TaskOption::HigherOrderQualifiers(b) => self.higher_order_qualifiers = b,
             TaskOption::PruneDead(b) => self.prune_dead = b,
+            TaskOption::RandomSeed(n) => self.random_seed = Some(n),
         }
     }
 
-    /// Returns the configuration of the core's [`verify`](fixpoint_core::verify). It ignores [`Options::scrape`].
+    /// Returns the configuration of the core's [`verify`](fixpoint_core::verify). It ignores [`Options::scrape`], and
+    /// [`Options::random_seed`], which is for whoever starts the solver.
     pub fn config(&self) -> Config {
         Config {
             eliminate_non_cut: self.eliminate_non_cut,
@@ -80,6 +84,7 @@ impl Default for Options {
             scrape: Scrape::None,
             higher_order_qualifiers: false,
             prune_dead: true,
+            random_seed: None,
         }
     }
 }

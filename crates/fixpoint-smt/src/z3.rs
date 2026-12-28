@@ -818,7 +818,7 @@ mod tests {
     /// Runs `f` on a new solver, with a timeout of 2s per check.
     fn with_solver<R>(f: impl for<'id> FnOnce(&mut Z3Solver<'id>) -> R) -> R {
         let timeout = Some(std::time::Duration::from_secs(2));
-        Z3Cx::with(|a| f(&mut Z3Solver::new(a, timeout).unwrap()))
+        Z3Cx::with(|a| f(&mut Z3Solver::new(a, timeout, None).unwrap()))
     }
 
     #[test]
@@ -879,11 +879,21 @@ mod tests {
         });
     }
 
+    /// The solver accepts a seed.
+    #[test]
+    fn seed() {
+        Z3Cx::with(|a| {
+            let mut s = Z3Solver::new(a, None, Some(3)).unwrap();
+            assert_eq!(s.check().unwrap(), SatResult::Sat);
+        });
+    }
+
     /// A check that reaches the timeout is `unknown`.
     #[test]
     fn solver_timeout() {
         Z3Cx::with(|a| {
-            let mut s = Z3Solver::new(a, Some(std::time::Duration::from_millis(100))).unwrap();
+            let mut s =
+                Z3Solver::new(a, Some(std::time::Duration::from_millis(100)), None).unwrap();
             let t = hard(s.cx()).unwrap();
             assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Unknown);
         });

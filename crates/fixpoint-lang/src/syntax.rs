@@ -104,6 +104,7 @@
 //!              | ':scrape' ('none' | 'head' | 'both')
 //!              | ':higher-order-qualifiers' ('true' | 'false')
 //!              | ':prune-dead' ('true' | 'false')
+//!              | ':random-seed' numeral
 //! arity      ::= numeral                                          the number of sorts it takes
 //!              | '(' numeral* ')'                                 the arity of each argument, 0 for a sort
 //! ksorts     ::= '(' sort* ')'
@@ -173,6 +174,8 @@
 //! - `:prune-dead`: whether what can't matter to the concrete heads is pruned (`true`, the default): the heads that
 //!   assume a bot kvar (one no head derives from facts), the heads of top kvars (those that don't flow into a
 //!   concrete head), and the subtrees with no head left to check.
+//! - `:random-seed`: the seed of the solver's random choices, below 2^32; by default, the solver's own. The time that
+//!   a solver takes on a hard query can vary a lot with it.
 //!
 //! # Keywords
 //!

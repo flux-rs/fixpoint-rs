@@ -1,4 +1,6 @@
 ;@ safe
+; With its own seed, z3 takes 5s on the query; with this one, 0.2s.
+(set-option :random-seed 3)
 (constraint
   (and
     (forall ((one_ (_ BitVec 32))) (=> ((= one_ ((_ int_to_bv 32) 1)))

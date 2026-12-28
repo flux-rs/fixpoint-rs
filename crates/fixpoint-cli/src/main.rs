@@ -48,6 +48,9 @@ struct Args {
     /// no head left to check.
     #[arg(long, value_name = "true|false", value_parser = task_option(":prune-dead"))]
     prune_dead: Option<TaskOption>,
+    /// The seed of the solver's random choices. By default, the solver's own.
+    #[arg(long, value_name = "N", value_parser = task_option(":random-seed"))]
+    random_seed: Option<TaskOption>,
     /// A file that gets every command sent to the solver, and its answers.
     #[arg(long, value_name = "PATH")]
     transcript: Option<PathBuf>,
@@ -144,11 +147,13 @@ fn run(args: Args) -> Result<bool> {
         args.padding,
         args.higher_order_qualifiers,
         args.prune_dead,
+        args.random_seed,
     ];
     for o in overrides.into_iter().flatten() {
         task.options.set(o);
     }
     let timeout = args.timeout.map(Duration::from_secs);
+    let seed = task.options.random_seed;
     let start = timer(Level::Phase, "start-solver");
     let failed = match (args.solver, args.api) {
         (solver, false) => {
@@ -159,6 +164,7 @@ fn run(args: Args) -> Result<bool> {
             let config = ProcessConfig {
                 path: args.solver_path,
                 timeout,
+                seed,
                 transcript: args.transcript,
                 ..ProcessConfig::new(dialect)
             };
@@ -168,12 +174,12 @@ fn run(args: Args) -> Result<bool> {
         }
         #[cfg(feature = "z3-api")]
         (SolverName::Z3, true) => fixpoint_smt::Z3Cx::with(|cx| {
-            let s = fixpoint_smt::Z3Solver::new(cx, timeout)?;
+            let s = fixpoint_smt::Z3Solver::new(cx, timeout, seed)?;
             verify_and_stop(&task, start, s)
         }),
         #[cfg(feature = "cvc5-api")]
         (SolverName::Cvc5, true) => fixpoint_smt::Cvc5Cx::with(|cx| {
-            let s = fixpoint_smt::Cvc5Solver::new(cx, timeout)?;
+            let s = fixpoint_smt::Cvc5Solver::new(cx, timeout, seed)?;
             verify_and_stop(&task, start, s)
         }),
         #[allow(unreachable_patterns)]

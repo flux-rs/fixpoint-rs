@@ -17,7 +17,8 @@ pub struct Z3Solver<'id> {
 
 impl<'id> Z3Solver<'id> {
     /// A solver for the terms of `cx`, which gives up on a check after `timeout`, answering `unknown`.
-    pub fn new(cx: Z3Cx<'id>, timeout: Option<Duration>) -> Result<Self> {
+    /// `seed` is the seed of its random choices; without one, it uses its own.
+    pub fn new(cx: Z3Cx<'id>, timeout: Option<Duration>, seed: Option<u32>) -> Result<Self> {
         let solver = cx.check(ffi!(cx, Z3_mk_solver()))?;
         ffi!(cx, Z3_solver_inc_ref(solver));
         let s = Z3Solver {
@@ -27,20 +28,28 @@ impl<'id> Z3Solver<'id> {
         };
         let params = s.cx.check(ffi!(s.cx, Z3_mk_params()))?;
         ffi!(s.cx, Z3_params_inc_ref(params));
-        let r = s.configure(params, timeout);
+        let r = s.configure(params, timeout, seed);
         ffi!(s.cx, Z3_params_dec_ref(params));
         r.map(|()| s)
     }
 
     /// Sets the options in `params`.
-    fn configure(&self, params: Z3_params, timeout: Option<Duration>) -> Result<()> {
+    fn configure(
+        &self,
+        params: Z3_params,
+        timeout: Option<Duration>,
+        seed: Option<u32>,
+    ) -> Result<()> {
         for key in ["auto_config", "smt.mbqi"] {
             let key = self.cx.symbol_str(key)?;
             ffi!(self.cx, Z3_params_set_bool(params, key, false));
         }
-        if let Some(t) = timeout {
-            let key = self.cx.symbol_str("timeout")?;
-            ffi!(self.cx, Z3_params_set_uint(params, key, millis(t)));
+        let uints = [("timeout", timeout.map(millis)), ("smt.random_seed", seed)];
+        for (key, value) in uints {
+            if let Some(v) = value {
+                let key = self.cx.symbol_str(key)?;
+                ffi!(self.cx, Z3_params_set_uint(params, key, v));
+            }
         }
         ffi!(self.cx, Z3_solver_set_params(self.solver, params));
         self.cx.check(Some(()))

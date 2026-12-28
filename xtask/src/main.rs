@@ -7,6 +7,7 @@
 //!
 //! `cargo x run [file] [-- args..]` does the same for `cargo run -p fixpoint-cli`, running `fixpoint [args..] [file]`,
 //! e.g. `cargo x run tests/horn/pos/mod00.smt2 -- --api`. Without a file, `fixpoint` reads the task from stdin.
+//! `--release` runs a release build, which is much faster, e.g. to time it.
 //!
 //! `--no-z3` and `--no-cvc5` (e.g. `cargo x test --no-z3`) build without that solver's bindings, and don't download it.
 
@@ -56,6 +57,8 @@ mod flags {
             cmd run {
                 /// The task file. Without it, the task is read from stdin.
                 optional file: PathBuf
+                /// Run a release build.
+                optional --release
                 /// Arguments for `fixpoint`, after `--`.
                 repeated args: String
             }
@@ -82,7 +85,11 @@ fn main() -> Result<()> {
         flags::XtaskCmd::Test(c) => ("test", c.args),
         flags::XtaskCmd::Clippy(c) => ("clippy", c.args),
         flags::XtaskCmd::Run(c) => {
-            let mut args = vec!["-p".into(), "fixpoint-cli".into(), "--".into()];
+            let mut args = vec!["-p".into(), "fixpoint-cli".into()];
+            if c.release {
+                args.push("--release".into());
+            }
+            args.push("--".into());
             // Without a file, xflags takes the first argument after `--` for it.
             let (option, file) = match c.file {
                 Some(f) if f.as_os_str().as_encoded_bytes().starts_with(b"-") => (Some(f), None),

@@ -46,7 +46,7 @@ again on each reload, so it can watch a run in progress. fixpoint-rs must be bui
 
 ## Running fixpoint-rs alone
 
-    ./run_all.py [corpus...] [-- fixpoint-rs options]
+    ./run_all.py [--jobs n] [corpus...] [-- fixpoint-rs options]
 
 `run_all.py` solves each query with fixpoint-rs only, and writes a table of verdicts and times. An experiment can
 count things over the whole corpus by printing `stat <name> <number>` lines on stderr: the table gets a column for

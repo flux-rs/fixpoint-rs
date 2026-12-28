@@ -15,6 +15,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::iter;
 
 use fixpoint_data_structures::{BitSet, IndexVec, SetVec, newtype_index};
 use fixpoint_profile::{Level, timer};
@@ -186,6 +187,7 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
         let rule = &self.chcs.rules()[r];
         let quals = self.chcs.quals();
         cursor.move_to(rule.body, &self.assignment, self.encoder)?;
+
         let mut cands = Vec::new();
         let mut negated = Vec::new();
         for (c, cand) in self.assignment.alive(rule.kvar) {
@@ -195,9 +197,11 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
             negated.push(cursor.cx().not(t)?);
         }
         let results = cursor.check_assuming_batch(&negated)?;
-        let dropped = cands.into_iter().zip(results);
-        let dropped = dropped.filter(|&(_, result)| result != SatResult::Unsat);
-        Ok(dropped.map(|(c, _)| c).collect())
+
+        Ok(iter::zip(cands, results)
+            .filter(|&(_, result)| result != SatResult::Unsat)
+            .map(|(c, _)| c)
+            .collect())
     }
 }
 

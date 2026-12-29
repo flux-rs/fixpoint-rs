@@ -139,34 +139,38 @@ pub fn candidates<L: Lang>(
         if qual.arity() == 0 {
             continue;
         }
-        let mut search = Search {
+        let mut matcher = Matcher {
             lang,
             decl,
             qual,
             usable: &usable,
             args: Vec::new(),
         };
-        for &first in usable.iter().filter(|&&i| i < decl.self_args) {
-            let mut su = qual.empty_subst();
-            if !qual.match_param(lang, 0, &decl.name, first, &mut su) {
+        for &first in &usable {
+            if first >= decl.self_args {
                 continue;
             }
-            search.args.push(first as u32);
-            search.rest(1, first, su, &mut |args, subst| {
+
+            let mut su = qual.empty_subst();
+            if !matcher.match_param(0, first, &mut su) {
+                continue;
+            }
+            matcher.args.push(first as u32);
+            matcher.match_params(first, su, &mut |args, subst| {
                 out.push(Candidate::Qual {
                     qual: QualId::new(q),
                     args: args.to_vec(),
                     subst,
                 });
             });
-            search.args.pop();
+            matcher.args.pop();
         }
     }
     out
 }
 
-/// The search for the arguments of one qualifier's parameters.
-struct Search<'a, L: Lang> {
+/// Matches the parameters of a qualifier with the arguments of a kvar, in every way it can.
+struct Matcher<'a, L: Lang> {
     lang: &'a L,
     decl: &'a KVarDecl<L>,
     qual: &'a L::Qual,
@@ -176,29 +180,36 @@ struct Search<'a, L: Lang> {
     args: Vec<u32>,
 }
 
-impl<L: Lang> Search<'_, L> {
-    /// Chooses an argument for parameter `i` and the ones after it, any but the argument `first` took, and calls
-    /// `emit` with each complete choice.
-    fn rest(
+impl<L: Lang> Matcher<'_, L> {
+    /// Matches the parameters left, each with any argument but `first`, the one the first parameter took. Calls
+    /// `emit` with each way to match them all.
+    fn match_params(
         &mut self,
-        i: usize,
         first: usize,
         su: Subst<L>,
         emit: &mut impl FnMut(&[u32], Subst<L>),
     ) {
+        let i = self.args.len();
         if i == self.qual.arity() {
             return emit(&self.args, su);
         }
-        for &j in self.usable.iter().filter(|&&j| j != first) {
+        for &j in self.usable {
+            if j == first {
+                continue;
+            }
+
             let mut su = su.clone();
-            if self
-                .qual
-                .match_param(self.lang, i, &self.decl.name, j, &mut su)
-            {
+            if self.match_param(i, j, &mut su) {
                 self.args.push(j as u32);
-                self.rest(i + 1, first, su, emit);
+                self.match_params(first, su, emit);
                 self.args.pop();
             }
         }
+    }
+
+    /// Checks whether parameter `i` can take the argument `j`, given what earlier parameters bound in `su`. If it can,
+    /// records what it binds in `su`.
+    fn match_param(&self, i: usize, j: usize, su: &mut Subst<L>) -> bool {
+        self.qual.match_param(self.lang, i, &self.decl.name, j, su)
     }
 }

@@ -60,7 +60,8 @@ def solve(rel, opts):
         if m:
             stats[m[1]] = stats.get(m[1], 0) + float(m[2])
     first = out.decode(errors="replace").split("\n", 1)[0]
-    if code is None:
+    # fixpoint-rs exits with 3 at its own `--timeout`.
+    if code in (None, 3):
         verdict = "timeout"
     elif first in ("safe", "unsafe"):
         verdict = first

@@ -71,6 +71,27 @@ fn override_option() {
     assert!(out.starts_with("unsafe\n"), "{out}");
 }
 
+/// cvc5 doesn't terminate on this file.
+#[test]
+fn timeout() {
+    let mut runs = vec![vec!["--solver", "cvc5"]];
+    if cfg!(feature = "cvc5-api") {
+        runs.push(vec!["--solver", "cvc5", "--api"]);
+    }
+    for mut args in runs {
+        args.extend(["--timeout", "1", "neg/axiom01.smt2"]);
+        assert_eq!(
+            fixpoint(&args),
+            (3, "fixpoint: timed out after 1s\n".into()),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        fixpoint(&["--timeout", "1000", "pos/icfp17-ex1.smt2"]),
+        (0, "safe\n".into())
+    );
+}
+
 /// Bad arguments are reported by clap, and a file that can't be read by the tool.
 #[test]
 fn errors() {

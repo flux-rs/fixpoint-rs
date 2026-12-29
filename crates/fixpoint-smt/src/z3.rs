@@ -812,7 +812,7 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver};
+    use crate::test_util::{answers, assert_problem, check_problem, check_solver, check_timeout};
     use crate::{Dialect, FieldSort, SatResult, Solver};
 
     /// Runs `f` on a new solver.
@@ -876,6 +876,18 @@ mod tests {
             let goal = cx.not(valid).unwrap();
             assert_eq!(s.check_assuming(&[goal]).unwrap(), SatResult::Unsat);
         });
+    }
+
+    #[test]
+    fn timeout() {
+        with_solver(|s| check_timeout(s));
+    }
+
+    /// An interrupter outlives its solver, and then does nothing.
+    #[test]
+    fn interrupt_after_drop() {
+        let interrupt = with_solver(|s| s.interrupter());
+        interrupt();
     }
 
     /// The solver accepts a seed.

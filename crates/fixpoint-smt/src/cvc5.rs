@@ -643,7 +643,7 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver};
+    use crate::test_util::{answers, assert_problem, check_problem, check_solver, check_timeout};
     use crate::{Dialect, SatResult, Solver};
 
     /// Runs `f` on a new solver.
@@ -677,6 +677,11 @@ mod tests {
     #[test]
     fn solver() {
         with_solver(|s| check_solver(s));
+    }
+
+    #[test]
+    fn timeout() {
+        with_solver(|s| check_timeout(s));
     }
 
     /// The solver accepts a seed.

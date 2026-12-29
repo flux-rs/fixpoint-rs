@@ -45,6 +45,11 @@ pub trait Solver {
         checks.collect()
     }
 
+    /// Returns a function that interrupts the solver, from any thread: the check it is running, if any, and every later
+    /// one fail. A call between two checks may be lost, so it must be repeated until the client of the solver stops. It
+    /// does nothing once the solver is dropped.
+    fn interrupter(&self) -> Box<dyn Fn() + Send>;
+
     /// Checks the assertions.
     fn check(&mut self) -> Result<SatResult> {
         self.check_assuming(&[])

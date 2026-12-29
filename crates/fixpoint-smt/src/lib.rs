@@ -18,6 +18,7 @@ mod process;
 mod solver;
 #[cfg(test)]
 mod test_util;
+mod watchdog;
 #[cfg(feature = "z3-api")]
 #[allow(unsafe_code)]
 mod z3;
@@ -29,6 +30,7 @@ pub use cx::{DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, Op, Quantifier,
 pub use print::Names;
 pub use process::{Dialect, ProcessConfig, ProcessSolver};
 pub use solver::{SatResult, Solver, Term};
+pub use watchdog::with_timeout;
 #[cfg(feature = "z3-api")]
 pub use z3::{Z3Cx, Z3Fun, Z3Solver, Z3Sort, Z3SortCtor, Z3Term};
 
@@ -115,6 +117,12 @@ pub enum Error {
     /// A call on a solver process that failed earlier.
     #[error("{0} is unusable after an earlier error")]
     Failed(&'static str),
+    /// A check of a solver that was interrupted (see [`Solver::interrupter`]).
+    #[error("the solver was interrupted")]
+    Interrupted,
+    /// [`with_timeout`] reached its limit.
+    #[error("timed out after {0:?}")]
+    Timeout(std::time::Duration),
 }
 
 /// Result type of this crate.

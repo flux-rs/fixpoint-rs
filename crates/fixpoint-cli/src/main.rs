@@ -1,12 +1,13 @@
 //! The `fixpoint` command-line tool: solves the Horn constraints of a task file, and says whether they hold. Without a
 //! file, it reads the task from stdin.
 //!
-//! Exits with 0 if the task is safe, 1 if it is unsafe, and 2 on an error. Options given on the command line
-//! override those the file sets with `set-option`.
+//! Exits with 0 if the task is safe, 1 if it is unsafe, 2 on an error, and 3 on a timeout. Options given on the
+//! command line override those the file sets with `set-option`.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
@@ -16,7 +17,7 @@ use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaEncoder, EncodeError, Task};
 use fixpoint_lang::syntax::{self, TaskOption, parse};
 use fixpoint_profile::{Recorder, Timer, enabled, time_it, timer};
-use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver};
+use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, with_timeout};
 
 /// Solves the Horn constraints of a task file, and says whether they hold.
 #[derive(Parser)]
@@ -30,6 +31,10 @@ struct Args {
     /// The solver's binary. By default, the solver's name, looked up in `PATH`.
     #[arg(long, value_name = "PATH")]
     solver_path: Option<PathBuf>,
+    /// How long verifying the task may take, in seconds, over all its queries. It doesn't count reading the task and
+    /// starting the solver.
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u64>,
     /// Whether the kvars that aren't cut are eliminated.
     #[arg(long, value_name = "true|false", value_parser = task_option(":eliminate-non-cut"))]
     eliminate_non_cut: Option<TaskOption>,
@@ -81,7 +86,10 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::from(1),
         Err(err) => {
             eprintln!("fixpoint: {err:#}");
-            ExitCode::from(2)
+            match err.downcast_ref() {
+                Some(EncodeError::Smt(fixpoint_smt::Error::Timeout(_))) => ExitCode::from(3),
+                _ => ExitCode::from(2),
+            }
         }
     }
 }
@@ -139,6 +147,7 @@ fn run(args: Args) -> Result<bool> {
         task.options.set(o);
     }
     let seed = task.options.random_seed;
+    let timeout = args.timeout.map(Duration::from_secs);
     let start = timer("start-solver");
     let failed = match (args.solver, args.api) {
         (solver, false) => {
@@ -154,17 +163,17 @@ fn run(args: Args) -> Result<bool> {
             };
             start_process(&config)
                 .map_err(EncodeError::from)
-                .and_then(|s| verify_and_stop(&task, start, s))
+                .and_then(|s| verify_and_stop(&task, timeout, start, s))
         }
         #[cfg(feature = "z3-api")]
         (SolverName::Z3, true) => fixpoint_smt::Z3Cx::with(|cx| {
             let s = fixpoint_smt::Z3Solver::new(cx, seed)?;
-            verify_and_stop(&task, start, s)
+            verify_and_stop(&task, timeout, start, s)
         }),
         #[cfg(feature = "cvc5-api")]
         (SolverName::Cvc5, true) => fixpoint_smt::Cvc5Cx::with(|cx| {
             let s = fixpoint_smt::Cvc5Solver::new(cx, seed)?;
-            verify_and_stop(&task, start, s)
+            verify_and_stop(&task, timeout, start, s)
         }),
         #[allow(unreachable_patterns)]
         (solver, true) => {
@@ -202,15 +211,16 @@ fn start_process(config: &ProcessConfig) -> Result<ProcessSolver, fixpoint_smt::
     Ok(solver)
 }
 
-/// Solves `task` in `solver`, which has nothing declared yet, with [`verify_task`], then stops `solver`. `start`
-/// times the solver's start, and ends here.
+/// Solves `task` in `solver`, which has nothing declared yet, with [`verify_task`], for at most `timeout` if it
+/// is given, then stops `solver`. `start` times the solver's start, and ends here.
 fn verify_and_stop<S: Solver>(
     task: &Task,
+    timeout: Option<Duration>,
     start: Timer,
     mut solver: S,
 ) -> Result<Vec<String>, EncodeError> {
     drop(start);
-    let failed = verify_task(task, &mut solver);
+    let failed = with_timeout(&mut solver, timeout, |s| verify_task(task, s));
     time_it("stop-solver", || drop(solver));
     failed
 }

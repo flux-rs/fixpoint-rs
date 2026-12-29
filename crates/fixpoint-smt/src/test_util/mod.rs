@@ -4,9 +4,12 @@
 
 pub(crate) mod random;
 
+use std::time::{Duration, Instant};
+
 use crate::{
     DataCtorDef, DatatypeDef, Dialect, Error, FieldSort, Lit, Names, Op, ProcessConfig,
     ProcessSolver, Quantifier, Result, SatResult, SmtContext, Solver, Term, TermArena, TermId,
+    with_timeout,
 };
 
 /// Axioms, asserted first, and goals with their expected answers.
@@ -462,4 +465,44 @@ pub(crate) fn check_solver<S: Solver>(s: &mut S) {
     assert_eq!(s.check_assuming_batch(&[]).unwrap(), []);
     s.pop().unwrap();
     assert!(matches!(s.pop(), Err(Error::NoScope)));
+}
+
+/// Tests of [`with_timeout`], the same on every backend. `s` is unusable after them.
+pub(crate) fn check_timeout<S: Solver>(s: &mut S) {
+    // It returns as soon as the client is done, with its result.
+    let start = Instant::now();
+    let r = with_timeout(s, Some(Duration::from_secs(1000)), |s| s.check());
+    assert_eq!(r.unwrap(), SatResult::Sat);
+    assert!(start.elapsed() < Duration::from_secs(20));
+
+    let t = hard(s.cx()).unwrap();
+    let interrupt = s.interrupter();
+    let r = with_timeout(s, Some(Duration::from_millis(100)), |s| {
+        let r = s.check_assuming(&[t]);
+        // An interrupted check is an error, not `unknown`, and so is every later one.
+        assert!(r.is_err(), "{r:?}");
+        assert!(s.check().is_err());
+        // The result is a timeout even if the client drops the error.
+        Ok::<_, Error>(())
+    });
+    assert!(matches!(r, Err(Error::Timeout(_))), "{r:?}");
+    assert!(start.elapsed() < Duration::from_secs(20));
+    interrupt();
+}
+
+/// `x^3 + y^3 = z^3` over positive integers: no solver decides it.
+fn hard<C: SmtContext>(a: &mut C) -> Result<C::Term> {
+    let int = a.int_sort()?;
+    let zero = a.lit(Lit::int(0))?;
+    let mut cubes = Vec::new();
+    let mut parts = Vec::new();
+    for hint in ["x", "y", "z"] {
+        let v = a.declare_const(hint, int)?;
+        parts.push(a.op(Op::Gt(v, zero))?);
+        let v2 = a.op(Op::Mul(v, v))?;
+        cubes.push(a.op(Op::Mul(v2, v))?);
+    }
+    let sum = a.op(Op::Add(cubes[0], cubes[1]))?;
+    parts.push(a.eq(sum, cubes[2])?);
+    a.and(&parts)
 }

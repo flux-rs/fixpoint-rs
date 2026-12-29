@@ -142,7 +142,8 @@ def rs(rel, opts):
     with tempfile.TemporaryDirectory() as tmp:
         unpacked(rel, tmp)
         code, out, secs = run([FIXPOINT_RS, *opts, "q.smt2"], cwd=tmp)
-    if code is None:
+    # fixpoint-rs exits with 3 at its own `--timeout`.
+    if code in (None, 3):
         return "timeout", secs
     first = out.splitlines()[0] if out else ""
     return (first if first in ("safe", "unsafe") else "error"), secs

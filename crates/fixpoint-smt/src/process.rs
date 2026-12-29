@@ -11,7 +11,8 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
 use crate::solver::{SatResult, Scopes, Solver};
@@ -253,7 +254,8 @@ impl ProcessSolver {
 /// A solver process: its stdin, its stdout, and the end of its stderr, drained on a thread. It is killed when dropped.
 struct Process {
     solver: &'static str,
-    child: Child,
+    /// Shared with the interrupters. It is locked only to kill the process, or to wait for it once it is killed.
+    child: Arc<Mutex<Child>>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     /// Returns the end of stderr.
@@ -274,7 +276,7 @@ impl Process {
         let stderr = Some(thread::spawn(move || drain(stderr)));
         Ok(Process {
             solver,
-            child,
+            child: Arc::new(Mutex::new(child)),
             stdin,
             stdout: BufReader::new(stdout),
             stderr,
@@ -290,7 +292,7 @@ impl Process {
             .is_err()
         {
             // The process has probably exited; reading reports why.
-            let _ = self.child.kill();
+            let _ = lock(&self.child).kill();
         }
     }
 
@@ -304,11 +306,7 @@ impl Process {
 
     /// The error for a process that closed its stdout, after it is reaped.
     fn exited(&mut self) -> Error {
-        let _ = self.child.kill();
-        let status = self
-            .child
-            .wait()
-            .map_or_else(|e| e.to_string(), |s| s.to_string());
+        let status = kill_and_wait(&self.child).map_or_else(|e| e.to_string(), |s| s.to_string());
         let stderr = self
             .stderr
             .take()
@@ -324,9 +322,20 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = kill_and_wait(&self.child);
     }
+}
+
+/// Locks `child`.
+fn lock(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
+    child.lock().expect("no thread panics with the lock")
+}
+
+/// Kills `child`, and reaps it.
+fn kill_and_wait(child: &Mutex<Child>) -> std::io::Result<ExitStatus> {
+    let mut child = lock(child);
+    let _ = child.kill();
+    child.wait()
 }
 
 impl Solver for ProcessSolver {
@@ -377,6 +386,14 @@ impl Solver for ProcessSolver {
                 }
             }
             Ok(results)
+        })
+    }
+
+    /// Kills the process, which unblocks a call that is reading from it or writing to it.
+    fn interrupter(&self) -> Box<dyn Fn() + Send> {
+        let child = self.process.child.clone();
+        Box::new(move || {
+            let _ = lock(&child).kill();
         })
     }
 }
@@ -461,13 +478,16 @@ mod tests {
     use std::io::ErrorKind;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     use proptest::prelude::*;
 
     use super::*;
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver, process};
-    use crate::{Lit, SmtContext};
+    use crate::test_util::{
+        answers, assert_problem, check_problem, check_solver, check_timeout, process,
+    };
+    use crate::{Lit, SmtContext, with_timeout};
 
     const DIALECTS: [Dialect; 2] = [Dialect::Z3, Dialect::Cvc5];
 
@@ -496,6 +516,13 @@ mod tests {
     fn solver() {
         for d in DIALECTS {
             check_solver(&mut process(d));
+        }
+    }
+
+    #[test]
+    fn timeout() {
+        for d in DIALECTS {
+            check_timeout(&mut process(d));
         }
     }
 
@@ -561,7 +588,7 @@ mod tests {
         for d in DIALECTS {
             let mut s = process(d);
             assert_eq!(s.check().unwrap(), SatResult::Sat);
-            s.process.child.kill().unwrap();
+            lock(&s.process.child).kill().unwrap();
             let e = s.check().unwrap_err();
             assert!(matches!(e, Error::Exited { .. }), "{d:?}: {e}");
             assert!(e.to_string().contains("signal: 9"), "{e}");
@@ -603,6 +630,21 @@ mod tests {
         let mut s = fake("exits", "echo oops >&2; exit 3");
         let e = s.check().unwrap_err().to_string();
         assert_eq!(e, r#"z3 exited (exit status: 3); stderr: "oops""#);
+    }
+
+    /// A timeout stops a call blocked sending commands, to a solver that doesn't read them.
+    #[test]
+    fn timeout_while_sending() {
+        let mut s = fake("doesnt-read", "exec sleep 100");
+        let t = s.cx().lit(Lit::bool(true)).unwrap();
+        // More than a pipe holds.
+        for _ in 0..20_000 {
+            s.assert(t).unwrap();
+        }
+        let start = Instant::now();
+        let r = with_timeout(&mut s, Some(Duration::from_millis(50)), |s| s.check());
+        assert!(matches!(r, Err(Error::Timeout(_))), "{r:?}");
+        assert!(start.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

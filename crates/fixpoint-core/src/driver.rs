@@ -21,6 +21,9 @@ pub struct Config {
     pub higher_order_qualifiers: bool,
     /// Whether what can't matter to the concrete heads is pruned ([`Dep::prune`]): neither solved nor checked.
     pub prune_dead: bool,
+    /// Whether each instantiation of a qualifier is encoded only once ([`Quals`]), rather than on every use. It changes
+    /// how long solving takes, but not the solution.
+    pub keep_insts: bool,
 }
 
 impl Default for Config {
@@ -30,6 +33,7 @@ impl Default for Config {
             padding: Padding::Scope,
             higher_order_qualifiers: false,
             prune_dead: true,
+            keep_insts: true,
         }
     }
 }
@@ -79,7 +83,7 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
         solver.cx(),
     )?;
     let higher_order = config.higher_order_qualifiers;
-    let mut quals = Quals::new(quals, encoder);
+    let mut quals = Quals::new(quals, encoder, config.keep_insts);
     let assignment = solve(lang, &chcs, higher_order, solver, &mut quals)?;
     let failed = check(&chcs, &assignment, solver, &mut quals)?;
     Ok(Outcome { assignment, failed })

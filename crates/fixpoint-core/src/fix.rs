@@ -123,8 +123,8 @@ impl<L: Lang> Assignment<L> {
 /// Returns the strongest assignment of them, of those made of candidates, under which every rule holds. Function-sorted
 /// arguments are used only if `higher_order` is set. A candidate that the solver can't decide is dropped.
 ///
-/// `solver` must be the one `chcs` was made in, with the axioms asserted and no scope open. `quals` keeps
-/// what it instantiates, for [`check`](crate::check) to use too.
+/// `solver` must be the one `chcs` was made in, with the axioms asserted and no scope open. Give the
+/// same `quals` to [`check`](crate::check), which uses the same instantiations.
 pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     lang: &L,
     chcs: &ChcSystem<'_, L, S::Cx>,

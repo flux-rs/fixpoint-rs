@@ -96,16 +96,20 @@ pub struct ProcessConfig {
     pub seed: Option<u32>,
     /// A file that gets every command sent, and the solver's answers as comments.
     pub transcript: Option<PathBuf>,
+    /// Whether to send all the checks of a batch ([`Solver::check_assuming_batch`]) before waiting for the answers. If
+    /// not, waits for each answer before sending the next check. By default, `true`.
+    pub batch_checks: bool,
 }
 
 impl ProcessConfig {
-    /// The binary of `dialect` in `PATH`, without seed or transcript.
+    /// The binary of `dialect` in `PATH`, without seed or transcript, with the checks of a batch sent together.
     pub fn new(dialect: Dialect) -> Self {
         ProcessConfig {
             dialect,
             path: None,
             seed: None,
             transcript: None,
+            batch_checks: true,
         }
     }
 }
@@ -118,6 +122,8 @@ pub struct ProcessSolver {
     sent: usize,
     scopes: Scopes,
     process: Process,
+    /// Whether to send all the checks of a batch before waiting for the answers.
+    batch_checks: bool,
     failed: bool,
 }
 
@@ -144,6 +150,7 @@ impl ProcessSolver {
             sent: 0,
             scopes: Scopes::default(),
             process,
+            batch_checks: config.batch_checks,
             failed: false,
         })
     }
@@ -380,6 +387,12 @@ impl Solver for ProcessSolver {
     }
 
     fn check_assuming_batch(&mut self, assumptions: &[TermId]) -> Result<Vec<SatResult>> {
+        if !self.batch_checks {
+            return assumptions
+                .iter()
+                .map(|&t| self.check_assuming(&[t]))
+                .collect();
+        }
         self.run(|s| {
             for &t in assumptions {
                 s.command("check-sat-assuming", &[t])?;
@@ -565,6 +578,26 @@ mod tests {
             let e = s.check().unwrap_err();
             assert!(matches!(e, Error::Reported { .. }), "{d:?}: {e}");
             assert!(matches!(s.check(), Err(Error::Failed(_))), "{d:?}");
+        }
+    }
+
+    /// A batch gives the same answers if its checks are sent one at a time.
+    #[test]
+    fn unbatched() {
+        for d in DIALECTS {
+            let config = ProcessConfig {
+                batch_checks: false,
+                ..ProcessConfig::new(d)
+            };
+            let mut s = ProcessSolver::new(&config).unwrap();
+            let yes = s.cx().lit(Lit::bool(true)).unwrap();
+            let no = s.cx().lit(Lit::bool(false)).unwrap();
+            let results = s.check_assuming_batch(&[yes, no, yes]).unwrap();
+            assert_eq!(
+                results,
+                [SatResult::Sat, SatResult::Unsat, SatResult::Sat],
+                "{d:?}"
+            );
         }
     }
 

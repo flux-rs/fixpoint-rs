@@ -10,8 +10,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use clap::{Parser, ValueEnum};
-use fixpoint_core::verify;
+use clap::error::ErrorKind;
+use clap::{ArgAction, CommandFactory as _, Parser, ValueEnum};
+use fixpoint_core::{Config, verify};
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaEncoder, EncodeError, Task};
@@ -19,53 +20,127 @@ use fixpoint_lang::syntax::{self, TaskOption, parse};
 use fixpoint_profile::{Recorder, Timer, enabled, time_it, timer};
 use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, with_timeout};
 
+/// The heading in the help of the options that a task file can set too.
+const TASK_OPTIONS: &str = "Task options (they override the file's `set-option`)";
+/// The heading in the help of the optimizations.
+const OPTIMIZATIONS: &str = "Optimizations (they change the time, not the result)";
+/// The heading in the help of the options that report what the tool did.
+const DIAGNOSTICS: &str = "Diagnostics";
+
+/// How the help shows the value of a switch: an option that is on or off, and is on if given without a value.
+const ON_OFF: &str = "on|off";
+
 /// Solves the Horn constraints of a task file, and says whether they hold.
 #[derive(Parser)]
-#[command(name = "fixpoint")]
+#[command(
+    name = "fixpoint",
+    after_help = "An option that takes [=<on|off>] is on if given without a value. It also takes true and false."
+)]
 struct Args {
-    /// The task file. Without it, the task is read from stdin.
+    /// The task file [default: stdin]
     file: Option<PathBuf>,
-    /// The solver.
+
+    /// The solver to run
     #[arg(long, value_enum, default_value_t = SolverName::Z3)]
     solver: SolverName,
-    /// The solver's binary. By default, the solver's name, looked up in `PATH`.
+    /// The solver's binary [default: the solver's name, looked up in `PATH`]
     #[arg(long, value_name = "PATH")]
     solver_path: Option<PathBuf>,
-    /// How long verifying the task may take, in seconds, over all its queries. It doesn't count reading the task and
-    /// starting the solver.
+    /// Run the solver inside this process, through its library
+    ///
+    /// The library must be built in, with the feature `z3-api` or `cvc5-api`. It can't be used with `--solver-path` or
+    /// `--transcript`, which are for a solver that runs as a process.
+    #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off, action = ArgAction::Set)]
+    #[arg(default_value = "off", default_missing_value = "on")]
+    api: bool,
+    /// Give up after this long [default: never]
+    ///
+    /// It counts the time to verify the task, over all its queries, but not to read it and to start the solver.
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
-    /// Whether the kvars that aren't cut are eliminated.
-    #[arg(long, value_name = "true|false", value_parser = task_option(":eliminate-non-cut"))]
-    eliminate_non_cut: Option<TaskOption>,
-    /// The padding of eliminated kvars.
+
+    /// Solve the kvars that aren't cut exactly, rather than with qualifiers [default: on]
+    #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off)]
+    #[arg(default_missing_value = "on", help_heading = TASK_OPTIONS)]
+    eliminate_non_cut: Option<bool>,
+    /// The binders an eliminated kvar shares with its uses [default: scope]
+    ///
+    /// With `explicit`, those it is passed as arguments. With `scope`, all those in scope at every use.
     #[arg(long, value_name = "explicit|scope", value_parser = task_option(":padding"))]
+    #[arg(help_heading = TASK_OPTIONS)]
     padding: Option<TaskOption>,
-    /// Whether qualifiers range over function-sorted arguments.
-    #[arg(long, value_name = "true|false", value_parser = task_option(":higher-order-qualifiers"))]
-    higher_order_qualifiers: Option<TaskOption>,
-    /// Whether what can't matter to the concrete heads is pruned: the heads that assume a bot kvar (one no head
-    /// derives from facts), the heads of top kvars (those that don't flow into a concrete head), and the subtrees with
-    /// no head left to check.
-    #[arg(long, value_name = "true|false", value_parser = task_option(":prune-dead"))]
-    prune_dead: Option<TaskOption>,
-    /// The seed of the solver's random choices. By default, the solver's own.
+    /// Let qualifiers take arguments of function sorts [default: off]
+    #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off)]
+    #[arg(default_missing_value = "on", help_heading = TASK_OPTIONS)]
+    higher_order_qualifiers: Option<bool>,
+    /// Skip what can't matter to the concrete heads [default: on]
+    ///
+    /// It skips the heads that assume a bot kvar (one no head derives from facts), the heads of top kvars (those that
+    /// don't flow into a concrete head), and the subtrees with no head left to check.
+    #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off)]
+    #[arg(default_missing_value = "on", help_heading = TASK_OPTIONS)]
+    prune_dead: Option<bool>,
+    /// The seed of the solver's random choices [default: the solver's own]
     #[arg(long, value_name = "N", value_parser = task_option(":random-seed"))]
+    #[arg(help_heading = TASK_OPTIONS)]
     random_seed: Option<TaskOption>,
-    /// A file that gets every command sent to the solver, and its answers.
-    #[arg(long, value_name = "PATH")]
+
+    /// Encode each qualifier instantiation only once
+    ///
+    /// When off, it is encoded again every time it is used.
+    #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off, action = ArgAction::Set)]
+    #[arg(default_value = "on", default_missing_value = "on", help_heading = OPTIMIZATIONS)]
+    opt_keep_insts: bool,
+    /// Send all the checks of a head, then wait for the answers
+    ///
+    /// When off, it sends one check at a time, and waits for its answer before sending the next. It makes no difference
+    /// with `--api`, where there is no process to send them to.
+    #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off, action = ArgAction::Set)]
+    #[arg(default_value = "on", default_missing_value = "on", help_heading = OPTIMIZATIONS)]
+    opt_batch_checks: bool,
+
+    /// Write the commands sent to the solver, and its answers, to a file
+    #[arg(long, value_name = "PATH", help_heading = DIAGNOSTICS)]
     transcript: Option<PathBuf>,
-    /// Runs the solver through its library API, inside this process, rather than as a separate process. The
-    /// solver's API must be built in, with the feature `z3-api` or `cvc5-api`.
-    #[arg(long, conflicts_with_all = ["solver_path", "transcript"])]
-    api: bool,
-    /// Times the phases of solving, each weakening of a head and each query to the solver, and prints their times on
-    /// stderr at the end.
-    #[arg(long)]
+    /// Print how long each phase took, on stderr
+    ///
+    /// It also times each weakening of a head and each query to the solver.
+    #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off, action = ArgAction::Set)]
+    #[arg(default_value = "off", default_missing_value = "on", help_heading = DIAGNOSTICS)]
     timings: bool,
-    /// A file that gets the times as JSON.
-    #[arg(long, value_name = "PATH")]
+    /// Write how long each phase took, as JSON, to a file
+    #[arg(long, value_name = "PATH", help_heading = DIAGNOSTICS)]
     timings_json: Option<PathBuf>,
+}
+
+impl Args {
+    /// Reads the command line. Exits if it is wrong, or if it asks for the help.
+    fn read() -> Args {
+        let args = Args::parse();
+        // clap would also reject `--api=off` with these.
+        let process_only = [
+            (args.solver_path.is_some(), "--solver-path <PATH>"),
+            (args.transcript.is_some(), "--transcript <PATH>"),
+        ];
+        for (given, name) in process_only {
+            if args.api && given {
+                let msg = format!("the argument '--api' cannot be used with '{name}'");
+                Args::command()
+                    .error(ErrorKind::ArgumentConflict, msg)
+                    .exit();
+            }
+        }
+        args
+    }
+}
+
+/// Parses the value of a switch.
+fn on_off(value: &str) -> Result<bool, String> {
+    match value {
+        "on" | "true" => Ok(true),
+        "off" | "false" => Ok(false),
+        _ => Err("expected `on`, `off`, `true` or `false`".to_owned()),
+    }
 }
 
 /// A solver the tool can run.
@@ -81,7 +156,7 @@ fn task_option(name: &'static str) -> impl Fn(&str) -> Result<TaskOption, String
 }
 
 fn main() -> ExitCode {
-    match timed(Args::parse()) {
+    match timed(Args::read()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(err) => {
@@ -137,15 +212,20 @@ fn run(args: Args) -> Result<bool> {
         .elaborate(&parse(&src).map_err(at)?)
         .map_err(at)?;
     let overrides = [
-        args.eliminate_non_cut,
+        args.eliminate_non_cut.map(TaskOption::EliminateNonCut),
         args.padding,
-        args.higher_order_qualifiers,
-        args.prune_dead,
+        args.higher_order_qualifiers
+            .map(TaskOption::HigherOrderQualifiers),
+        args.prune_dead.map(TaskOption::PruneDead),
         args.random_seed,
     ];
     for o in overrides.into_iter().flatten() {
         task.options.set(o);
     }
+    let config = Config {
+        keep_insts: args.opt_keep_insts,
+        ..task.options.config()
+    };
     let seed = task.options.random_seed;
     let timeout = args.timeout.map(Duration::from_secs);
     let start = timer("start-solver");
@@ -155,25 +235,26 @@ fn run(args: Args) -> Result<bool> {
                 SolverName::Z3 => Dialect::Z3,
                 SolverName::Cvc5 => Dialect::Cvc5,
             };
-            let config = ProcessConfig {
+            let process = ProcessConfig {
                 path: args.solver_path,
                 seed,
                 transcript: args.transcript,
+                batch_checks: args.opt_batch_checks,
                 ..ProcessConfig::new(dialect)
             };
-            start_process(&config)
+            start_process(&process)
                 .map_err(EncodeError::from)
-                .and_then(|s| verify_and_stop(&task, timeout, start, s))
+                .and_then(|s| verify_and_stop(&task, &config, timeout, start, s))
         }
         #[cfg(feature = "z3-api")]
         (SolverName::Z3, true) => fixpoint_smt::Z3Cx::with(|cx| {
             let s = fixpoint_smt::Z3Solver::new(cx, seed)?;
-            verify_and_stop(&task, timeout, start, s)
+            verify_and_stop(&task, &config, timeout, start, s)
         }),
         #[cfg(feature = "cvc5-api")]
         (SolverName::Cvc5, true) => fixpoint_smt::Cvc5Cx::with(|cx| {
             let s = fixpoint_smt::Cvc5Solver::new(cx, seed)?;
-            verify_and_stop(&task, timeout, start, s)
+            verify_and_stop(&task, &config, timeout, start, s)
         }),
         #[allow(unreachable_patterns)]
         (solver, true) => {
@@ -211,23 +292,28 @@ fn start_process(config: &ProcessConfig) -> Result<ProcessSolver, fixpoint_smt::
     Ok(solver)
 }
 
-/// Solves `task` in `solver`, which has nothing declared yet, with [`verify_task`], for at most `timeout` if it
-/// is given, then stops `solver`. `start` times the solver's start, and ends here.
+/// Solves `task` in `solver`, which has nothing declared yet, as `config` says, with [`verify_task`], for at most
+/// `timeout` if it is given, then stops `solver`. `start` times the solver's start, and ends here.
 fn verify_and_stop<S: Solver>(
     task: &Task,
+    config: &Config,
     timeout: Option<Duration>,
     start: Timer,
     mut solver: S,
 ) -> Result<Vec<String>, EncodeError> {
     drop(start);
-    let failed = with_timeout(&mut solver, timeout, |s| verify_task(task, s));
+    let failed = with_timeout(&mut solver, timeout, |s| verify_task(task, config, s));
     time_it("stop-solver", || drop(solver));
     failed
 }
 
-/// Solves `task` in `solver`, which has nothing declared yet. Returns how each head that doesn't hold is named: by its
+/// Solves `task` in `solver`, which has nothing declared yet, as `config` says. Returns how each head that doesn't hold is named: by its
 /// tag, or by its position among the heads if it has none.
-fn verify_task<S: Solver>(task: &Task, solver: &mut S) -> Result<Vec<String>, EncodeError> {
+fn verify_task<S: Solver>(
+    task: &Task,
+    config: &Config,
+    solver: &mut S,
+) -> Result<Vec<String>, EncodeError> {
     let (mut encoder, assertions) = ArenaEncoder::new(task, solver.cx())?;
     for a in assertions {
         solver.assert(a)?;
@@ -237,7 +323,7 @@ fn verify_task<S: Solver>(task: &Task, solver: &mut S) -> Result<Vec<String>, En
         &task.arena,
         c,
         &task.qualifiers,
-        &task.options.config(),
+        config,
         solver,
         &mut encoder,
     )?;

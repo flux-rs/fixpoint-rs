@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::process::Command;
 
 /// Runs `fixpoint` with `args`, from the suite's directory. Returns its exit code and its output.
@@ -66,9 +68,55 @@ fn fixpoint_stdin(args: &[&str], input: &[u8]) -> (i32, String) {
 /// The file has no qualifiers, so it is proved only by elimination, which the command line turns off.
 #[test]
 fn override_option() {
-    let (code, out) = fixpoint(&["--eliminate-non-cut", "false", "pos/icfp17-ex1.smt2"]);
+    let (code, out) = fixpoint(&["--eliminate-non-cut=false", "pos/icfp17-ex1.smt2"]);
     assert_eq!(code, 1);
     assert!(out.starts_with("unsafe\n"), "{out}");
+}
+
+/// A switch takes its value after `=`, and is on without one. What follows it is never its value, so it may be the file.
+#[test]
+fn switches() {
+    let file = "pos/icfp17-ex1.smt2";
+    for on in ["", "=on", "=true"] {
+        let switch = format!("--eliminate-non-cut{on}");
+        assert_eq!(fixpoint(&[&switch, file]).0, 0, "{switch}");
+        assert_eq!(fixpoint(&[file, &switch]).0, 0, "{switch}");
+    }
+    for off in ["=off", "=false"] {
+        let switch = format!("--eliminate-non-cut{off}");
+        assert_eq!(fixpoint(&[&switch, file]).0, 1, "{switch}");
+    }
+    let (code, out) = fixpoint(&["--eliminate-non-cut", "off", file]);
+    assert_eq!(code, 2);
+    assert!(out.starts_with("error: unexpected argument"), "{out}");
+
+    let (code, out) = fixpoint(&["--eliminate-non-cut=maybe", file]);
+    assert_eq!(code, 2);
+    let msg = "error: invalid value 'maybe' for '--eliminate-non-cut[=<on|off>]': expected `on`, `off`, `true` or `false`\n";
+    assert!(out.starts_with(msg), "{out}");
+}
+
+/// `--timings` prints the times only if it is on.
+#[test]
+fn timings() {
+    let file = "pos/icfp17-ex1.smt2";
+    for args in [&["--timings", file][..], &["--timings=on", file]] {
+        let (code, out) = fixpoint(args);
+        assert_eq!(code, 0);
+        assert!(out.contains("check-sat"), "{out}");
+    }
+    let off = fixpoint(&["--timings=off", file]);
+    assert_eq!(off, (0, "safe\n".into()));
+}
+
+/// Turning the optimizations off doesn't change the output for any file of the suite.
+#[test]
+fn optimizations() {
+    let off = ["--opt-keep-insts=off", "--opt-batch-checks=off"];
+    for file in common::test_files() {
+        let expected = fixpoint(&[&file]);
+        assert_eq!(fixpoint(&[off[0], off[1], &file]), expected, "{file}");
+    }
 }
 
 /// cvc5 doesn't terminate on this file.
@@ -147,6 +195,9 @@ fn api_conflicts() {
             "{out}"
         );
     }
+    let transcript = ["--api=off", "--transcript", "/dev/null"];
+    let args = [&transcript[..], &["pos/icfp17-ex1.smt2"]].concat();
+    assert_eq!(fixpoint(&args), (0, "safe\n".into()));
 }
 
 /// A kvar's parameter may be polymorphic, of a function sort or of another, and its argument is passed whole: the

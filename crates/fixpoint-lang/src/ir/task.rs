@@ -65,13 +65,15 @@ impl Options {
     }
 
     /// Returns the configuration of the core's [`verify`](fixpoint_core::verify). It ignores [`Options::scrape`], and
-    /// [`Options::random_seed`], which is for whoever starts the solver.
+    /// [`Options::random_seed`], which is for whoever starts the solver. A task can't set
+    /// the others, which get their defaults.
     pub fn config(&self) -> Config {
         Config {
             eliminate_non_cut: self.eliminate_non_cut,
             padding: self.padding,
             higher_order_qualifiers: self.higher_order_qualifiers,
             prune_dead: self.prune_dead,
+            ..Config::default()
         }
     }
 }

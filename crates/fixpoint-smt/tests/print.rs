@@ -93,12 +93,11 @@ fn declarations() {
     let int = a.int_sort().unwrap();
     let (list_int, nil, cons) = lists(&mut a);
     let f = a.declare_fun("f::<T>", &[int, obj], int).unwrap();
-    // A definition, declared when first applied, and one never applied, never declared.
-    let g = a.declare_def("g", &[int, obj], int).unwrap();
-    a.declare_def("unused", &[int], int).unwrap();
     let vars = [("x", int), ("y", obj)];
+    let g = a.define_fun::<Error>("g", &vars, int, |a, ps| a.app(f, ps));
+    let g = g.unwrap();
     let axiom = a.quant::<Error>(Quantifier::Forall, &vars, |a, xy| {
-        let gxy = a.apply_def::<Error>(g, xy, |a, ps| a.app(f, ps))?;
+        let gxy = a.app(g, xy)?;
         Ok((a.op(Op::Ge(gxy, xy[0]))?, vec![vec![gxy]]))
     });
     let axiom = axiom.unwrap();
@@ -145,29 +144,6 @@ fn declarations() {
         script += &assert_str(&a, ax, &mut names);
     }
     insta::assert_snapshot!(script);
-}
-
-#[test]
-fn recursive_definition() {
-    let mut a = TermArena::new(Dialect::Z3);
-    let int = a.int_sort().unwrap();
-    let d = a.declare_def("d", &[int], int).unwrap();
-    let one = a.lit(Lit::int(1)).unwrap();
-    let r = a.apply_def::<Error>(d, &[one], |a, ps| {
-        a.apply_def::<Error>(d, ps, |_, ps| Ok(ps[0]))
-    });
-    assert!(matches!(r, Err(Error::Recursive(_))));
-    // Nothing is declared, and the definition can still be given a body.
-    assert_eq!(decls(&a, &mut Names::default()), "");
-    let t = a.apply_def::<Error>(d, &[one], |a, ps| a.op(Op::Neg(ps[0])));
-    let mut out = Vec::new();
-    a.write_term(&mut out, t.unwrap(), &mut Names::default())
-        .unwrap();
-    assert_eq!(String::from_utf8(out).unwrap(), "(d$0 1)");
-    assert_eq!(
-        decls(&a, &mut Names::default()),
-        "(define-fun d$0 ((x!2 Int)) Int (- x!2))\n"
-    );
 }
 
 #[test]
@@ -227,28 +203,29 @@ fn sharing() {
     );
 }
 
-/// A definition applied many times is defined once, when first applied, and called by name everywhere.
+/// A definition applied many times is defined once, and called by name everywhere.
 #[test]
 fn definition_applied_many_times() {
     let mut a = TermArena::new(Dialect::Z3);
     let int = a.int_sort().unwrap();
-    let d = a.declare_def("d", &[int], int).unwrap();
+    let d = a.define_fun::<Error>("d", &[("x", int)], int, |a, ps| a.op(Op::Neg(ps[0])));
+    let d = d.unwrap();
     let zero = a.lit(Lit::int(0)).unwrap();
     let mut names = Names::default();
     let mut out = String::new();
     for n in 1..=3 {
         let arg = a.lit(Lit::int(n)).unwrap();
-        let t = a.apply_def::<Error>(d, &[arg], |a, ps| a.op(Op::Neg(ps[0])));
+        let t = a.app(d, &[arg]);
         let goal = a.op(Op::Le(t.unwrap(), zero)).unwrap();
         out += &assert_str(&a, goal, &mut names);
     }
     assert_eq!(
         decls(&a, &mut Names::default()),
-        "(define-fun d$0 ((x!1 Int)) Int (- x!1))\n"
+        "(define-fun d$1 ((x!0 Int)) Int (- x!0))\n"
     );
     assert_eq!(
         out,
-        "(assert (<= (d$0 1) 0))\n(assert (<= (d$0 2) 0))\n(assert (<= (d$0 3) 0))\n"
+        "(assert (<= (d$1 1) 0))\n(assert (<= (d$1 2) 0))\n(assert (<= (d$1 3) 0))\n"
     );
 }
 
@@ -389,21 +366,22 @@ fn solvers_accept_output() {
     let c_zero = a.eq(c, zero).unwrap();
     let one = a.lit(Lit::int(1)).unwrap();
     let f1 = a.app(f, &[one]).unwrap();
-    // Definitions applied to several arguments: `dbl` is first applied in the body of `quad`.
-    let dbl = a.declare_def("dbl", &[int], int).unwrap();
-    let quad = a.declare_def("quad", &[int], int).unwrap();
-    let dbl_body = |a: &mut TermArena, x: &[TermId]| a.op(Op::Add(x[0], x[0]));
-    let quad_body = |a: &mut TermArena, x: &[TermId]| {
-        let d = a.apply_def::<Error>(dbl, x, dbl_body)?;
-        a.apply_def::<Error>(dbl, &[d], dbl_body)
-    };
+    // Definitions applied to several arguments: `quad` applies `dbl`.
+    let x = [("x", int)];
+    let dbl = a.define_fun::<Error>("dbl", &x, int, |a, x| a.op(Op::Add(x[0], x[0])));
+    let dbl = dbl.unwrap();
+    let quad = a.define_fun::<Error>("quad", &x, int, |a, x| {
+        let d = a.app(dbl, x)?;
+        a.app(dbl, &[d])
+    });
+    let quad = quad.unwrap();
     let three = a.lit(Lit::int(3)).unwrap();
     let six = a.lit(Lit::int(6)).unwrap();
-    let quad3 = a.apply_def::<Error>(quad, &[three], quad_body).unwrap();
-    let dbl6 = a.apply_def::<Error>(dbl, &[six], dbl_body).unwrap();
+    let quad3 = a.app(quad, &[three]).unwrap();
+    let dbl6 = a.app(dbl, &[six]).unwrap();
     let differ = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
-        let d = a.apply_def::<Error>(dbl, y, dbl_body)?;
-        let q = a.apply_def::<Error>(quad, y, quad_body)?;
+        let d = a.app(dbl, y)?;
+        let q = a.app(quad, y)?;
         Ok((a.op(Op::Distinct(&[d, q]))?, vec![]))
     });
     let goals = [

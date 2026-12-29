@@ -112,25 +112,42 @@ fn problem<C: SmtContext>(a: &mut C) -> Result<Problem<C::Term>> {
     goals.push((a.eq(fd, two_d)?, "valid"));
     // Definitions `g(x, y) = f(x) + y` and `h(x) = g(x, x)`, which applies `g` first: `h(1) = 3`,
     // `g(g(1, 2), 1) = 9`, and `h(y) = 9` for some `y`.
-    let g = a.declare_def("g", &[int, int], int)?;
-    let h = a.declare_def("h", &[int], int)?;
-    let g_body = move |a: &mut C, p: &[C::Term]| {
+    let xy = [("x", int), ("y", int)];
+    let g = a.define_fun::<Error>("g", &xy, int, |a, p| {
         let fx = a.app(f, &p[..1])?;
         a.op(Op::Add(fx, p[1]))
-    };
-    let h_body = move |a: &mut C, p: &[C::Term]| a.apply_def::<Error>(g, &[p[0], p[0]], g_body);
-    let h1 = a.apply_def::<Error>(h, &[one], h_body)?;
+    })?;
+    let h = a.define_fun::<Error>("h", &xy[..1], int, |a, p| a.app(g, &[p[0], p[0]]))?;
+    let h1 = a.app(h, &[one])?;
     let three = a.lit(Lit::int(3))?;
     goals.push((a.eq(h1, three)?, "valid"));
-    let g12 = a.apply_def::<Error>(g, &[one, two], g_body)?;
-    let t = a.apply_def::<Error>(g, &[g12, one], g_body)?;
+    let g12 = a.app(g, &[one, two])?;
+    let t = a.app(g, &[g12, one])?;
     let nine = a.lit(Lit::int(9))?;
     goals.push((a.eq(t, nine)?, "valid"));
     let t = a.quant::<Error>(Quantifier::Exists, &[("y", int)], |a, y| {
-        let hy = a.apply_def::<Error>(h, y, h_body)?;
+        let hy = a.app(h, y)?;
         Ok((a.eq(hy, nine)?, vec![]))
     })?;
     goals.push((t, "sat"));
+    // `next(x) = exists z. f(z) = f(x + 1)`, applied to a variable of another quantifier: `forall y. f(y + 1) > 0 =>
+    // next(y)`, whose hypothesis gives the solvers the term to instantiate `z` with.
+    let next = a.define_fun::<Error>("next", &xy[..1], boolean, |a, x| {
+        let x1 = a.op(Op::Add(x[0], one))?;
+        let fx1 = a.app(f, &[x1])?;
+        a.quant(Quantifier::Exists, &[("z", int)], |a, z| {
+            let fz = a.app(f, z)?;
+            Ok((a.eq(fz, fx1)?, vec![vec![fz]]))
+        })
+    })?;
+    let t = a.quant::<Error>(Quantifier::Forall, &[("y", int)], |a, y| {
+        let y1 = a.op(Op::Add(y[0], one))?;
+        let fy1 = a.app(f, &[y1])?;
+        let positive = a.op(Op::Gt(fy1, zero))?;
+        let next_y = a.app(next, y)?;
+        Ok((a.implies(positive, next_y)?, vec![]))
+    })?;
+    goals.push((t, "valid"));
     // Lists at `Int`, with `nil` at its instance, and selectors and testers, which are at the instance too.
     let nil_int = a.instantiate(nil, list_int)?;
     let cons_int = a.instantiate(cons, list_int)?;
@@ -505,4 +522,24 @@ fn hard<C: SmtContext>(a: &mut C) -> Result<C::Term> {
     let sum = a.op(Op::Add(cubes[0], cubes[1]))?;
     parts.push(a.eq(sum, cubes[2])?);
     a.and(&parts)
+}
+
+/// A backend that expands defined functions rejects a body of another sort, and the wrong arguments.
+#[cfg(any(feature = "z3-api", feature = "cvc5-api"))]
+pub(crate) fn check_define_fun_errors<C: SmtContext>(a: &mut C) -> Result<()> {
+    let int = a.int_sort()?;
+    let boolean = a.bool_sort()?;
+    let x = [("x", int)];
+    assert!(
+        a.define_fun::<Error>("f", &x, boolean, |_, x| Ok(x[0]))
+            .is_err()
+    );
+    let f = a.define_fun::<Error>("f", &x, int, |_, x| Ok(x[0]))?;
+    let one = a.lit(Lit::int(1))?;
+    let yes = a.lit(Lit::bool(true))?;
+    assert_eq!(a.app(f, &[one])?, one);
+    assert!(a.app(f, &[]).is_err());
+    assert!(a.app(f, &[one, one]).is_err());
+    assert!(a.app(f, &[yes]).is_err());
+    Ok(())
 }

@@ -33,10 +33,6 @@ pub struct FunId(u32);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SortCtorId(u32);
 
-/// A definition of a [`TermArena`]: the function it is printed as.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct DefId(FunId);
-
 impl TermId {
     pub(crate) fn index(self) -> usize {
         self.0 as usize
@@ -85,10 +81,6 @@ pub(crate) struct SortCtor {
 #[derive(Debug)]
 pub(crate) enum FunKind {
     Declared(Box<[SmtSort]>, SmtSort),
-    /// A definition not applied yet.
-    Unapplied(Box<[SmtSort]>, SmtSort),
-    /// A definition whose body is being built.
-    Building,
     Defined(Box<[TermId]>, SmtSort, TermId),
     Ctor(Box<[FunId]>),
     /// A constructor at an instance of its datatype, printed `(as ctor sort)`, with the sorts of its fields at the
@@ -231,6 +223,11 @@ impl TermArena {
         .into()
     }
 
+    /// Makes a fresh bound variable for each of `vars`, given by hint and sort.
+    fn vars(&mut self, vars: &[(&str, SmtSort)]) -> Vec<TermId> {
+        vars.iter().map(|&(hint, s)| self.var(hint, s)).collect()
+    }
+
     fn push_fun(&mut self, hint: &str, default: &str, kind: FunKind) -> FunId {
         let symbol = self.symbol(hint, default, '$');
         self.funs.push((symbol, kind));
@@ -337,7 +334,6 @@ impl SmtContext for TermArena {
     type Sort = SmtSort;
     type SortCtor = SortCtorId;
     type Fun = FunId;
-    type Def = DefId;
 
     fn bool_sort(&mut self) -> Result<SmtSort> {
         Ok(self.theory_sort("Bool", &[], &[]))
@@ -443,38 +439,18 @@ impl SmtContext for TermArena {
         self.mk_const(hint, sort)
     }
 
-    fn declare_def(&mut self, hint: &str, params: &[SmtSort], ret: SmtSort) -> Result<DefId> {
-        Ok(DefId(self.push_fun(
-            hint,
-            "f",
-            FunKind::Unapplied(params.into(), ret),
-        )))
-    }
-
-    /// The first application defines the function, which is declared then; every application is a call.
-    fn apply_def<E: From<Error>>(
+    fn define_fun<E: From<Error>>(
         &mut self,
-        def: DefId,
-        args: &[TermId],
+        hint: &str,
+        params: &[(&str, SmtSort)],
+        ret: SmtSort,
         body: impl FnOnce(&mut Self, &[TermId]) -> Result<TermId, E>,
-    ) -> Result<TermId, E> {
-        let f = def.0;
-        let slot = &mut self.funs[f.0 as usize];
-        match std::mem::replace(&mut slot.1, FunKind::Building) {
-            FunKind::Unapplied(params, ret) => {
-                let vars: Vec<TermId> = params.iter().map(|&s| self.var("x", s)).collect();
-                let t = body(self, &vars);
-                self.funs[f.0 as usize].1 = match t {
-                    Ok(t) => FunKind::Defined(vars.into(), ret, t),
-                    Err(_) => FunKind::Unapplied(params, ret),
-                };
-                t?;
-                self.decls.push(Decl::Fun(f));
-            }
-            FunKind::Building => return Err(Error::Recursive(slot.0.to_string()).into()),
-            kind => slot.1 = kind,
-        }
-        Ok(self.app(f, args)?)
+    ) -> Result<FunId, E> {
+        let params = self.vars(params);
+        let body = body(self, &params)?;
+        let f = self.push_fun(hint, "f", FunKind::Defined(params.into(), ret, body));
+        self.decls.push(Decl::Fun(f));
+        Ok(f)
     }
 
     fn lit(&mut self, lit: Lit) -> Result<TermId> {
@@ -551,10 +527,7 @@ impl SmtContext for TermArena {
         vars: &[(&str, SmtSort)],
         body: impl FnOnce(&mut Self, &[TermId]) -> Result<(TermId, Vec<Vec<TermId>>), E>,
     ) -> Result<TermId, E> {
-        let vars: Vec<TermId> = vars
-            .iter()
-            .map(|&(hint, sort)| self.var(hint, sort))
-            .collect();
+        let vars = self.vars(vars);
         let (body, patterns) = body(self, &vars)?;
         Ok(self.quantifier(q, &vars, body, patterns))
     }

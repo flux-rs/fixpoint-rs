@@ -14,7 +14,7 @@
 //!
 //! # Semantics
 //!
-//! A definition is expanded: [`SmtContext::apply_def`] builds its body over the arguments. cvc5 checks sorts as terms
+//! A defined function is expanded: applying it substitutes the arguments in its body. cvc5 checks sorts as terms
 //! are built, and reports an error through its error state, which this module reads after each call: an ill-sorted
 //! term is an error where it is built. A bound variable used outside its quantifier is an error when the term is
 //! asserted. `(and t)` and `(or t)` are `t`, since cvc5 has no unary `and`. Constant arrays need cvc5's `arrays-exp`
@@ -137,6 +137,8 @@ pub struct Cvc5Cx<'id> {
     dt_sorts: FxHashMap<sys::Sort, usize>,
     /// Each constructor, by its term.
     ctors: FxHashMap<sys::Term, CtorInfo>,
+    /// The parameters of each defined function, which are bound variables, and its body.
+    defined: FxHashMap<sys::Term, (Vec<sys::Term>, sys::Term)>,
     brand: Brand<'id>,
 }
 
@@ -150,6 +152,7 @@ impl Cvc5Cx<'_> {
             sort_ctors: Vec::new(),
             dt_sorts: FxHashMap::default(),
             ctors: FxHashMap::default(),
+            defined: FxHashMap::default(),
             brand: PhantomData,
         };
         f(cx)
@@ -348,7 +351,6 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
     type Sort = Cvc5Sort<'id>;
     type SortCtor = Cvc5SortCtor<'id>;
     type Fun = Cvc5Fun<'id>;
-    type Def = ();
 
     fn bool_sort(&mut self) -> Result<Self::Sort> {
         Self::wrap_sort(ffi!(tm self, get_boolean_sort()))
@@ -448,8 +450,24 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
         self.mk_const(hint, sort, false)
     }
 
-    fn declare_def(&mut self, _hint: &str, _params: &[Self::Sort], _ret: Self::Sort) -> Result<()> {
-        Ok(())
+    /// Declares a function, never used in a term, to stand for the definition.
+    fn define_fun<E: From<Error>>(
+        &mut self,
+        hint: &str,
+        params: &[(&str, Self::Sort)],
+        ret: Self::Sort,
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<Self::Term, E>,
+    ) -> Result<Self::Fun, E> {
+        let vars = self.bound_vars(params)?;
+        let body = body(self, &vars)?.0;
+        if self.sort_of(body)? != ret.0 {
+            return Err(Error::Cvc5(format!("the body of `{hint}` is of another sort")).into());
+        }
+        let sorts: Vec<_> = params.iter().map(|p| p.1).collect();
+        let f = self.declare_fun(hint, &sorts, ret)?;
+        let vars = vars.iter().map(|v| v.0).collect();
+        self.defined.insert(f.0, (vars, body));
+        Ok(f)
     }
 
     fn lit(&mut self, lit: Lit) -> Result<Self::Term> {
@@ -575,6 +593,14 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
     fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term> {
         let f = f.0;
         let args: Vec<sys::Term> = args.iter().map(|t| t.0).collect();
+        if let Some((params, body)) = self.defined.get(&f) {
+            if params.len() != args.len() {
+                return Err(Error::Cvc5("wrong number of arguments".into()));
+            }
+            let (n, ps) = (params.len(), params.as_ptr());
+            let t = ffi!(term_substitute_terms(*body, n, ps, args.as_ptr()))?;
+            return Ok(Cvc5Term(t, PhantomData));
+        }
         let s = self.sort_of(f)?;
         let kind = if ffi!(sort_is_dt_constructor(s))? {
             Kind::ApplyConstructor
@@ -625,10 +651,7 @@ impl<'id> SmtContext for Cvc5Cx<'id> {
             &[Self::Term],
         ) -> Result<(Cvc5Term<'id>, Vec<Vec<Cvc5Term<'id>>>), E>,
     ) -> Result<Cvc5Term<'id>, E> {
-        let mut bound = Vec::new();
-        for &(hint, sort) in vars {
-            bound.push(self.mk_const(hint, sort, true)?);
-        }
+        let bound = self.bound_vars(vars)?;
         let (body, patterns) = body(self, &bound)?;
         Ok(self.quantifier(q, &bound, body, &patterns)?)
     }
@@ -645,6 +668,11 @@ mod tests {
     use crate::test_util::random::{self, Gen, check_random};
     use crate::test_util::{answers, assert_problem, check_problem, check_solver, check_timeout};
     use crate::{Dialect, SatResult, Solver};
+
+    #[test]
+    fn define_fun_errors() {
+        Cvc5Cx::with(|mut a| crate::test_util::check_define_fun_errors(&mut a)).unwrap();
+    }
 
     /// Runs `f` on a new solver.
     fn with_solver<R>(f: impl for<'id> FnOnce(&mut Cvc5Solver<'id>) -> R) -> R {

@@ -182,6 +182,18 @@ fn recursive_define() {
     assert_eq!(err, "definition `f` is applied in its own body");
 }
 
+/// A definition may apply a later one.
+#[test]
+fn define_out_of_order() {
+    let src = "(define-fun f ((x Int)) Int (+ (g x) 1))
+(define-fun g ((x Int)) Int (* 2 x))
+(constraint (forall ((y Int)) ((= (f y) (+ (+ y y) 1)))))";
+    let task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
+    for dialect in [Dialect::Z3, Dialect::Cvc5] {
+        assert_eq!(verdict(&task, dialect), Ok(true), "{dialect:?}");
+    }
+}
+
 /// A kvar used in the cube of another refers to the cube's binders for the binders it shares. Here `$k` shares `b`,
 /// which is existential in the cube of `$k2`, so `$k2 x` holds with `x = 0` whatever `b` is, and the last head
 /// doesn't hold. Reading `$k`'s `b` as the outer `b` would make `$k2 x` false and prove the head. It needs explicit

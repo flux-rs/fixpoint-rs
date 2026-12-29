@@ -23,7 +23,7 @@ mod watchdog;
 #[allow(unsafe_code)]
 mod z3;
 
-pub use arena::{DefId, FunId, SmtSort, SortCtorId, TermArena, TermId};
+pub use arena::{FunId, SmtSort, SortCtorId, TermArena, TermId};
 #[cfg(feature = "cvc5-api")]
 pub use cvc5::{Cvc5Cx, Cvc5Fun, Cvc5Solver, Cvc5Sort, Cvc5SortCtor, Cvc5Term};
 pub use cx::{DataCtor, DataCtorDef, DatatypeDef, FieldSort, Lit, Op, Quantifier, SmtContext};
@@ -48,9 +48,6 @@ pub enum Error {
         /// The rejected input.
         text: String,
     },
-    /// A definition applied in its own body.
-    #[error("definition `{0}` is applied in its own body")]
-    Recursive(String),
     /// [`SmtContext::instantiate`] of a function that isn't a constructor, or at a sort that isn't an instance of
     /// its datatype.
     #[error("`{0}` is not a constructor of the datatype of the sort")]

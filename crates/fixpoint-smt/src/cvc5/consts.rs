@@ -41,6 +41,16 @@ impl<'id> Cvc5Cx<'id> {
         Ok(Cvc5Term(t, PhantomData))
     }
 
+    /// A fresh cvc5 bound variable for each of `vars`, given by hint and sort.
+    pub(super) fn bound_vars(
+        &mut self,
+        vars: &[(&str, Cvc5Sort<'id>)],
+    ) -> Result<Vec<Cvc5Term<'id>>> {
+        let vars = vars.iter();
+        vars.map(|&(hint, sort)| self.mk_const(hint, sort, true))
+            .collect()
+    }
+
     /// The quantifier `q` over the bound variables `vars`, of `body`, with the multi-patterns `patterns`: `body` if
     /// there are no variables.
     pub(super) fn quantifier(

@@ -88,8 +88,8 @@ fn unsupported<T>(what: &'static str, span: Option<Span>) -> Result<T, EncodeErr
 pub struct ArenaEncoder<'a, C: SmtContext> {
     arena: &'a Arena,
     defines: &'a IndexMap<GlobalId, DefineFun, FxBuildHasher>,
-    /// The definition of each `define-fun`.
-    defs: FxHashMap<GlobalId, C::Def>,
+    /// The function of each `define-fun` applied so far.
+    defined: FxHashMap<GlobalId, C::Fun>,
     /// Each datatype, with its constructors and their selectors.
     datatypes: FxHashMap<SortCtor, Datatype<C>>,
     /// The term of each constant: of sort `Fn` if it is polymorphic.
@@ -97,7 +97,7 @@ pub struct ArenaEncoder<'a, C: SmtContext> {
     /// The encoded sorts without sort parameters.
     sorts: FxHashMap<Sort, C::Sort>,
     /// The definitions whose bodies are being encoded, innermost last.
-    expanding: Vec<GlobalId>,
+    defining: Vec<GlobalId>,
     /// The declarations that encode function values and polymorphic values.
     defunc: Defunc<C>,
 }
@@ -133,34 +133,23 @@ impl<C: SmtContext> Scope<'_, C> {
 }
 
 impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
-    /// Declares in `cx` what `task` needs: its datatypes, in groups of mutually recursive ones, its constants, and
-    /// its definitions. Returns the encoder, and the assertions to make before any `push`: one per `distinct` item,
-    /// and the axioms.
+    /// Declares in `cx` what `task` needs: its datatypes, in groups of mutually recursive ones, and its constants.
+    /// Returns the encoder, and the assertions to make before any `push`: one per `distinct` item, and the axioms.
     pub fn new(task: &'a Task, cx: &mut C) -> Result<(Self, Vec<C::Term>), EncodeError> {
         let _t = timer("declare");
         let arena = &task.arena;
         let mut this = ArenaEncoder {
             arena,
             defines: &task.defines,
-            defs: FxHashMap::default(),
+            defined: FxHashMap::default(),
             datatypes: FxHashMap::default(),
             consts: FxHashMap::default(),
             sorts: FxHashMap::default(),
-            expanding: Vec::new(),
+            defining: Vec::new(),
             defunc: Defunc::new(),
         };
         this.define_datatypes(cx)?;
         this.declare_constants(cx)?;
-        for (&g, define) in &task.defines {
-            let mut params = Vec::new();
-            for b in &define.params {
-                params.push(this.encode_sort(b.sort, cx)?);
-            }
-            let ret = arena.uncurry(arena.global(g).sort, define.params.len()).1;
-            let ret = this.encode_sort(ret, cx)?;
-            let def = cx.declare_def(arena.global(g).name.as_str(), &params, ret)?;
-            this.defs.insert(g, def);
-        }
 
         let mut assertions = Vec::new();
         for globals in &task.distinct {
@@ -662,18 +651,8 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                 cx.tester(f, args[0])?
             }
             GlobalKind::Define => {
-                if self.expanding.contains(&global) {
-                    return Err(EncodeError::RecursiveDefine(g.name));
-                }
-                let def = self.defs[&global];
-                let body = self.defines[&global].body;
-                cx.apply_def(def, args, |cx, params| {
-                    self.expanding.push(global);
-                    let mut scope = Scope::closed(params.to_vec(), Vec::new());
-                    let t = self.encode_expr(body, &mut scope, cx);
-                    self.expanding.pop();
-                    t
-                })?
+                let f = self.define(global, cx)?;
+                cx.app(f, args)?
             }
             GlobalKind::Theory(f) => {
                 let sorts = self.encode_sorts(inst, cx)?;
@@ -684,6 +663,31 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
 }
 
 impl<C: SmtContext> ArenaEncoder<'_, C> {
+    /// The function of the `define-fun` `global`. Defines it in `cx` the first time, so definitions may come in any
+    /// order.
+    fn define(&mut self, global: GlobalId, cx: &mut C) -> Result<C::Fun, EncodeError> {
+        if let Some(&f) = self.defined.get(&global) {
+            return Ok(f);
+        }
+        let g = self.arena.global(global);
+        if self.defining.contains(&global) {
+            return Err(EncodeError::RecursiveDefine(g.name));
+        }
+        let DefineFun { params, body } = &self.defines[&global];
+        let ret = self.arena.uncurry(g.sort, params.len()).1;
+        let ret = self.encode_sort(ret, cx)?;
+        let params = self.quant_vars(params, &[], cx)?;
+        self.defining.push(global);
+        let f = cx.define_fun(g.name.as_str(), &params, ret, |cx, params| {
+            let mut scope = Scope::closed(params.to_vec(), Vec::new());
+            self.encode_expr(*body, &mut scope, cx)
+        });
+        self.defining.pop();
+        let f = f?;
+        self.defined.insert(global, f);
+        Ok(f)
+    }
+
     /// The constructor `ctor` of the datatype `dt`, at the instance of the datatype at the ground sorts `inst`, if it
     /// has sort parameters.
     fn data_ctor(

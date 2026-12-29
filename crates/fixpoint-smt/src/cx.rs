@@ -16,11 +16,9 @@ pub trait SmtContext {
     type Sort: Copy + Eq + Hash + Debug;
     /// A declared sort symbol: an uninterpreted sort (of arity 0) or a datatype.
     type SortCtor: Copy + Eq + Hash + Debug;
-    /// A datatype constructor or selector, or an uninterpreted function made by
-    /// [`declare_fun`](Self::declare_fun).
+    /// A datatype constructor or selector, an uninterpreted function made by [`declare_fun`](Self::declare_fun), or a
+    /// function defined by [`define_fun`](Self::define_fun).
     type Fun: Copy + Eq + Hash + Debug;
-    /// A definition.
-    type Def: Copy + Eq + Hash + Debug;
 
     /// `Bool`.
     fn bool_sort(&mut self) -> Result<Self::Sort>;
@@ -66,31 +64,23 @@ pub trait SmtContext {
         params: &[Self::Sort],
         ret: Self::Sort,
     ) -> Result<Self::Fun>;
-    /// Declares a non-recursive definition, to apply with [`apply_def`](Self::apply_def).
-    fn declare_def(
+    /// Defines a function over `params`, each given by hint and sort, to apply with [`app`](Self::app). `body` builds
+    /// its body, of sort `ret`, over the parameters, which the backend gives as terms, to use only in `body`. An error
+    /// of `body` is returned as is. A backend may expand the function where it is applied.
+    fn define_fun<E: From<Error>>(
         &mut self,
         hint: &str,
-        params: &[Self::Sort],
+        params: &[(&str, Self::Sort)],
         ret: Self::Sort,
-    ) -> Result<Self::Def>;
-    /// `def` applied to `args`; `body` builds its body over terms for the parameters. By default the definition is
-    /// expanded: `body` gets `args`. An error of `body` is returned as is.
-    fn apply_def<E: From<Error>>(
-        &mut self,
-        def: Self::Def,
-        args: &[Self::Term],
         body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<Self::Term, E>,
-    ) -> Result<Self::Term, E> {
-        let _ = def;
-        body(self, args)
-    }
+    ) -> Result<Self::Fun, E>;
     /// A literal.
     fn lit(&mut self, lit: Lit) -> Result<Self::Term>;
     /// A theory operator. SMT-LIB has no `and`/`or` without arguments and no `distinct` of fewer than two terms,
     /// so those are `true`, `false` and `true`. Nothing else is simplified.
     fn op(&mut self, op: Op<'_, Self::Sort, Self::Term>) -> Result<Self::Term>;
-    /// The datatype constructor or selector, or the declared function, `f` applied to `args` (none for a constant or
-    /// a constructor without fields).
+    /// The datatype constructor or selector, or the declared or defined function, `f` applied to `args` (none for
+    /// a constant or a constructor without fields).
     fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term>;
     /// The constructor `ctor` at the instance `sort` of its datatype: `(as ctor sort)`.
     fn instantiate(&mut self, ctor: Self::Fun, sort: Self::Sort) -> Result<Self::Fun>;

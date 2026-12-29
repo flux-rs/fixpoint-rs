@@ -64,13 +64,13 @@ pub(crate) fn fail(e: Error) -> TestCaseError {
     TestCaseError::fail(format!("building the terms failed: {e}"))
 }
 
-/// Builds random Boolean terms over `f: Int -> Int`, `c: Int` and the definition `g`, with much sharing. They
+/// Builds random Boolean terms over `f: Int -> Int`, `c: Int` and the defined function `g`, with much sharing. They
 /// have no quantifiers, on which cvc5 may not terminate.
 pub(crate) struct Gen<C: SmtContext> {
     f: C::Fun,
     c: C::Term,
     /// `g(x, y) = (< (f x) (+ y c))`.
-    g: C::Def,
+    g: C::Fun,
     /// Terms built so far, with whether they are Boolean.
     pool: Vec<(C::Term, bool)>,
 }
@@ -82,7 +82,11 @@ impl<C: SmtContext> Gen<C> {
         let f = a.declare_fun("f", &[int], int)?;
         let c = a.declare_const("c", int)?;
         let boolean = a.bool_sort()?;
-        let g = a.declare_def("g", &[int, int], boolean)?;
+        let g = a.define_fun::<Error>("g", &[("x", int), ("y", int)], boolean, |a, ps| {
+            let fx = a.app(f, &ps[..1])?;
+            let yc = a.op(Op::Add(ps[1], c))?;
+            a.op(Op::Lt(fx, yc))
+        })?;
         let mut gen_ = Gen {
             f,
             c,
@@ -147,13 +151,7 @@ impl<C: SmtContext> Gen<C> {
             144.. => {
                 let x = self.int(a, ch.kid(0))?;
                 let y = self.int(a, ch.kid(1))?;
-                let f = self.f;
-                let c = self.c;
-                a.apply_def::<Error>(self.g, &[x, y], |a, ps| {
-                    let fx = a.app(f, &ps[..1])?;
-                    let yc = a.op(Op::Add(ps[1], c))?;
-                    a.op(Op::Lt(fx, yc))
-                })?
+                a.app(self.g, &[x, y])?
             }
         };
         self.pool.push((t, true));

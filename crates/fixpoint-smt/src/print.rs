@@ -358,11 +358,7 @@ impl<'a, 'w, W: Write + ?Sized> Emitter<'a, 'w, W> {
                 self.out.write_all(b" ")?;
                 self.root(*body, params, true)?;
             }
-            FunKind::Unapplied(..)
-            | FunKind::Building
-            | FunKind::Ctor(_)
-            | FunKind::Instance(..)
-            | FunKind::Selector(_) => return Ok(()),
+            FunKind::Ctor(_) | FunKind::Instance(..) | FunKind::Selector(_) => return Ok(()),
         }
         Ok(self.out.write_all(b")\n")?)
     }

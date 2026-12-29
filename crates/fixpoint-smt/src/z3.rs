@@ -14,7 +14,7 @@
 //! # Semantics
 //!
 //! The context isn't reference counted: every AST lives until the context is dropped, so a handle stays valid for the
-//! context's lifetime. A definition is expanded: [`SmtContext::apply_def`] builds its body over the arguments. z3
+//! context's lifetime. A defined function is expanded: applying it substitutes the arguments in its body. z3
 //! checks sorts as terms are built; an ill-sorted term is an error where it is built. z3 can't define a parametric
 //! datatype among mutually recursive ones.
 
@@ -111,6 +111,8 @@ pub struct Z3Cx<'id> {
     ctors: FxHashMap<Z3Fun<'id>, u32>,
     /// The index of each datatype selector's constructor in its datatype, and of its field in the constructor.
     selectors: FxHashMap<Z3Fun<'id>, (u32, u32)>,
+    /// The parameters of each defined function, which are constants, and its body.
+    defined: FxHashMap<Z3Fun<'id>, (Vec<Z3Term<'id>>, Z3Term<'id>)>,
 }
 
 /// The length of a slice for z3, which counts in `u32`; a longer slice is cut, never overrun.
@@ -183,6 +185,7 @@ impl Z3Cx<'_> {
             sort_ctors: Vec::new(),
             ctors: FxHashMap::default(),
             selectors: FxHashMap::default(),
+            defined: FxHashMap::default(),
         })
     }
 }
@@ -500,7 +503,6 @@ impl<'id> SmtContext for Z3Cx<'id> {
     type Sort = Z3Sort<'id>;
     type SortCtor = Z3SortCtor<'id>;
     type Fun = Z3Fun<'id>;
-    type Def = ();
 
     fn bool_sort(&mut self) -> Result<Self::Sort> {
         self.wrap_sort(ffi!(self, Z3_mk_bool_sort()))
@@ -613,8 +615,26 @@ impl<'id> SmtContext for Z3Cx<'id> {
         self.mk_const(hint, sort)
     }
 
-    fn declare_def(&mut self, _hint: &str, _params: &[Self::Sort], _ret: Self::Sort) -> Result<()> {
-        Ok(())
+    /// Declares a function, never used in a term, to stand for the definition.
+    fn define_fun<E: From<Error>>(
+        &mut self,
+        hint: &str,
+        params: &[(&str, Self::Sort)],
+        ret: Self::Sort,
+        body: impl FnOnce(&mut Self, &[Self::Term]) -> Result<Self::Term, E>,
+    ) -> Result<Self::Fun, E> {
+        let mut vars = Vec::new();
+        for &(hint, sort) in params {
+            vars.push(self.mk_const(hint, sort)?);
+        }
+        let body = body(self, &vars)?;
+        if self.sort_of(body)? != ret {
+            return Err(Error::Z3(format!("the body of `{hint}` is of another sort")).into());
+        }
+        let sorts: Vec<_> = params.iter().map(|p| p.1).collect();
+        let f = self.declare_fun(hint, &sorts, ret)?;
+        self.defined.insert(f, (vars, body));
+        Ok(f)
     }
 
     fn lit(&mut self, lit: Lit) -> Result<Self::Term> {
@@ -745,6 +765,17 @@ impl<'id> SmtContext for Z3Cx<'id> {
     /// starts from: every later application gets a selector z3 doesn't recognise, so equal terms differ, and checks
     /// can crash.
     fn app(&mut self, f: Self::Fun, args: &[Self::Term]) -> Result<Self::Term> {
+        if let Some((params, body)) = self.defined.get(&f) {
+            if params.len() != args.len() {
+                return Err(Error::Z3("wrong number of arguments".into()));
+            }
+            let (from, to) = (asts(params), asts(args));
+            let n = len(&from);
+            return self.term(ffi!(
+                self,
+                Z3_substitute(body.0, n, from.as_ptr(), to.as_ptr())
+            ));
+        }
         let decl = match (self.selectors.get(&f), args) {
             (Some(&(i, j)), &[t]) => {
                 let s = self.sort_of(t)?;
@@ -814,6 +845,11 @@ mod tests {
     use crate::test_util::random::{self, Gen, check_random};
     use crate::test_util::{answers, assert_problem, check_problem, check_solver, check_timeout};
     use crate::{Dialect, FieldSort, SatResult, Solver};
+
+    #[test]
+    fn define_fun_errors() {
+        Z3Cx::with(|mut a| crate::test_util::check_define_fun_errors(&mut a)).unwrap();
+    }
 
     /// Runs `f` on a new solver.
     fn with_solver<R>(f: impl for<'id> FnOnce(&mut Z3Solver<'id>) -> R) -> R {

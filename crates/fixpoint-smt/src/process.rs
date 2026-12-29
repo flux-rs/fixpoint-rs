@@ -1,9 +1,14 @@
 //! [`ProcessSolver`]: a [`Solver`] that runs z3 or cvc5 as a child process and talks SMT-LIB 2.6 to it.
 //!
-//! Commands are buffered and sent when an answer is needed, at a check or a batch of them. Other commands print nothing
-//! (`:print-success` is off), except an error, so an error is read before the answer of the next check, and is
-//! reported there; that is also where an ill-sorted term, which [`TermArena`] doesn't check, fails.
-//! Both solvers exit at the first error, and the solver fails every call after one that failed.
+//! Commands are sent as they are made, through a small buffer, so that the solver works on them while we make the next
+//! ones. Its answers are read on a thread of their own, as soon as it writes them: it never blocks on writing an answer,
+//! so it always gets to read the next command, and sending never blocks for good. An answer is waited for only once every
+//! command is sent.
+//!
+//! Commands other than checks print nothing (`:print-success` is off), except an error, so an error is read before the
+//! answer of the next check, and is reported there; that is also where an ill-sorted term, which [`TermArena`] doesn't
+//! check, fails.
+//! z3 goes on after an error and cvc5 exits; either way, the solver fails every call after one that failed.
 //!
 //! Declarations made through [`Solver::cx`] are sent before the next command. With `:global-declarations true`,
 //! declarations and the names of shared terms ([`Names`]) survive `pop`, so each is sent once per session.
@@ -11,16 +16,16 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
 use crate::solver::{SatResult, Scopes, Solver};
 use crate::{Error, Names, Result, TermArena, TermId};
 
-/// How many bytes of a batch of checks are sent before reading their answers. An answer is shorter than its check, so
-/// the answers fit in a pipe: otherwise the solver could block writing them while we block sending.
-const BATCH: usize = 1 << 15;
+/// The size of the buffer of commands: small, so that the solver gets them early.
+const COMMANDS: usize = 1 << 10;
 
 /// How much of a solver's stderr is kept, from the end, for the error when it exits.
 const STDERR_TAIL: usize = 4096;
@@ -65,8 +70,7 @@ impl Dialect {
     fn preamble(self, seed: Option<u32>) -> String {
         let (options, seed_option, logic) = match self {
             Dialect::Z3 => (
-                // Going on after an error, z3 could print more errors than a pipe holds while we send.
-                "(set-option :error-behavior immediate-exit)\n(set-option :auto-config false)\n(set-option :smt.mbqi false)\n",
+                "(set-option :auto-config false)\n(set-option :smt.mbqi false)\n",
                 // z3 accepts the standard `:random-seed`, but it doesn't change the seed of the SMT solver.
                 "smt.random_seed",
                 "",
@@ -113,10 +117,7 @@ pub struct ProcessSolver {
     /// The number of declarations of `arena` sent.
     sent: usize,
     scopes: Scopes,
-    /// Commands not sent yet.
-    buf: Vec<u8>,
     process: Process,
-    transcript: Option<BufWriter<File>>,
     failed: bool,
 }
 
@@ -127,7 +128,8 @@ impl ProcessSolver {
         let transcript = config.transcript.as_ref().map(File::create).transpose()?;
         let solver = config.dialect.name();
         let path = config.path.clone().unwrap_or_else(|| solver.into());
-        let process = Process::spawn(solver, &path, config.dialect.args()).map_err(|source| {
+        let args = config.dialect.args();
+        let mut process = Process::spawn(solver, &path, args, transcript).map_err(|source| {
             let path = path.clone();
             Error::Spawn {
                 solver,
@@ -135,24 +137,22 @@ impl ProcessSolver {
                 source,
             }
         })?;
+        process.write_all(config.dialect.preamble(config.seed).as_bytes())?;
         Ok(ProcessSolver {
             arena,
             names: Names::default(),
             sent: 0,
             scopes: Scopes::default(),
-            buf: config.dialect.preamble(config.seed).into_bytes(),
             process,
-            transcript: transcript.map(BufWriter::new),
             failed: false,
         })
     }
 
-    /// Waits until the solver answers, having sent it the commands buffered so far. Commands are sent only at a check,
-    /// so without this the solver's start is counted in the first one: this is for timing it apart.
+    /// Waits until the solver answers, to time its start apart from the first check.
     pub fn wait_ready(&mut self) -> Result<()> {
         self.run(|s| {
-            s.buf.extend_from_slice(b"(get-info :name)\n");
-            s.answer().map(drop)
+            s.process.write_all(b"(get-info :name)\n")?;
+            s.read_answer().map(drop)
         })
     }
 
@@ -166,48 +166,33 @@ impl ProcessSolver {
         r
     }
 
-    /// Buffers the declarations not sent yet.
+    /// Sends the declarations not sent yet.
     fn declare(&mut self) -> Result<()> {
         self.sent = self
             .arena
-            .write_decls(&mut self.buf, self.sent, &mut self.names)?;
+            .write_decls(&mut self.process, self.sent, &mut self.names)?;
         Ok(())
     }
 
-    /// Buffers `(cmd (t..))`, after the declarations it may need.
+    /// Sends `(cmd (t..))`, after the declarations it may need.
     fn command(&mut self, cmd: &str, ts: &[TermId]) -> Result<()> {
         self.declare()?;
-        write!(self.buf, "({cmd} (")?;
+        write!(self.process, "({cmd} (")?;
         for (i, &t) in ts.iter().enumerate() {
-            self.buf.extend_from_slice(if i == 0 { b"" } else { b" " });
-            self.arena.write_term(&mut self.buf, t, &mut self.names)?;
+            self.process.write_all(if i == 0 { b"" } else { b" " })?;
+            self.arena
+                .write_term(&mut self.process, t, &mut self.names)?;
         }
-        Ok(self.buf.write_all(b"))\n")?)
+        Ok(self.process.write_all(b"))\n")?)
     }
 
-    /// Sends the buffered commands, and reads the answer to the last one: its text and its tokens.
-    fn answer(&mut self) -> Result<(String, Vec<Token>)> {
-        self.send()?;
-        self.read_answer()
-    }
-
-    /// Sends the buffered commands.
-    fn send(&mut self) -> Result<()> {
-        if let Some(t) = &mut self.transcript {
-            t.write_all(&self.buf)?;
-            t.flush()?;
-        }
-        self.process.send(&self.buf);
-        self.buf.clear();
-        Ok(())
-    }
-
-    /// Reads the next answer: its text and its tokens.
+    /// Waits for the next answer, once every command is sent: its text and its tokens.
     fn read_answer(&mut self) -> Result<(String, Vec<Token>)> {
+        self.process.flush()?;
         let mut text = String::new();
         loop {
             let line = self.process.line()?;
-            if let Some(t) = &mut self.transcript {
+            if let Some(t) = &mut self.process.transcript {
                 writeln!(t, "; {line}")?;
                 t.flush()?;
             }
@@ -251,19 +236,27 @@ impl ProcessSolver {
     }
 }
 
-/// A solver process: its stdin, its stdout, and the end of its stderr, drained on a thread. It is killed when dropped.
+/// A solver process. Writing to it sends it commands. Its stdout and its stderr are read on a thread each. It is killed
+/// when dropped.
 struct Process {
     solver: &'static str,
     /// Shared with the interrupters. It is locked only to kill the process, or to wait for it once it is killed.
     child: Arc<Mutex<Child>>,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdin: BufWriter<ChildStdin>,
+    /// The lines of stdout, until it is closed.
+    lines: Receiver<String>,
     /// Returns the end of stderr.
     stderr: Option<JoinHandle<Vec<u8>>>,
+    transcript: Option<BufWriter<File>>,
 }
 
 impl Process {
-    fn spawn(solver: &'static str, path: &Path, args: &[&str]) -> std::io::Result<Self> {
+    fn spawn(
+        solver: &'static str,
+        path: &Path,
+        args: &[&str],
+        transcript: Option<File>,
+    ) -> std::io::Result<Self> {
         let mut child = Command::new(path)
             .args(args)
             .stdin(Stdio::piped())
@@ -274,34 +267,24 @@ impl Process {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let stderr = Some(thread::spawn(move || drain(stderr)));
+        let (tx, lines) = mpsc::channel();
+        thread::spawn(move || {
+            let mut lines = BufReader::new(stdout).lines().map_while(Result::ok);
+            lines.try_for_each(|line| tx.send(line))
+        });
         Ok(Process {
             solver,
             child: Arc::new(Mutex::new(child)),
-            stdin,
-            stdout: BufReader::new(stdout),
+            stdin: BufWriter::with_capacity(COMMANDS, stdin),
+            lines,
             stderr,
+            transcript: transcript.map(BufWriter::new),
         })
     }
 
-    /// Writes `bytes` to stdin.
-    fn send(&mut self, bytes: &[u8]) {
-        if self
-            .stdin
-            .write_all(bytes)
-            .and_then(|()| self.stdin.flush())
-            .is_err()
-        {
-            // The process has probably exited; reading reports why.
-            let _ = lock(&self.child).kill();
-        }
-    }
-
-    /// Reads the next line of stdout, without its end.
+    /// Waits for the next line of stdout.
     fn line(&mut self) -> Result<String> {
-        match (&mut self.stdout).lines().next() {
-            Some(Ok(line)) => Ok(line),
-            _ => Err(self.exited()),
-        }
+        self.lines.recv().map_err(|_| self.exited())
     }
 
     /// The error for a process that closed its stdout, after it is reaped.
@@ -317,6 +300,30 @@ impl Process {
             status,
             stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
         }
+    }
+}
+
+impl Write for Process {
+    /// Never fails because of the process: if it doesn't take the commands, it has probably exited, and reading its
+    /// answer reports why.
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Some(t) = &mut self.transcript {
+            t.write_all(bytes)?;
+        }
+        if self.stdin.write_all(bytes).is_err() {
+            let _ = lock(&self.child).kill();
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(t) = &mut self.transcript {
+            t.flush()?;
+        }
+        if self.stdin.flush().is_err() {
+            let _ = lock(&self.child).kill();
+        }
+        Ok(())
     }
 }
 
@@ -349,43 +356,35 @@ impl Solver for ProcessSolver {
         self.run(|s| {
             s.declare()?;
             s.scopes.push();
-            Ok(s.buf.write_all(b"(push 1)\n")?)
+            Ok(s.process.write_all(b"(push 1)\n")?)
         })
     }
 
     fn pop(&mut self) -> Result<()> {
         self.scopes.pop()?;
-        self.run(|s| Ok(s.buf.write_all(b"(pop 1)\n")?))
+        self.run(|s| Ok(s.process.write_all(b"(pop 1)\n")?))
     }
 
     fn assert(&mut self, t: TermId) -> Result<()> {
         self.run(|s| {
             s.declare()?;
-            s.arena.write_assert(&mut s.buf, t, &mut s.names)
+            s.arena.write_assert(&mut s.process, t, &mut s.names)
         })
     }
 
     fn check_assuming(&mut self, assumptions: &[TermId]) -> Result<SatResult> {
         self.run(|s| {
             s.command("check-sat-assuming", assumptions)?;
-            s.send()?;
             s.read_result()
         })
     }
 
     fn check_assuming_batch(&mut self, assumptions: &[TermId]) -> Result<Vec<SatResult>> {
         self.run(|s| {
-            let mut results = Vec::with_capacity(assumptions.len());
-            for (i, &t) in assumptions.iter().enumerate() {
+            for &t in assumptions {
                 s.command("check-sat-assuming", &[t])?;
-                if s.buf.len() >= BATCH || i + 1 == assumptions.len() {
-                    s.send()?;
-                    while results.len() <= i {
-                        results.push(s.read_result()?);
-                    }
-                }
             }
-            Ok(results)
+            assumptions.iter().map(|_| s.read_result()).collect()
         })
     }
 
@@ -569,7 +568,18 @@ mod tests {
         }
     }
 
-    /// More errors than a pipe holds, sent at once, don't block the solver and us on each other.
+    /// More answers than a pipe holds, to one batch, don't block the solver and us on each other.
+    #[test]
+    fn many_answers() {
+        for d in DIALECTS {
+            let mut s = process(d);
+            let t = s.cx().lit(Lit::bool(true)).unwrap();
+            let results = s.check_assuming_batch(&[t; 20_000]).unwrap();
+            assert_eq!(results, [SatResult::Sat; 20_000], "{d:?}");
+        }
+    }
+
+    /// Neither do more errors than a pipe holds.
     #[test]
     fn many_errors() {
         for d in DIALECTS {
@@ -638,11 +648,13 @@ mod tests {
         let mut s = fake("doesnt-read", "exec sleep 100");
         let t = s.cx().lit(Lit::bool(true)).unwrap();
         // More than a pipe holds.
-        for _ in 0..20_000 {
-            s.assert(t).unwrap();
-        }
         let start = Instant::now();
-        let r = with_timeout(&mut s, Some(Duration::from_millis(50)), |s| s.check());
+        let r = with_timeout(&mut s, Some(Duration::from_millis(50)), |s| {
+            for _ in 0..20_000 {
+                s.assert(t)?;
+            }
+            s.check()
+        });
         assert!(matches!(r, Err(Error::Timeout(_))), "{r:?}");
         assert!(start.elapsed() < Duration::from_secs(20));
     }

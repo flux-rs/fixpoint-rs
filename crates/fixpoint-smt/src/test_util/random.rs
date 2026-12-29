@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError};
 
 use super::{process, script};
-use crate::{Dialect, Error, Op, Quantifier, Result, SmtContext, Solver};
+use crate::{Dialect, Error, Op, Result, SmtContext, Solver};
 
 /// The decisions of one call of the generator, and those of the calls it makes.
 #[derive(Clone, Debug)]
@@ -64,16 +64,15 @@ pub(crate) fn fail(e: Error) -> TestCaseError {
     TestCaseError::fail(format!("building the terms failed: {e}"))
 }
 
-/// Builds random Boolean terms over `f: Int -> Int`, `c: Int` and the definition `g`, with quantifiers, patterns and
-/// much sharing.
+/// Builds random Boolean terms over `f: Int -> Int`, `c: Int` and the definition `g`, with much sharing. They
+/// have no quantifiers, on which cvc5 may not terminate.
 pub(crate) struct Gen<C: SmtContext> {
     f: C::Fun,
     c: C::Term,
-    int: C::Sort,
     /// `g(x, y) = (< (f x) (+ y c))`.
     g: C::Def,
-    /// Terms built so far, with whether they are Boolean and the variables in scope when built.
-    pool: Vec<(C::Term, bool, Vec<C::Term>)>,
+    /// Terms built so far, with whether they are Boolean.
+    pool: Vec<(C::Term, bool)>,
 }
 
 impl<C: SmtContext> Gen<C> {
@@ -87,82 +86,67 @@ impl<C: SmtContext> Gen<C> {
         let mut gen_ = Gen {
             f,
             c,
-            int,
             g,
             pool: Vec::new(),
         };
-        roots.iter().map(|ch| gen_.bool(a, ch, &[])).collect()
+        roots.iter().map(|ch| gen_.bool(a, ch)).collect()
     }
 
-    /// The `i`-th term of the pool, modulo its size, that is Boolean if `boolean` and only mentions variables in
-    /// `env`.
-    fn reuse(&self, i: u8, env: &[C::Term], boolean: bool) -> Option<C::Term> {
+    /// The `i`-th term of the pool, modulo its size, among those that are Boolean if `boolean`, or else integers.
+    fn reuse(&self, i: u8, boolean: bool) -> Option<C::Term> {
         let fits: Vec<C::Term> = (self.pool.iter())
-            .filter(|(_, b, scope)| *b == boolean && scope.iter().all(|v| env.contains(v)))
+            .filter(|(_, b)| *b == boolean)
             .map(|p| p.0)
             .collect();
         (!fits.is_empty()).then(|| fits[usize::from(i) % fits.len()])
     }
 
     /// An integer term. Ranges of `pick` choose the alternative, from the simplest at 0 to the most complex; within
-    /// a range, `pick` also chooses the variable or the term to reuse.
-    fn int(&mut self, a: &mut C, ch: &Choices, env: &[C::Term]) -> Result<C::Term> {
+    /// a range, `pick` also chooses the term to reuse.
+    fn int(&mut self, a: &mut C, ch: &Choices) -> Result<C::Term> {
         let t = match ch.pick {
             0..16 => return Ok(self.c),
-            16..48 if !env.is_empty() => return Ok(env[usize::from(ch.pick) % env.len()]),
-            16..96 => return Ok(self.reuse(ch.pick, env, false).unwrap_or(self.c)),
+            16..96 => return Ok(self.reuse(ch.pick, false).unwrap_or(self.c)),
             96..144 => {
-                let x = self.int(a, ch.kid(0), env)?;
+                let x = self.int(a, ch.kid(0))?;
                 a.app(self.f, &[x])?
             }
             144..200 => {
-                let x = self.int(a, ch.kid(0), env)?;
-                let y = self.int(a, ch.kid(1), env)?;
+                let x = self.int(a, ch.kid(0))?;
+                let y = self.int(a, ch.kid(1))?;
                 a.op(Op::Add(x, y))?
             }
             200.. => {
-                let c = self.bool(a, ch.kid(0), env)?;
-                let x = self.int(a, ch.kid(1), env)?;
-                let y = self.int(a, ch.kid(2), env)?;
+                let c = self.bool(a, ch.kid(0))?;
+                let x = self.int(a, ch.kid(1))?;
+                let y = self.int(a, ch.kid(2))?;
                 a.op(Op::Ite(c, x, y))?
             }
         };
-        self.pool.push((t, false, env.to_vec()));
+        self.pool.push((t, false));
         Ok(t)
     }
 
     /// A Boolean term, chosen as in [`int`](Self::int).
-    fn bool(&mut self, a: &mut C, ch: &Choices, env: &[C::Term]) -> Result<C::Term> {
+    fn bool(&mut self, a: &mut C, ch: &Choices) -> Result<C::Term> {
         // Reuse falls back to the simplest alternative when no term fits.
-        if let (32..96, Some(t)) = (ch.pick, self.reuse(ch.pick, env, true)) {
+        if let (32..96, Some(t)) = (ch.pick, self.reuse(ch.pick, true)) {
             return Ok(t);
         }
         let t = match ch.pick {
             0..96 => {
-                let x = self.int(a, ch.kid(0), env)?;
-                let y = self.int(a, ch.kid(1), env)?;
+                let x = self.int(a, ch.kid(0))?;
+                let y = self.int(a, ch.kid(1))?;
                 a.op(Op::Lt(x, y))?
             }
             96..144 => {
-                let p = self.bool(a, ch.kid(0), env)?;
-                let q = self.bool(a, ch.kid(1), env)?;
+                let p = self.bool(a, ch.kid(0))?;
+                let q = self.bool(a, ch.kid(1))?;
                 a.or(&[p, q])?
             }
-            144..200 => {
-                let vars = [("v", self.int)];
-                a.quant::<Error>(Quantifier::Forall, &vars, |a, vs| {
-                    let inner: Vec<C::Term> = env.iter().chain(vs).copied().collect();
-                    let body = self.bool(a, ch.kid(0), &inner)?;
-                    let patterns = match ch.pick % 2 {
-                        0 => vec![],
-                        _ => vec![vec![a.app(self.f, vs)?]],
-                    };
-                    Ok((body, patterns))
-                })?
-            }
-            200.. => {
-                let x = self.int(a, ch.kid(0), env)?;
-                let y = self.int(a, ch.kid(1), env)?;
+            144.. => {
+                let x = self.int(a, ch.kid(0))?;
+                let y = self.int(a, ch.kid(1))?;
                 let f = self.f;
                 let c = self.c;
                 a.apply_def::<Error>(self.g, &[x, y], |a, ps| {
@@ -172,7 +156,7 @@ impl<C: SmtContext> Gen<C> {
                 })?
             }
         };
-        self.pool.push((t, true, env.to_vec()));
+        self.pool.push((t, true));
         Ok(t)
     }
 }

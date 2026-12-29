@@ -1,13 +1,12 @@
 //! [`Cvc5Solver`]: the [`Solver`] of the cvc5 bindings.
 
 use std::ffi::CString;
-use std::time::Duration;
 
 use cvc5_sys as sys;
 
 use super::{Cvc5Cx, Cvc5Term, check};
 use crate::Result;
-use crate::solver::{SatResult, Scopes, Solver, millis};
+use crate::solver::{SatResult, Scopes, Solver};
 
 /// A cvc5 solver, which owns its term manager. It has the options of the cvc5 process.
 pub struct Cvc5Solver<'id> {
@@ -18,16 +17,15 @@ pub struct Cvc5Solver<'id> {
 }
 
 impl<'id> Cvc5Solver<'id> {
-    /// A solver for the terms of `cx`, which gives up on a check after `timeout`, answering `unknown`.
+    /// A solver for the terms of `cx`.
     /// `seed` is the seed of its random choices; without one, it uses its own.
-    pub fn new(cx: Cvc5Cx<'id>, timeout: Option<Duration>, seed: Option<u32>) -> Result<Self> {
+    pub fn new(cx: Cvc5Cx<'id>, seed: Option<u32>) -> Result<Self> {
         let solver = ffi!(new(cx.tm))?;
         let s = Cvc5Solver {
             cx,
             solver,
             scopes: Scopes::default(),
         };
-        let limit = timeout.map(|t| millis(t).to_string());
         let seed = seed.map(|s| s.to_string());
         let options = [
             ("incremental", "true"),
@@ -38,7 +36,6 @@ impl<'id> Cvc5Solver<'id> {
         ];
         let options = options
             .into_iter()
-            .chain(limit.as_deref().map(|l| ("tlimit-per", l)))
             .chain(seed.as_deref().map(|s| ("seed", s)));
         for (key, value) in options {
             // Neither has a NUL.

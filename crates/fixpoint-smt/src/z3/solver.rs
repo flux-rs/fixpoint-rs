@@ -1,12 +1,10 @@
 //! [`Z3Solver`]: the [`Solver`] of the z3 bindings.
 
-use std::time::Duration;
-
 use z3_sys::*;
 
 use super::{Z3Cx, Z3Term, len};
 use crate::Result;
-use crate::solver::{SatResult, Scopes, Solver, millis};
+use crate::solver::{SatResult, Scopes, Solver};
 
 /// A z3 solver, which owns its context. It is configured as the z3 process: `auto_config` and `smt.mbqi` off.
 pub struct Z3Solver<'id> {
@@ -16,9 +14,9 @@ pub struct Z3Solver<'id> {
 }
 
 impl<'id> Z3Solver<'id> {
-    /// A solver for the terms of `cx`, which gives up on a check after `timeout`, answering `unknown`.
+    /// A solver for the terms of `cx`.
     /// `seed` is the seed of its random choices; without one, it uses its own.
-    pub fn new(cx: Z3Cx<'id>, timeout: Option<Duration>, seed: Option<u32>) -> Result<Self> {
+    pub fn new(cx: Z3Cx<'id>, seed: Option<u32>) -> Result<Self> {
         let solver = cx.check(ffi!(cx, Z3_mk_solver()))?;
         ffi!(cx, Z3_solver_inc_ref(solver));
         let s = Z3Solver {
@@ -28,28 +26,20 @@ impl<'id> Z3Solver<'id> {
         };
         let params = s.cx.check(ffi!(s.cx, Z3_mk_params()))?;
         ffi!(s.cx, Z3_params_inc_ref(params));
-        let r = s.configure(params, timeout, seed);
+        let r = s.configure(params, seed);
         ffi!(s.cx, Z3_params_dec_ref(params));
         r.map(|()| s)
     }
 
     /// Sets the options in `params`.
-    fn configure(
-        &self,
-        params: Z3_params,
-        timeout: Option<Duration>,
-        seed: Option<u32>,
-    ) -> Result<()> {
+    fn configure(&self, params: Z3_params, seed: Option<u32>) -> Result<()> {
         for key in ["auto_config", "smt.mbqi"] {
             let key = self.cx.symbol_str(key)?;
             ffi!(self.cx, Z3_params_set_bool(params, key, false));
         }
-        let uints = [("timeout", timeout.map(millis)), ("smt.random_seed", seed)];
-        for (key, value) in uints {
-            if let Some(v) = value {
-                let key = self.cx.symbol_str(key)?;
-                ffi!(self.cx, Z3_params_set_uint(params, key, v));
-            }
+        if let Some(seed) = seed {
+            let key = self.cx.symbol_str("smt.random_seed")?;
+            ffi!(self.cx, Z3_params_set_uint(params, key, seed));
         }
         ffi!(self.cx, Z3_solver_set_params(self.solver, params));
         self.cx.check(Some(()))

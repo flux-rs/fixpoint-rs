@@ -3,7 +3,7 @@
 //! Commands are buffered and sent when an answer is needed, at a check or a batch of them. Other commands print nothing
 //! (`:print-success` is off), except an error, so an error is read before the answer of the next check, and is
 //! reported there; that is also where an ill-sorted term, which [`TermArena`] doesn't check, fails.
-//! z3 goes on after an error and cvc5 exits; either way, the solver fails every call after one that failed.
+//! Both solvers exit at the first error, and the solver fails every call after one that failed.
 //!
 //! Declarations made through [`Solver::cx`] are sent before the next command. With `:global-declarations true`,
 //! declarations and the names of shared terms ([`Names`]) survive `pop`, so each is sent once per session.
@@ -11,19 +11,14 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
-use crate::solver::{SatResult, Scopes, Solver, millis};
+use crate::solver::{SatResult, Scopes, Solver};
 use crate::{Error, Names, Result, TermArena, TermId};
 
-/// How long after its own timeout a solver may take to answer before it is killed.
-const GRACE: Duration = Duration::from_secs(1);
-
-/// How many bytes of a batch of checks are sent before reading their answers. It is less than what a pipe holds, so
-/// that a solver that hangs doesn't block us while we send, where no deadline applies.
+/// How many bytes of a batch of checks are sent before reading their answers. An answer is shorter than its check, so
+/// the answers fit in a pipe: otherwise the solver could block writing them while we block sending.
 const BATCH: usize = 1 << 15;
 
 /// How much of a solver's stderr is kept, from the end, for the error when it exits.
@@ -66,25 +61,22 @@ impl Dialect {
     }
 
     /// The commands that start a session.
-    fn preamble(self, timeout: Option<Duration>, seed: Option<u32>) -> String {
-        let (options, limit, seed_option, logic) = match self {
+    fn preamble(self, seed: Option<u32>) -> String {
+        let (options, seed_option, logic) = match self {
             Dialect::Z3 => (
-                "(set-option :auto-config false)\n(set-option :smt.mbqi false)\n",
-                "timeout",
+                // Going on after an error, z3 could print more errors than a pipe holds while we send.
+                "(set-option :error-behavior immediate-exit)\n(set-option :auto-config false)\n(set-option :smt.mbqi false)\n",
                 // z3 accepts the standard `:random-seed`, but it doesn't change the seed of the SMT solver.
                 "smt.random_seed",
                 "",
             ),
             // Without a logic, cvc5 warns on stderr, and then enables every theory.
-            Dialect::Cvc5 => ("", "tlimit-per", "seed", "(set-logic ALL)\n"),
+            Dialect::Cvc5 => ("", "seed", "(set-logic ALL)\n"),
         };
-        let limit = timeout.map_or(String::new(), |t| {
-            format!("(set-option :{limit} {})\n", millis(t))
-        });
         let seed = seed.map_or(String::new(), |s| {
             format!("(set-option :{seed_option} {s})\n")
         });
-        format!("{options}(set-option :global-declarations true)\n{limit}{seed}{logic}")
+        format!("{options}(set-option :global-declarations true)\n{seed}{logic}")
     }
 }
 
@@ -95,9 +87,6 @@ pub struct ProcessConfig {
     pub dialect: Dialect,
     /// Its binary; by default, the dialect's name, looked up in `PATH`.
     pub path: Option<PathBuf>,
-    /// The solver gives up on a check after this long, and answers `unknown`. If no answer arrives a second after
-    /// that, the process is killed and the call fails with [`Error::Timeout`].
-    pub timeout: Option<Duration>,
     /// The seed of the solver's random choices; by default, the solver's own.
     pub seed: Option<u32>,
     /// A file that gets every command sent, and the solver's answers as comments.
@@ -105,12 +94,11 @@ pub struct ProcessConfig {
 }
 
 impl ProcessConfig {
-    /// The binary of `dialect` in `PATH`, without timeout, seed or transcript.
+    /// The binary of `dialect` in `PATH`, without seed or transcript.
     pub fn new(dialect: Dialect) -> Self {
         ProcessConfig {
             dialect,
             path: None,
-            timeout: None,
             seed: None,
             transcript: None,
         }
@@ -127,7 +115,6 @@ pub struct ProcessSolver {
     /// Commands not sent yet.
     buf: Vec<u8>,
     process: Process,
-    timeout: Option<Duration>,
     transcript: Option<BufWriter<File>>,
     failed: bool,
 }
@@ -152,12 +139,8 @@ impl ProcessSolver {
             names: Names::default(),
             sent: 0,
             scopes: Scopes::default(),
-            buf: config
-                .dialect
-                .preamble(config.timeout, config.seed)
-                .into_bytes(),
+            buf: config.dialect.preamble(config.seed).into_bytes(),
             process,
-            timeout: config.timeout,
             transcript: transcript.map(BufWriter::new),
             failed: false,
         })
@@ -220,11 +203,9 @@ impl ProcessSolver {
 
     /// Reads the next answer: its text and its tokens.
     fn read_answer(&mut self) -> Result<(String, Vec<Token>)> {
-        let deadline = self.timeout.map(|t| t + GRACE);
-        let start = Instant::now();
         let mut text = String::new();
         loop {
-            let line = self.process.line(deadline.map(|d| (start + d, d)))?;
+            let line = self.process.line()?;
             if let Some(t) = &mut self.transcript {
                 writeln!(t, "; {line}")?;
                 t.flush()?;
@@ -269,14 +250,12 @@ impl ProcessSolver {
     }
 }
 
-/// A solver process: its stdin, its stdout as lines, read on a thread, and the end of its stderr, drained on
-/// another. It is killed when dropped.
+/// A solver process: its stdin, its stdout, and the end of its stderr, drained on a thread. It is killed when dropped.
 struct Process {
     solver: &'static str,
     child: Child,
     stdin: ChildStdin,
-    /// Closed when the process closes its stdout.
-    lines: Receiver<String>,
+    stdout: BufReader<ChildStdout>,
     /// Returns the end of stderr.
     stderr: Option<JoinHandle<Vec<u8>>>,
 }
@@ -292,20 +271,12 @@ impl Process {
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
-        let (tx, lines) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
         let stderr = Some(thread::spawn(move || drain(stderr)));
         Ok(Process {
             solver,
             child,
             stdin,
-            lines,
+            stdout: BufReader::new(stdout),
             stderr,
         })
     }
@@ -323,27 +294,11 @@ impl Process {
         }
     }
 
-    /// The next line of stdout, before `deadline` (with how long that was); killed after it.
-    fn line(&mut self, deadline: Option<(Instant, Duration)>) -> Result<String> {
-        let line = match deadline {
-            Some((at, _)) => self
-                .lines
-                .recv_timeout(at.saturating_duration_since(Instant::now())),
-            None => self
-                .lines
-                .recv()
-                .map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        match (line, deadline) {
-            (Ok(line), _) => Ok(line),
-            (Err(RecvTimeoutError::Timeout), Some((_, after))) => {
-                let _ = self.child.kill();
-                Err(Error::Timeout {
-                    solver: self.solver,
-                    after,
-                })
-            }
-            (Err(_), _) => Err(self.exited()),
+    /// Reads the next line of stdout, without its end.
+    fn line(&mut self) -> Result<String> {
+        match (&mut self.stdout).lines().next() {
+            Some(Ok(line)) => Ok(line),
+            _ => Err(self.exited()),
         }
     }
 
@@ -511,7 +466,7 @@ mod tests {
 
     use super::*;
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver, hard, process};
+    use crate::test_util::{answers, assert_problem, check_problem, check_solver, process};
     use crate::{Lit, SmtContext};
 
     const DIALECTS: [Dialect; 2] = [Dialect::Z3, Dialect::Cvc5];
@@ -541,20 +496,6 @@ mod tests {
     fn solver() {
         for d in DIALECTS {
             check_solver(&mut process(d));
-        }
-    }
-
-    /// A check that reaches the solver's timeout is `unknown`.
-    #[test]
-    fn solver_timeout() {
-        for d in DIALECTS {
-            let config = ProcessConfig {
-                timeout: Some(Duration::from_millis(100)),
-                ..ProcessConfig::new(d)
-            };
-            let mut s = ProcessSolver::new(&config).unwrap();
-            let t = hard(s.cx()).unwrap();
-            assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Unknown, "{d:?}");
         }
     }
 
@@ -601,6 +542,20 @@ mod tests {
         }
     }
 
+    /// More errors than a pipe holds, sent at once, don't block the solver and us on each other.
+    #[test]
+    fn many_errors() {
+        for d in DIALECTS {
+            let mut s = process(d);
+            let one = s.cx().lit(Lit::int(1)).unwrap();
+            for _ in 0..20_000 {
+                s.assert(one).unwrap();
+            }
+            let e = s.check().unwrap_err();
+            assert!(matches!(e, Error::Reported { .. }), "{d:?}: {e}");
+        }
+    }
+
     #[test]
     fn killed() {
         for d in DIALECTS {
@@ -628,10 +583,9 @@ mod tests {
         path
     }
 
-    fn fake(name: &str, body: &str, timeout: Option<Duration>) -> ProcessSolver {
+    fn fake(name: &str, body: &str) -> ProcessSolver {
         let config = ProcessConfig {
             path: Some(fake_solver(name, body)),
-            timeout,
             ..ProcessConfig::new(Dialect::Z3)
         };
         loop {
@@ -646,39 +600,14 @@ mod tests {
 
     #[test]
     fn exits_with_stderr() {
-        let mut s = fake("exits", "echo oops >&2; exit 3", None);
+        let mut s = fake("exits", "echo oops >&2; exit 3");
         let e = s.check().unwrap_err().to_string();
         assert_eq!(e, r#"z3 exited (exit status: 3); stderr: "oops""#);
     }
 
-    /// A solver that doesn't answer a second after its timeout is killed.
-    #[test]
-    fn hangs() {
-        let mut s = fake("hangs", "exec sleep 100", Some(Duration::from_millis(10)));
-        let e = s.check().unwrap_err();
-        assert!(matches!(e, Error::Timeout { .. }), "{e}");
-        assert_eq!(
-            s.process.child.wait().unwrap().to_string(),
-            "signal: 9 (SIGKILL)"
-        );
-    }
-
-    /// So is one that doesn't read a batch of checks larger than what a pipe holds.
-    #[test]
-    fn hangs_in_batch() {
-        let mut s = fake(
-            "hangs-in-batch",
-            "exec sleep 100",
-            Some(Duration::from_millis(10)),
-        );
-        let t = s.cx().lit(Lit::bool(true)).unwrap();
-        let e = s.check_assuming_batch(&[t; 10_000]).unwrap_err();
-        assert!(matches!(e, Error::Timeout { .. }), "{e}");
-    }
-
     #[test]
     fn unexpected_answer() {
-        let mut s = fake("garbage", "echo '(sat)'; exec sleep 100", None);
+        let mut s = fake("garbage", "echo '(sat)'; exec sleep 100");
         let e = s.check().unwrap_err().to_string();
         assert_eq!(e, "unexpected answer from z3: `(sat)\n`");
     }

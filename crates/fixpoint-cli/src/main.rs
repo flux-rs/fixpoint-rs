@@ -7,7 +7,6 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
@@ -31,9 +30,6 @@ struct Args {
     /// The solver's binary. By default, the solver's name, looked up in `PATH`.
     #[arg(long, value_name = "PATH")]
     solver_path: Option<PathBuf>,
-    /// How long the solver may take on a query, in seconds. A head it can't decide in time doesn't hold.
-    #[arg(long, value_name = "SECONDS")]
-    timeout: Option<u64>,
     /// Whether the kvars that aren't cut are eliminated.
     #[arg(long, value_name = "true|false", value_parser = task_option(":eliminate-non-cut"))]
     eliminate_non_cut: Option<TaskOption>,
@@ -142,7 +138,6 @@ fn run(args: Args) -> Result<bool> {
     for o in overrides.into_iter().flatten() {
         task.options.set(o);
     }
-    let timeout = args.timeout.map(Duration::from_secs);
     let seed = task.options.random_seed;
     let start = timer("start-solver");
     let failed = match (args.solver, args.api) {
@@ -153,7 +148,6 @@ fn run(args: Args) -> Result<bool> {
             };
             let config = ProcessConfig {
                 path: args.solver_path,
-                timeout,
                 seed,
                 transcript: args.transcript,
                 ..ProcessConfig::new(dialect)
@@ -164,12 +158,12 @@ fn run(args: Args) -> Result<bool> {
         }
         #[cfg(feature = "z3-api")]
         (SolverName::Z3, true) => fixpoint_smt::Z3Cx::with(|cx| {
-            let s = fixpoint_smt::Z3Solver::new(cx, timeout, seed)?;
+            let s = fixpoint_smt::Z3Solver::new(cx, seed)?;
             verify_and_stop(&task, start, s)
         }),
         #[cfg(feature = "cvc5-api")]
         (SolverName::Cvc5, true) => fixpoint_smt::Cvc5Cx::with(|cx| {
-            let s = fixpoint_smt::Cvc5Solver::new(cx, timeout, seed)?;
+            let s = fixpoint_smt::Cvc5Solver::new(cx, seed)?;
             verify_and_stop(&task, start, s)
         }),
         #[allow(unreachable_patterns)]

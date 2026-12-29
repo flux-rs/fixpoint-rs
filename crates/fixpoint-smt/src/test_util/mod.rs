@@ -4,8 +4,6 @@
 
 pub(crate) mod random;
 
-use std::time::Duration;
-
 use crate::{
     DataCtorDef, DatatypeDef, Dialect, Error, FieldSort, Lit, Names, Op, ProcessConfig,
     ProcessSolver, Quantifier, Result, SatResult, SmtContext, Solver, Term, TermArena, TermId,
@@ -387,13 +385,9 @@ pub(crate) fn assert_problem<S: Solver>(s: &mut S) -> Vec<(Term<S>, &'static str
     p.goals
 }
 
-/// A process solver of `dialect` with a timeout of 2s per check, on a new arena.
+/// A process solver of `dialect` on a new arena.
 pub(crate) fn process(dialect: Dialect) -> ProcessSolver {
-    let config = ProcessConfig {
-        timeout: Some(Duration::from_secs(2)),
-        ..ProcessConfig::new(dialect)
-    };
-    ProcessSolver::new(&config).unwrap()
+    ProcessSolver::new(&ProcessConfig::new(dialect)).unwrap()
 }
 
 /// A solver's answers on `goals`, each checked alone, in its own scope.
@@ -468,21 +462,4 @@ pub(crate) fn check_solver<S: Solver>(s: &mut S) {
     assert_eq!(s.check_assuming_batch(&[]).unwrap(), []);
     s.pop().unwrap();
     assert!(matches!(s.pop(), Err(Error::NoScope)));
-}
-
-/// `x^3 + y^3 = z^3` over positive integers: no solver decides it.
-pub(crate) fn hard<C: SmtContext>(a: &mut C) -> Result<C::Term> {
-    let int = a.int_sort()?;
-    let zero = a.lit(Lit::int(0))?;
-    let mut cubes = Vec::new();
-    let mut parts = Vec::new();
-    for hint in ["x", "y", "z"] {
-        let v = a.declare_const(hint, int)?;
-        parts.push(a.op(Op::Gt(v, zero))?);
-        let v2 = a.op(Op::Mul(v, v))?;
-        cubes.push(a.op(Op::Mul(v2, v))?);
-    }
-    let sum = a.op(Op::Add(cubes[0], cubes[1]))?;
-    parts.push(a.eq(sum, cubes[2])?);
-    a.and(&parts)
 }

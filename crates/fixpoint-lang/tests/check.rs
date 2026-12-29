@@ -5,7 +5,6 @@
 mod common;
 
 use std::path::Path;
-use std::time::Duration;
 
 use fixpoint_core::verify;
 use fixpoint_lang::check::Context;
@@ -25,9 +24,7 @@ fn expected(src: &str) -> Option<bool> {
 /// Solves `task` and checks it, with `dialect`, as its options say. Returns whether it is safe. The commands sent go
 /// to the file `$TRANSCRIPT`, if it is set.
 fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
-    // cvc5 answers `unknown` to the query of `neg/axiom01`, at the timeout, as it finds no model for its axiom.
     let config = ProcessConfig {
-        timeout: Some(Duration::from_secs(2)),
         seed: task.options.random_seed,
         transcript: std::env::var_os("TRANSCRIPT").map(Into::into),
         ..ProcessConfig::new(dialect)
@@ -59,14 +56,12 @@ const NOT_PROVED_YET: &[(&str, &str)] = &[
     ("pos/wild_lits01.smt2", "wildcard qualifiers"),
 ];
 
-/// The safe files of the suite that cvc5 doesn't prove safe, though z3 does, with why.
-const NOT_PROVED_BY_CVC5: &[(&str, &str)] = &[(
-    "pos/bitv.smt2",
-    "its last query takes cvc5 4s, past the timeout: no seed up to 72 is fast enough",
-)];
+/// The files of the suite that cvc5 isn't run on, since it doesn't terminate, with why.
+const DIVERGES_ON_CVC5: &[(&str, &str)] =
+    &[("neg/axiom01.smt2", "it finds no model for the axiom")];
 
 /// Every file of the suite with a verdict, solved on both solvers. No unsafe file is proved safe, and the safe files
-/// that aren't proved are those of [`NOT_PROVED_YET`], and for cvc5 those of [`NOT_PROVED_BY_CVC5`].
+/// that aren't proved are those of [`NOT_PROVED_YET`]. cvc5 isn't run on those of [`DIVERGES_ON_CVC5`].
 #[test]
 fn corpus() {
     let mut wrong = Vec::new();
@@ -79,8 +74,10 @@ fn corpus() {
         let name = name.to_str().unwrap();
         let listed = |list: &[(&str, &str)]| list.iter().any(|&(n, _)| n == name);
         for dialect in [Dialect::Z3, Dialect::Cvc5] {
-            let not_proved =
-                listed(NOT_PROVED_YET) || (dialect == Dialect::Cvc5 && listed(NOT_PROVED_BY_CVC5));
+            if dialect == Dialect::Cvc5 && listed(DIVERGES_ON_CVC5) {
+                continue;
+            }
+            let not_proved = listed(NOT_PROVED_YET);
             let got = verdict(&task, dialect);
             let ok = match &got {
                 Ok(got) => *got == (safe && !not_proved),

@@ -1,7 +1,5 @@
 //! The [`Solver`] trait, which every backend implements on its [`SmtContext`].
 
-use std::time::Duration;
-
 use crate::{Error, Result, SmtContext};
 
 /// A term of the [`SmtContext`] of solver `S`.
@@ -14,7 +12,7 @@ pub enum SatResult {
     Sat,
     /// Unsatisfiable.
     Unsat,
-    /// The solver gave up, e.g. at its timeout.
+    /// The solver gave up, e.g. on quantifiers.
     Unknown,
 }
 
@@ -68,11 +66,4 @@ impl Scopes {
         self.0 = self.0.checked_sub(1).ok_or(Error::NoScope)?;
         Ok(())
     }
-}
-
-/// `d` in whole milliseconds, at least 1 and below `u32::MAX`, which z3 reads as no timeout.
-pub(crate) fn millis(d: Duration) -> u32 {
-    u32::try_from(d.as_millis())
-        .unwrap_or(u32::MAX)
-        .clamp(1, u32::MAX - 1)
 }

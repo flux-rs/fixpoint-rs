@@ -104,14 +104,6 @@ pub enum Error {
         /// Its message.
         message: String,
     },
-    /// A solver process didn't answer in time, and was killed.
-    #[error("{solver} gave no answer within {after:?}")]
-    Timeout {
-        /// The solver.
-        solver: &'static str,
-        /// How long it was waited for.
-        after: std::time::Duration,
-    },
     /// A solver process answered something unexpected.
     #[error("unexpected answer from {solver}: `{answer}`")]
     Answer {

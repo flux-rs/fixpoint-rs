@@ -21,8 +21,8 @@ use fixpoint_data_structures::{Idx, newtype_index};
 use fixpoint_smt::{Lit, SmtContext};
 use rustc_hash::FxHashMap;
 
-use crate::lower::AppId;
-use crate::{CandId, ChcSystem, Encoder, KVarDecl, Lang};
+use crate::lower::{App, AppId};
+use crate::{CandId, Encoder, KVarDecl, Lang};
 
 newtype_index! {
     /// A qualifier, by its position among the qualifiers given to the solver.
@@ -95,12 +95,11 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> Quals<'a, L, C, T> {
         }
     }
 
-    /// Instantiates `cand`, the candidate `c` of the kvar of `app`, at that application, one of `chcs`. Encodes it in `cx`
-    /// unless its term is already in `terms`.
+    /// Instantiates `cand`, the candidate `c` of the kvar of `app`, at that application. Encodes it in `cx` unless its
+    /// term is already in `terms`.
     pub(crate) fn instantiate(
         &mut self,
-        chcs: &ChcSystem<'_, L, C>,
-        app: AppId,
+        app: App<'_, L, C>,
         c: CandId,
         cand: &Candidate<L>,
         cx: &mut C,
@@ -108,14 +107,13 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> Quals<'a, L, C, T> {
         let mut encode = || match cand {
             Candidate::False => Ok(cx.lit(Lit::bool(false))?),
             Candidate::Qual { qual, args, subst } => {
-                let app = chcs.app(app);
-                let args: Vec<C::Term> = args.iter().map(|&i| app.args[i as usize]).collect();
+                let args: Vec<C::Term> = args.iter().map(|&i| app.args()[i as usize]).collect();
                 let qual = &self.quals[qual.index()];
-                self.encoder.qual(qual, &args, subst, app.inst, cx)
+                self.encoder.qual(qual, &args, subst, app.inst(), cx)
             }
         };
         if let Some(terms) = &mut self.terms {
-            match terms.entry((app, c)) {
+            match terms.entry((app.id(), c)) {
                 Entry::Occupied(entry) => Ok(*entry.get()),
                 Entry::Vacant(entry) => Ok(*entry.insert(encode()?)),
             }

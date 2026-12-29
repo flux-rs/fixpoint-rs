@@ -13,13 +13,13 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::iter;
 
-use fixpoint_data_structures::{BitSet, IndexVec, SetVec, newtype_index};
+use fixpoint_data_structures::{BitSet, IndexVec, newtype_index};
 use fixpoint_profile::timer;
 use fixpoint_smt::{SatResult, SmtContext, Solver};
 
 use crate::cursor::Cursor;
 use crate::encode::Encoder;
-use crate::lower::RuleId;
+use crate::lower::{Clause, Rule, RuleId};
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
 use crate::{ChcSystem, Config, KVarId, Lang, Quals};
@@ -173,12 +173,13 @@ impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T>
         let mut worklist = Worklist::new(rules.len());
         // The time at which rules are queued, if the order depends on it.
         let mut time = 0;
-        for r in rules.indices() {
+        for rule in rules {
+            let r = rule.id();
             let rank = graph.rank[r];
             worklist.push(r, Priority { rank, time });
         }
         while let Some(r) = worklist.pop() {
-            let k = self.chcs.rule_kvar(r);
+            let k = self.chcs.rule(r).kvar();
             let drop = self.weaken(r, &mut cursor)?;
             if self.assignment.weaken(k, &drop) {
                 if self.config.weaken_order == WeakenOrder::DepsQueue {
@@ -197,15 +198,13 @@ impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T>
     /// Returns the alive candidates of the kvar of the rule `r` that its body doesn't imply.
     fn weaken(&mut self, r: RuleId, cursor: &mut Cursor<L, S>) -> Result<Vec<CandId>, T::Error> {
         let _t = timer("weaken");
-        let rule = &self.chcs.rules()[r];
-        cursor.move_to(rule.body, &self.assignment, self.quals)?;
+        let rule = self.chcs.rule(r);
+        cursor.move_to(Clause::Rule(rule), &self.assignment, self.quals)?;
 
         let mut cands = Vec::new();
         let mut negated = Vec::new();
-        for (c, cand) in self.assignment.alive(self.chcs.rule_kvar(r)) {
-            let t = self
-                .quals
-                .instantiate(self.chcs, rule.head, c, cand, cursor.cx())?;
+        for (c, cand) in self.assignment.alive(rule.kvar()) {
+            let t = self.quals.instantiate(rule.head(), c, cand, cursor.cx())?;
             cands.push(c);
             negated.push(cursor.cx().not(t)?);
         }
@@ -272,16 +271,9 @@ impl RuleGraph {
     fn new<L: Lang, C: SmtContext>(chcs: &ChcSystem<'_, L, C>, order: WeakenOrder) -> RuleGraph {
         let n = chcs.kvars().len();
         let mut rules_assuming = IndexVec::from_elem_n(Vec::new(), n);
-        let mut used: SetVec<KVarId> = SetVec::new(n);
-        for (r, rule) in chcs.rules().iter_enumerated() {
-            used.truncate(0);
-            for b in chcs.body_chain(rule.body) {
-                for &k in &chcs.body(b).kvars {
-                    used.push(k);
-                }
-            }
-            for k in used.iter() {
-                rules_assuming[k].push(r);
+        for rule in chcs.rules() {
+            for k in rule.hyp_kvars().iter() {
+                rules_assuming[k].push(rule.id());
             }
         }
         let n = chcs.rules().len();
@@ -289,8 +281,8 @@ impl RuleGraph {
         if order != WeakenOrder::Tree {
             // Tarjan gives each component after the components it has edges to, so the last one gets rank 0. Starting from
             // the last rule makes rules that don't depend on each other tend to go in tree order.
-            let rules: Vec<RuleId> = chcs.rules().indices().rev().collect();
-            let comps = Scc::new(n).components(|r| &rules_assuming[chcs.rule_kvar(r)], &rules);
+            let rules: Vec<RuleId> = chcs.rules().rev().map(Rule::id).collect();
+            let comps = Scc::new(n).components(|r| &rules_assuming[chcs.rule(r).kvar()], &rules);
             for (i, comp) in comps.iter().rev().enumerate() {
                 for &r in comp {
                     rank[r] = u32::try_from(i).expect("fewer than 2^32 rules");

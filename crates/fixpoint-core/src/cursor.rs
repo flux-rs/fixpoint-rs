@@ -4,7 +4,7 @@ use fixpoint_profile::time_it;
 use fixpoint_smt::{SatResult, Solver, Term};
 
 use crate::encode::Encoder;
-use crate::lower::{BodyId, ChcSystem};
+use crate::lower::{BodyId, ChcSystem, Clause};
 use crate::{Assignment, KVarId, Lang, Quals};
 
 /// The body whose hypotheses a solver holds.
@@ -54,15 +54,15 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         }
     }
 
-    /// Moves to `body`, or to no body if it is `None`, so that the solver holds its hypotheses as `assignment` solves the
-    /// kvars.
+    /// Moves to the body of `clause`, or to no body if it has no hypotheses, so that the solver holds its hypotheses as
+    /// `assignment` solves the kvars.
     pub(crate) fn move_to<T: Encoder<L, S::Cx>>(
         &mut self,
-        body: Option<BodyId>,
+        clause: Clause<L, S::Cx>,
         assignment: &Assignment<L>,
-        quals: &mut Quals<'_, L, S::Cx, T>,
+        quals: &mut Quals<L, S::Cx, T>,
     ) -> Result<(), T::Error> {
-        let mut bodies: Vec<BodyId> = self.chcs.body_chain(body).collect();
+        let mut bodies: Vec<BodyId> = clause.body_chain().collect();
         bodies.reverse();
         if self.keep_hyps {
             let kept = self.reusable_point(&bodies, assignment);
@@ -139,12 +139,12 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         self.solver.push()?;
         let mut kvar_versions = Vec::new();
         for &b in bodies {
-            let b = self.chcs.body(b);
-            for hyp in &b.hyps {
-                let t = hyp.fill(self.chcs, assignment, quals, self.solver.cx())?;
+            for hyp in self.chcs.body_hyps(b) {
+                let t = hyp.fill(assignment, quals, self.solver.cx())?;
                 self.solver.assert(t)?;
             }
-            kvar_versions.extend(b.kvars.iter().map(|&k| (k, assignment.version(k))));
+            let kvars = self.chcs.body_kvars(b);
+            kvar_versions.extend(kvars.iter().map(|&k| (k, assignment.version(k))));
         }
         self.path.push(Step {
             body,

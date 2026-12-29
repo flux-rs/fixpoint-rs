@@ -203,7 +203,8 @@ fn rule_order() {
     let rules = |order| -> Vec<usize> {
         let graph = RuleGraph::new(&chcs, order);
         let mut worklist = Worklist::new(chcs.rules().len());
-        for r in chcs.rules().indices() {
+        for rule in chcs.rules() {
+            let r = rule.id();
             let rank = graph.rank[r];
             worklist.push(r, Priority { rank, time: 0 });
         }
@@ -251,8 +252,8 @@ fn dead_rule() {
     // The kvar of each rule, and whether it has a body.
     let rules = |dep: &Dep| {
         let chcs = lower(&S::default(), &c, dep, &[]);
-        let rules = chcs.rules().iter_enumerated();
-        let rules = rules.map(|(r, rule)| (chcs.rule_kvar(r), rule.body.is_some()));
+        let rules = chcs.rules();
+        let rules = rules.map(|rule| (rule.kvar(), rule.body_id().is_some()));
         rules.collect::<Vec<_>>()
     };
     assert_eq!(rules(&dep), [(k0, false), (k0, true)]);

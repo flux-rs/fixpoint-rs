@@ -2,10 +2,11 @@
 //!
 //! The walk over the constraint ([`LoweringCx`]) asks the client to encode each expression ([`Encoder`]), and unfolds
 //! the eliminated kvars into their cubes. The applications of the other kvars are left open, since they depend on the
-//! assignment. So solving encodes no expression: it only fills those in ([`Hyp::fill`]), with instantiated
+//! assignment. So solving encodes no expression: it only fills those in ([`HypKind::fill`]), with instantiated
 //! qualifiers ([`Quals`]).
 
-use fixpoint_data_structures::{IndexVec, newtype_index};
+use derive_where::derive_where;
+use fixpoint_data_structures::{IndexVec, SetVec, newtype_index};
 use fixpoint_profile::timer;
 use fixpoint_smt::SmtContext;
 
@@ -55,11 +56,11 @@ pub struct ChcSystem<'a, L: Lang, C: SmtContext> {
     /// The bodies, each after the one it extends.
     bodies: IndexVec<BodyId, Body<C>>,
     /// The rules, in tree order.
-    rules: IndexVec<RuleId, Rule>,
+    rules: IndexVec<RuleId, RuleData>,
     /// The queries, in tree order.
-    queries: Vec<Query<C>>,
+    queries: Vec<QueryData<C>>,
     /// The applications of the kvars left to solve, at the heads of rules and in hypotheses.
-    apps: IndexVec<AppId, App<'a, L, C>>,
+    apps: IndexVec<AppId, AppData<'a, L, C>>,
     /// The declarations of the kvars left to solve. `None` for the others.
     kvars: IndexVec<KVarId, Option<&'a KVarDecl<L>>>,
     /// The qualifiers that the candidates of the kvars are made from.
@@ -68,48 +69,47 @@ pub struct ChcSystem<'a, L: Lang, C: SmtContext> {
 
 /// A body of clauses: the conjunction of its own hypotheses, and of those of the body it extends. It comes from an
 /// implication.
-pub(crate) struct Body<C: SmtContext> {
+struct Body<C: SmtContext> {
     /// The body it extends, if any.
-    pub(crate) parent: Option<BodyId>,
+    parent: Option<BodyId>,
     /// Its own hypotheses.
-    pub(crate) hyps: Vec<Hyp<C>>,
+    hyps: Vec<HypKind<C>>,
     /// The kvars applied in `hyps`, ascending, without repetitions.
-    pub(crate) kvars: Vec<KVarId>,
+    kvars: Vec<KVarId>,
 }
 
 /// A clause that derives a kvar: its body implies `head`.
-pub(crate) struct Rule {
+struct RuleData {
     /// The body. `None` if there are no hypotheses.
-    pub(crate) body: Option<BodyId>,
+    body: Option<BodyId>,
     /// The head, which applies the kvar.
-    pub(crate) head: AppId,
+    head: AppId,
 }
 
 /// An application of a kvar left to solve, at the head of a rule or in a hypothesis. An occurrence of a cube has its own.
-pub(crate) struct App<'a, L: Lang, C: SmtContext> {
+struct AppData<'a, L: Lang, C: SmtContext> {
     /// The kvar.
-    pub(crate) kvar: KVarId,
+    kvar: KVarId,
     /// The terms of its arguments.
-    pub(crate) args: Vec<C::Term>,
+    args: Vec<C::Term>,
     /// The instance it is applied at.
-    pub(crate) inst: &'a L::Inst,
+    inst: &'a L::Inst,
 }
 
 /// A clause that must hold once the kvars are solved: its body implies `term`.
-pub(crate) struct Query<C: SmtContext> {
+struct QueryData<C: SmtContext> {
     /// The body. `None` if there are no hypotheses.
-    pub(crate) body: Option<BodyId>,
+    body: Option<BodyId>,
     /// The head it comes from.
-    pub(crate) head: HeadId,
+    head: HeadId,
     /// The term of the head.
-    pub(crate) term: C::Term,
+    term: C::Term,
 }
 
-/// A hypothesis, with the applications of kvars left to fill in ([`fill`](Self::fill)): a guard, or a conjunct of a
-/// cube.
+/// A hypothesis, with the applications of kvars left to fill in ([`Hyp::fill`]): a guard, or a conjunct of a cube.
 ///
 /// Hypotheses are asserted and never negated, which is what lets [`ChcSystem`] skolemize the cubes in them.
-pub(crate) enum Hyp<C: SmtContext> {
+enum HypKind<C: SmtContext> {
     /// A hypothesis that applies no kvar, once the eliminated ones are unfolded.
     Term(C::Term),
     /// An application of a kvar.
@@ -161,37 +161,52 @@ impl<'a, L: Lang, C: SmtContext> ChcSystem<'a, L, C> {
         Ok(lcx.chcs)
     }
 
-    /// Returns the body `b`.
-    pub(crate) fn body(&self, b: BodyId) -> &Body<C> {
-        &self.bodies[b]
-    }
-
-    /// Returns the application `a`.
-    pub(crate) fn app(&self, a: AppId) -> &App<'a, L, C> {
-        &self.apps[a]
-    }
-
-    /// Returns the kvar that the rule `r` derives.
-    pub(crate) fn rule_kvar(&self, r: RuleId) -> KVarId {
-        self.apps[self.rules[r].head].kvar
-    }
-
     /// Returns `body` and the bodies it extends, innermost first.
     pub(crate) fn body_chain(&self, body: Option<BodyId>) -> impl Iterator<Item = BodyId> {
         std::iter::successors(body, |&b| self.bodies[b].parent)
     }
 
+    /// Returns the own hypotheses of the body `b`.
+    pub(crate) fn body_hyps(&self, b: BodyId) -> impl Iterator<Item = Hyp<'_, L, C>> {
+        self.bodies[b].hyps.iter().map(|hyp| self.hyp(hyp))
+    }
+
+    /// Returns the kvars applied in the own hypotheses of the body `b`, ascending, without repetitions.
+    pub(crate) fn body_kvars(&self, b: BodyId) -> &[KVarId] {
+        &self.bodies[b].kvars
+    }
+
+    /// Returns the application `a`.
+    pub(crate) fn app(&self, a: AppId) -> App<'_, L, C> {
+        App { chcs: self, id: a }
+    }
+
+    /// Returns the hypothesis `hyp`, one of this system's.
+    fn hyp<'b>(&'b self, hyp: &'b HypKind<C>) -> Hyp<'b, L, C> {
+        Hyp {
+            chcs: self,
+            kind: hyp,
+        }
+    }
+
+    /// Returns the rule `r`.
+    pub(crate) fn rule(&self, r: RuleId) -> Rule<'_, L, C> {
+        Rule { chcs: self, id: r }
+    }
+
     /// Returns the rules, in tree order. A head of a kvar that isn't live gives none: it assumes a bot kvar, which is
     /// solved to `false`, or is of a top kvar, which is solved to `true`. So it holds, and there is no need to ask
     /// about it.
-    pub(crate) fn rules(&self) -> &IndexVec<RuleId, Rule> {
-        &self.rules
+    pub(crate) fn rules(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Rule<'_, L, C>> + ExactSizeIterator {
+        self.rules.indices().map(|r| self.rule(r))
     }
 
     /// Returns the queries, in tree order. A concrete head that isn't live gives none: it holds, as it is trivially
     /// true or assumes a bot kvar.
-    pub(crate) fn queries(&self) -> &[Query<C>] {
-        &self.queries
+    pub(crate) fn queries(&self) -> impl Iterator<Item = Query<'_, L, C>> {
+        self.queries.iter().map(|query| Query { chcs: self, query })
     }
 
     /// Returns the declaration of each kvar left to solve, and `None` for the others.
@@ -202,6 +217,163 @@ impl<'a, L: Lang, C: SmtContext> ChcSystem<'a, L, C> {
     /// Returns the qualifiers that the candidates of the kvars are made from.
     pub(crate) fn quals(&self) -> &'a [L::Qual] {
         self.quals
+    }
+}
+
+/// An application of a kvar left to solve, with the system it belongs to.
+#[derive_where(Clone, Copy)]
+pub(crate) struct App<'a, L: Lang, C: SmtContext> {
+    chcs: &'a ChcSystem<'a, L, C>,
+    id: AppId,
+}
+
+/// A hypothesis, with the system it belongs to.
+#[derive_where(Clone, Copy)]
+pub(crate) struct Hyp<'a, L: Lang, C: SmtContext> {
+    chcs: &'a ChcSystem<'a, L, C>,
+    kind: &'a HypKind<C>,
+}
+
+/// A rule, with the system it belongs to.
+#[derive_where(Clone, Copy)]
+pub(crate) struct Rule<'a, L: Lang, C: SmtContext> {
+    chcs: &'a ChcSystem<'a, L, C>,
+    id: RuleId,
+}
+
+/// A query, with the system it belongs to.
+#[derive_where(Clone, Copy)]
+pub(crate) struct Query<'a, L: Lang, C: SmtContext> {
+    chcs: &'a ChcSystem<'a, L, C>,
+    query: &'a QueryData<C>,
+}
+
+/// A clause: a rule or a query.
+#[derive_where(Clone, Copy)]
+pub(crate) enum Clause<'a, L: Lang, C: SmtContext> {
+    Rule(Rule<'a, L, C>),
+    Query(Query<'a, L, C>),
+}
+
+impl<'a, L: Lang, C: SmtContext> App<'a, L, C> {
+    pub(crate) fn id(self) -> AppId {
+        self.id
+    }
+
+    /// Returns the kvar.
+    pub(crate) fn kvar(self) -> KVarId {
+        self.data().kvar
+    }
+
+    /// Returns the terms of its arguments.
+    pub(crate) fn args(self) -> &'a [C::Term] {
+        &self.data().args
+    }
+
+    /// Returns the instance it is applied at.
+    pub(crate) fn inst(self) -> &'a L::Inst {
+        self.data().inst
+    }
+
+    fn data(self) -> &'a AppData<'a, L, C> {
+        &self.chcs.apps[self.id]
+    }
+}
+
+impl<'a, L: Lang, C: SmtContext> Hyp<'a, L, C> {
+    /// Returns the term of the hypothesis under `assignment`. A kvar applied to arguments is the conjunction of its
+    /// alive candidates, which `quals` instantiates.
+    pub(crate) fn fill<T: Encoder<L, C>>(
+        self,
+        assignment: &Assignment<L>,
+        quals: &mut Quals<L, C, T>,
+        cx: &mut C,
+    ) -> Result<C::Term, T::Error> {
+        match self.kind {
+            HypKind::Term(t) => Ok(*t),
+            &HypKind::KVar(app) => {
+                let app = self.chcs.app(app);
+                let mut conjuncts = Vec::new();
+                for (c, cand) in assignment.alive(app.kvar()) {
+                    conjuncts.push(quals.instantiate(app, c, cand, cx)?);
+                }
+                Ok(cx.and(&conjuncts)?)
+            }
+            HypKind::Or(cubes) => {
+                let mut disjuncts = Vec::new();
+                for cube in cubes {
+                    let mut conjuncts = Vec::new();
+                    for p in cube {
+                        conjuncts.push(self.chcs.hyp(p).fill(assignment, quals, cx)?);
+                    }
+                    disjuncts.push(cx.and(&conjuncts)?);
+                }
+                Ok(cx.or(&disjuncts)?)
+            }
+        }
+    }
+}
+
+impl<'a, L: Lang, C: SmtContext> Rule<'a, L, C> {
+    pub(crate) fn id(self) -> RuleId {
+        self.id
+    }
+
+    /// Returns its body. `None` if there are no hypotheses.
+    pub(crate) fn body_id(self) -> Option<BodyId> {
+        self.data().body
+    }
+
+    /// Returns the head, which applies the kvar.
+    pub(crate) fn head(self) -> App<'a, L, C> {
+        self.chcs.app(self.data().head)
+    }
+
+    /// Returns the kvar that the rule derives.
+    pub(crate) fn kvar(self) -> KVarId {
+        self.head().kvar()
+    }
+
+    /// Returns the kvars applied in its hypotheses: those of its body, and of the bodies it extends.
+    pub(crate) fn hyp_kvars(self) -> SetVec<KVarId> {
+        let mut kvars = SetVec::new(self.chcs.kvars().len());
+        for b in self.chcs.body_chain(self.body_id()) {
+            for &k in self.chcs.body_kvars(b) {
+                kvars.push(k);
+            }
+        }
+        kvars
+    }
+
+    fn data(self) -> &'a RuleData {
+        &self.chcs.rules[self.id]
+    }
+}
+
+impl<'a, L: Lang, C: SmtContext> Query<'a, L, C> {
+    /// Returns its body. `None` if there are no hypotheses.
+    fn body_id(self) -> Option<BodyId> {
+        self.query.body
+    }
+
+    /// Returns the head it comes from.
+    pub(crate) fn head(self) -> HeadId {
+        self.query.head
+    }
+
+    /// Returns the term of the head.
+    pub(crate) fn term(self) -> C::Term {
+        self.query.term
+    }
+}
+
+impl<'a, L: Lang, C: SmtContext> Clause<'a, L, C> {
+    /// Returns its body and the bodies that body extends, innermost first. Empty if it has no hypotheses.
+    pub(crate) fn body_chain(self) -> impl Iterator<Item = BodyId> {
+        match self {
+            Clause::Rule(rule) => rule.chcs.body_chain(rule.body_id()),
+            Clause::Query(query) => query.chcs.body_chain(query.body_id()),
+        }
     }
 }
 
@@ -261,7 +433,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         match &self.cstr.head(h).pred {
             Pred::Expr(e) => {
                 let term = self.expr(e)?;
-                self.chcs.queries.push(Query {
+                self.chcs.queries.push(QueryData {
                     body,
                     head: h,
                     term,
@@ -271,25 +443,28 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
             Pred::KVar(app) => {
                 let args = self.exprs(&app.args)?;
                 let head = self.app(app, args);
-                self.chcs.rules.push(Rule { body, head });
+                self.chcs.rules.push(RuleData { body, head });
             }
         }
         Ok(())
     }
 
     /// Lowers the hypotheses `ps`, in order.
-    fn hyps(&mut self, ps: impl IntoIterator<Item = &'a Pred<L>>) -> Result<Vec<Hyp<C>>, T::Error> {
+    fn hyps(
+        &mut self,
+        ps: impl IntoIterator<Item = &'a Pred<L>>,
+    ) -> Result<Vec<HypKind<C>>, T::Error> {
         ps.into_iter().map(|p| self.hyp(p)).collect()
     }
 
     /// Lowers the hypothesis `p`, unfolding it if it applies an eliminated kvar.
-    fn hyp(&mut self, p: &'a Pred<L>) -> Result<Hyp<C>, T::Error> {
+    fn hyp(&mut self, p: &'a Pred<L>) -> Result<HypKind<C>, T::Error> {
         match p {
-            Pred::Expr(e) => Ok(Hyp::Term(self.expr(e)?)),
+            Pred::Expr(e) => Ok(HypKind::Term(self.expr(e)?)),
             Pred::KVar(app) => {
                 let args = self.exprs(&app.args)?;
                 if self.partition.is_cut(app.kvar) {
-                    Ok(Hyp::KVar(self.app(app, args)))
+                    Ok(HypKind::KVar(self.app(app, args)))
                 } else {
                     let solution = acyclic_solution(self.cstr, self.dep, self.scope, app.kvar);
                     self.unfold(&solution, &args)
@@ -300,7 +475,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
 
     /// Adds an application, as `app`, with the terms `args` for its arguments.
     fn app(&mut self, app: &'a KVarApp<L>, args: Vec<C::Term>) -> AppId {
-        self.chcs.apps.push(App {
+        self.chcs.apps.push(AppData {
             kvar: app.kvar,
             args,
             inst: &app.inst,
@@ -308,7 +483,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
     }
 
     /// Returns the kvars applied in `hyps`, ascending, without repetitions.
-    fn kvars(&self, hyps: &[Hyp<C>]) -> Vec<KVarId> {
+    fn kvars(&self, hyps: &[HypKind<C>]) -> Vec<KVarId> {
         let mut kvars = Vec::new();
         for hyp in hyps {
             hyp.for_each_app(&mut |a| kvars.push(self.chcs.apps[a].kvar));
@@ -323,24 +498,24 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         &mut self,
         solution: &AcyclicSolution<'a, L>,
         args: &[C::Term],
-    ) -> Result<Hyp<C>, T::Error> {
+    ) -> Result<HypKind<C>, T::Error> {
         let mut cubes = Vec::new();
         for cube in &solution.cubes {
             cubes.push(self.cube(cube, args)?);
         }
         let Some(closed) = cubes.iter().map(|c| terms(c)).collect::<Option<Vec<_>>>() else {
-            return Ok(Hyp::Or(cubes));
+            return Ok(HypKind::Or(cubes));
         };
         let mut disjuncts = Vec::new();
         for conjuncts in closed {
             disjuncts.push(self.cx.and(&conjuncts)?);
         }
-        Ok(Hyp::Term(self.cx.or(&disjuncts)?))
+        Ok(HypKind::Term(self.cx.or(&disjuncts)?))
     }
 
     /// Lowers an occurrence of `cube` applied to `args`, over constants of its own for the binders that `args` doesn't
     /// fix. Returns its conjuncts.
-    fn cube(&mut self, cube: &Cube<'a, L>, args: &[C::Term]) -> Result<Vec<Hyp<C>>, T::Error> {
+    fn cube(&mut self, cube: &Cube<'a, L>, args: &[C::Term]) -> Result<Vec<HypKind<C>>, T::Error> {
         let olds = self.bind_cube(cube, args)?;
         let conjuncts = self.cube_body(cube, args)?;
         for (b, old) in cube.exists.iter().zip(olds) {
@@ -370,12 +545,16 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
 
     /// Lowers the guards of `cube` and the equalities between its head's arguments and `args`, in the current
     /// environment. An equality between equal terms is left out, such as that of an argument that fixes a binder.
-    fn cube_body(&mut self, cube: &Cube<'a, L>, args: &[C::Term]) -> Result<Vec<Hyp<C>>, T::Error> {
+    fn cube_body(
+        &mut self,
+        cube: &Cube<'a, L>,
+        args: &[C::Term],
+    ) -> Result<Vec<HypKind<C>>, T::Error> {
         let mut conjuncts = self.hyps(cube.guards.iter().copied())?;
         for (e, &arg) in cube.args.iter().zip(args) {
             let t = self.expr(e)?;
             if t != arg {
-                conjuncts.push(Hyp::Term(self.cx.eq(t, arg)?));
+                conjuncts.push(HypKind::Term(self.cx.eq(t, arg)?));
             }
         }
         Ok(conjuncts)
@@ -398,51 +577,21 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
 }
 
 /// Returns the terms of `hyps`, or `None` if some of them applies a kvar.
-fn terms<C: SmtContext>(hyps: &[Hyp<C>]) -> Option<Vec<C::Term>> {
+fn terms<C: SmtContext>(hyps: &[HypKind<C>]) -> Option<Vec<C::Term>> {
     let terms = hyps.iter().map(|p| match p {
-        Hyp::Term(t) => Some(*t),
-        Hyp::KVar(_) | Hyp::Or(_) => None,
+        HypKind::Term(t) => Some(*t),
+        HypKind::KVar(_) | HypKind::Or(_) => None,
     });
     terms.collect()
 }
 
-impl<C: SmtContext> Hyp<C> {
-    /// Returns the term of the hypothesis, one of `chcs`, under `assignment`. A kvar applied to arguments is the
-    /// conjunction of its alive candidates, which `quals` instantiates.
-    pub(crate) fn fill<L: Lang, T: Encoder<L, C>>(
-        &self,
-        chcs: &ChcSystem<'_, L, C>,
-        assignment: &Assignment<L>,
-        quals: &mut Quals<'_, L, C, T>,
-        cx: &mut C,
-    ) -> Result<C::Term, T::Error> {
-        match self {
-            Hyp::Term(t) => Ok(*t),
-            &Hyp::KVar(app) => {
-                let mut conjuncts = Vec::new();
-                for (c, cand) in assignment.alive(chcs.app(app).kvar) {
-                    conjuncts.push(quals.instantiate(chcs, app, c, cand, cx)?);
-                }
-                Ok(cx.and(&conjuncts)?)
-            }
-            Hyp::Or(cubes) => {
-                let mut disjuncts = Vec::new();
-                for cube in cubes {
-                    let conjuncts = cube.iter().map(|p| p.fill(chcs, assignment, quals, cx));
-                    let conjuncts = conjuncts.collect::<Result<Vec<_>, _>>()?;
-                    disjuncts.push(cx.and(&conjuncts)?);
-                }
-                Ok(cx.or(&disjuncts)?)
-            }
-        }
-    }
-
+impl<C: SmtContext> HypKind<C> {
     /// Calls `f` on each application in the hypothesis.
     fn for_each_app(&self, f: &mut impl FnMut(AppId)) {
         match self {
-            Hyp::Term(_) => {}
-            Hyp::KVar(app) => f(*app),
-            Hyp::Or(cubes) => {
+            HypKind::Term(_) => {}
+            HypKind::KVar(app) => f(*app),
+            HypKind::Or(cubes) => {
                 for cube in cubes {
                     for hyp in cube {
                         hyp.for_each_app(f);

@@ -24,8 +24,8 @@ pub struct Config {
     /// Whether each instantiation of a qualifier is encoded only once ([`Quals`]), rather than on every use. It changes
     /// how long solving takes, but not the solution.
     pub keep_insts: bool,
-    /// Whether the hypotheses that a head shares with the one solved or checked before stay asserted, rather than being
-    /// asserted again. It changes how long solving takes, but not the solution.
+    /// Whether the hypotheses that a head shares with the one weakened before stay asserted, rather than being asserted
+    /// again. It changes how long solving takes, but not the solution.
     pub keep_hyps: bool,
     /// The order in which the heads of the kvars are weakened. It changes how long solving takes, but not the solution.
     pub weaken_order: WeakenOrder,
@@ -91,6 +91,6 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     )?;
     let mut quals = Quals::new(quals, encoder, config.keep_insts);
     let assignment = solve(lang, &chcs, config, solver, &mut quals)?;
-    let failed = check(&chcs, &assignment, config, solver, &mut quals)?;
+    let failed = check(&chcs, &assignment, solver, &mut quals)?;
     Ok(Outcome { assignment, failed })
 }

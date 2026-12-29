@@ -91,9 +91,9 @@ struct Args {
     #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off, action = ArgAction::Set)]
     #[arg(default_value = "on", default_missing_value = "on", help_heading = OPTIMIZATIONS)]
     opt_keep_insts: bool,
-    /// From one head to the next, assert only the hypotheses that change
+    /// When weakening, assert only the hypotheses that change from one head to the next
     ///
-    /// When off, it retracts every hypothesis after each head, and asserts all those of the next one.
+    /// When off, it retracts every hypothesis after weakening a head, and asserts all those of the next one.
     #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off, action = ArgAction::Set)]
     #[arg(default_value = "on", default_missing_value = "on", help_heading = OPTIMIZATIONS)]
     opt_keep_hyps: bool,

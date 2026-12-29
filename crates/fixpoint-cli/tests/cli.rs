@@ -127,12 +127,14 @@ fn optimizations() {
     }
 }
 
-/// With `--opt-keep-hyps=off`, a head has a single scope for all its hypotheses, and none if it has no hypotheses.
+/// With `--opt-keep-hyps=off`, weakening a head takes a single scope for all its hypotheses.
 #[test]
 fn one_scope() {
-    let task = b"(constraint (forall ((x Int)) (and
-        ((= x x))
-        (=> ((> x 0)) (=> ((> x 1)) (and ((> x 0)) ((> x 1))))))))";
+    let task = b"(qualif Pos ((v Int)) ((> v 0)))
+        (var $k (Int))
+        (constraint (forall ((x Int)) (and
+            (=> ((> x 0)) (=> ((> x 1)) (and ($k x) ($k (+ x 1)) ((> x 0)) ((> x 1)))))
+            (=> ($k x) (and ($k (+ x 1)) ((> x 0)))))))";
     let scopes = |keep: &str| {
         let transcript = format!("{}/one_scope-{keep}.smt2", env!("CARGO_TARGET_TMPDIR"));
         let keep = format!("--opt-keep-hyps={keep}");
@@ -147,8 +149,9 @@ fn one_scope() {
         });
         commands.collect::<String>()
     };
-    assert_eq!(scopes("on"), "?++??--");
-    assert_eq!(scopes("off"), "?+?-+?-");
+    let check = "++??--+?-";
+    assert_eq!(scopes("on"), format!("++??--+?-{check}"));
+    assert_eq!(scopes("off"), format!("+?-+?-+?-{check}"));
 }
 
 /// cvc5 doesn't terminate on this file.

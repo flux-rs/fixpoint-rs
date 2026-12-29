@@ -6,14 +6,8 @@
 //! that apply it in their body, so they are checked again. Alive sets only shrink, so this terminates.
 //!
 //! The order in which rules are checked ([`WeakenOrder`]) changes how many times each is checked, but not the solution.
-//! By default, it is that of their *rank*. The rank orders the strongly connected components of the graph on rules where
-//! a rule has an edge to each rule that uses its kvar. A rule comes after those of the kvars it uses, unless they are in
-//! the same component. So a rule that isn't in a cycle is checked only once. Within a component, the rules queued first
-//! go first, so that each is checked before any is checked again.
 //!
-//! The constraint comes as solver terms ([`ChcSystem`]): the weakener only fills the assignment into the hypotheses. A
-//! [`Cursor`] keeps the body of the rule weakened last asserted, so that the next weakening asserts only the hypotheses
-//! that aren't asserted already.
+//! The constraint comes as solver terms ([`ChcSystem`]): the weakener only fills the assignment into the hypotheses.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -39,10 +33,10 @@ mod tests;
 pub enum WeakenOrder {
     /// In tree order.
     Tree,
-    /// Each rule after those of the kvars it uses. Rules that depend on each other go together, in tree order.
+    /// Each rule after those of the kvars in its body. Rules that depend on each other go together, in tree order.
     Deps,
     /// Like [`Deps`](Self::Deps), but among rules that depend on each other, those queued first go first. Rules queued
-    /// together go in tree order. This is the order of liquid-fixpoint.
+    /// together go in tree order.
     #[default]
     DepsQueue,
 }
@@ -176,7 +170,7 @@ impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T>
         }
     }
 
-    /// Weakens the assignment until every rule holds, in `solver`, which must have no scope open.
+    /// Weakens the assignment until every rule holds.
     fn iterate_to_fixpoint(&mut self, solver: &mut S) -> Result<(), T::Error> {
         let mut cursor = Cursor::new(self.chcs, solver, self.config.keep_hyps);
         let rules = self.chcs.rules();
@@ -195,7 +189,7 @@ impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T>
                 if self.config.weaken_order == WeakenOrder::DepsQueue {
                     time += 1;
                 }
-                for &u in &graph.uses[k] {
+                for &u in &graph.rules_assuming[k] {
                     let rank = graph.rank[u];
                     worklist.push(u, Priority { rank, time });
                 }
@@ -205,8 +199,7 @@ impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T>
         Ok(())
     }
 
-    /// Returns the alive candidates of the kvar of the rule `r` that its body doesn't imply. Moves the cursor to the
-    /// body, and asks about all the candidates at once, each on its own.
+    /// Returns the alive candidates of the kvar of the rule `r` that its body doesn't imply.
     fn weaken(&mut self, r: RuleId, cursor: &mut Cursor<L, S>) -> Result<Vec<CandId>, T::Error> {
         let _t = timer("weaken");
         let rule = &self.chcs.rules()[r];
@@ -230,12 +223,12 @@ impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T>
     }
 }
 
-/// When a rule is checked: the smallest goes first. What the [`WeakenOrder`] ignores is the same for every rule.
+/// When a rule is checked: the smallest goes first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Priority {
     /// The rank of the rule.
     rank: u32,
-    /// When the rule was queued: the number of weakenings that had dropped a candidate.
+    /// When the rule was queued.
     time: u32,
 }
 
@@ -268,12 +261,14 @@ impl Worklist {
     }
 }
 
-/// Which rules use which kvars, and the rank of each rule.
+/// The graph on rules that tells which ones to check again when a rule weakens its kvar.
+///
+/// There is an edge from `r` to `s` if the kvar in the head of `r` appears in the body of `s`, i.e.,
+/// dropping candidates from the kvar in `r` weakens the body of `s` so it may no longer hold.
 struct RuleGraph {
-    /// The rules that apply each kvar in their body, ascending.
-    uses: IndexVec<KVarId, Vec<RuleId>>,
-    /// The rank of each rule. It is greater than the ranks of the rules of the kvars it uses, outside its own component.
-    /// With [`WeakenOrder::Tree`], they are all 0.
+    /// rules_assuming[k] := all rules that have k in its body
+    rules_assuming: IndexVec<KVarId, Vec<RuleId>>,
+    /// The rank of each rule. Rules with a smaller rank are checked first.
     rank: IndexVec<RuleId, u32>,
 }
 
@@ -281,7 +276,7 @@ impl RuleGraph {
     /// Returns the graph of the rules of `chcs`, with the ranks that `order` gives them.
     fn new<L: Lang, C: SmtContext>(chcs: &ChcSystem<'_, L, C>, order: WeakenOrder) -> RuleGraph {
         let n = chcs.kvars().len();
-        let mut uses = IndexVec::from_elem_n(Vec::new(), n);
+        let mut rules_assuming = IndexVec::from_elem_n(Vec::new(), n);
         let mut used: SetVec<KVarId> = SetVec::new(n);
         for (r, rule) in chcs.rules().iter_enumerated() {
             used.truncate(0);
@@ -291,7 +286,7 @@ impl RuleGraph {
                 }
             }
             for k in used.iter() {
-                uses[k].push(r);
+                rules_assuming[k].push(r);
             }
         }
         let n = chcs.rules().len();
@@ -300,13 +295,16 @@ impl RuleGraph {
             // Tarjan gives each component after the components it has edges to, so the last one gets rank 0. Starting from
             // the last rule makes rules that don't depend on each other tend to go in tree order.
             let rules: Vec<RuleId> = chcs.rules().indices().rev().collect();
-            let comps = Scc::new(n).components(|r| &uses[chcs.rule_kvar(r)], &rules);
+            let comps = Scc::new(n).components(|r| &rules_assuming[chcs.rule_kvar(r)], &rules);
             for (i, comp) in comps.iter().rev().enumerate() {
                 for &r in comp {
                     rank[r] = u32::try_from(i).expect("fewer than 2^32 rules");
                 }
             }
         }
-        RuleGraph { uses, rank }
+        RuleGraph {
+            rules_assuming,
+            rank,
+        }
     }
 }

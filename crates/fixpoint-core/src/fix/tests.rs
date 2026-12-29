@@ -235,7 +235,8 @@ fn dead_rule() {
     // The kvar of each rule, and whether it has a body.
     let rules = |dep: &Dep| {
         let chcs = lower(&S::default(), &c, dep, &[]);
-        let rules = chcs.rules().iter().map(|r| (r.kvar, r.body.is_some()));
+        let rules = chcs.rules().iter_enumerated();
+        let rules = rules.map(|(r, rule)| (chcs.rule_kvar(r), rule.body.is_some()));
         rules.collect::<Vec<_>>()
     };
     assert_eq!(rules(&dep), [(k0, false), (k0, true)]);

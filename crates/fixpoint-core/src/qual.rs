@@ -17,8 +17,11 @@
 use std::fmt::Debug;
 
 use fixpoint_data_structures::{Idx, newtype_index};
+use fixpoint_smt::{Lit, SmtContext};
+use rustc_hash::FxHashMap;
 
-use crate::{KVarDecl, Lang};
+use crate::lower::AppId;
+use crate::{CandId, ChcSystem, Encoder, KVarDecl, Lang};
 
 newtype_index! {
     /// A qualifier, by its position among the qualifiers given to the solver.
@@ -65,6 +68,55 @@ pub enum Candidate<L: Lang> {
         /// What matching the parameters bound.
         subst: Subst<L>,
     },
+}
+
+/// The qualifiers, instantiated as the candidates of each application of a kvar. Encodes each instantiation once, when it
+/// is first used.
+///
+/// Solving uses the same instantiations again and again: each time it weakens a head, and each time it asserts a
+/// hypothesis. They are only for the solver. A candidate, alive or not, is the same at every application of its kvar.
+pub struct Quals<'a, L: Lang, C: SmtContext, T> {
+    quals: &'a [L::Qual],
+    encoder: &'a mut T,
+    terms: FxHashMap<(AppId, CandId), C::Term>,
+}
+
+impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> Quals<'a, L, C, T> {
+    /// Returns the qualifiers `quals`, which `encoder` encodes, with none instantiated yet. They must be instantiated at
+    /// the applications of a single system of CHCs.
+    pub fn new(quals: &'a [L::Qual], encoder: &'a mut T) -> Self {
+        Quals {
+            quals,
+            encoder,
+            terms: FxHashMap::default(),
+        }
+    }
+
+    /// Instantiates `cand`, the candidate `c` of the kvar of `app`, at that application, one of `chcs`. Encodes it in `cx`
+    /// the first time, and returns the same term after that.
+    pub(crate) fn instantiate(
+        &mut self,
+        chcs: &ChcSystem<'_, L, C>,
+        app: AppId,
+        c: CandId,
+        cand: &Candidate<L>,
+        cx: &mut C,
+    ) -> Result<C::Term, T::Error> {
+        if let Some(&t) = self.terms.get(&(app, c)) {
+            return Ok(t);
+        }
+        let t = match cand {
+            Candidate::False => cx.lit(Lit::bool(false))?,
+            Candidate::Qual { qual, args, subst } => {
+                let app = chcs.app(app);
+                let args: Vec<C::Term> = args.iter().map(|&i| app.args[i as usize]).collect();
+                let qual = &self.quals[qual.index()];
+                self.encoder.qual(qual, &args, subst, app.inst, cx)?
+            }
+        };
+        self.terms.insert((app, c), t);
+        Ok(t)
+    }
 }
 
 /// Returns the candidates of a cut kvar declared as `decl`, from `quals`. Function-sorted arguments are skipped

@@ -5,7 +5,7 @@ use fixpoint_smt::{SatResult, Solver, Term};
 
 use crate::encode::Encoder;
 use crate::lower::{BodyId, ChcSystem};
-use crate::{Assignment, KVarId, Lang};
+use crate::{Assignment, KVarId, Lang, Quals};
 
 /// The body whose hypotheses a solver holds.
 ///
@@ -48,14 +48,14 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         &mut self,
         body: Option<BodyId>,
         assignment: &Assignment<L>,
-        encoder: &mut T,
+        quals: &mut Quals<'_, L, S::Cx, T>,
     ) -> Result<(), T::Error> {
         let mut bodies: Vec<BodyId> = self.chcs.body_chain(body).collect();
         bodies.reverse();
         let kept = self.reusable_point(&bodies, assignment);
         self.climb_to(kept)?;
         for &b in &bodies[kept..] {
-            self.descend(b, assignment, encoder)?;
+            self.descend(b, assignment, quals)?;
         }
         Ok(())
     }
@@ -113,12 +113,12 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         &mut self,
         body: BodyId,
         assignment: &Assignment<L>,
-        encoder: &mut T,
+        quals: &mut Quals<'_, L, S::Cx, T>,
     ) -> Result<(), T::Error> {
         let b = self.chcs.body(body);
         self.solver.push()?;
         for hyp in &b.hyps {
-            let t = hyp.fill(assignment, self.chcs.quals(), encoder, self.solver.cx())?;
+            let t = hyp.fill(self.chcs, assignment, quals, self.solver.cx())?;
             self.solver.assert(t)?;
         }
         let kvar_versions = b.kvars.iter().map(|&k| (k, assignment.version(k)));

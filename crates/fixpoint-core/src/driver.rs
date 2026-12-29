@@ -6,7 +6,8 @@ use fixpoint_smt::Solver;
 
 use crate::encode::Encoder;
 use crate::{
-    Assignment, ChcSystem, Constraint, Dep, HeadId, Lang, Padding, Partition, Scope, check, solve,
+    Assignment, ChcSystem, Constraint, Dep, HeadId, Lang, Padding, Partition, Quals, Scope, check,
+    solve,
 };
 
 /// How to solve a constraint.
@@ -78,7 +79,8 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
         solver.cx(),
     )?;
     let higher_order = config.higher_order_qualifiers;
-    let assignment = solve(lang, &chcs, higher_order, solver, encoder)?;
-    let failed = check(&chcs, &assignment, solver, encoder)?;
+    let mut quals = Quals::new(quals, encoder);
+    let assignment = solve(lang, &chcs, higher_order, solver, &mut quals)?;
+    let failed = check(&chcs, &assignment, solver, &mut quals)?;
     Ok(Outcome { assignment, failed })
 }

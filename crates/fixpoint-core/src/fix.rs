@@ -25,10 +25,10 @@ use fixpoint_smt::{SatResult, SmtContext, Solver};
 
 use crate::cursor::Cursor;
 use crate::encode::Encoder;
-use crate::lower::{self, RuleId};
+use crate::lower::RuleId;
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
-use crate::{ChcSystem, KVarId, Lang};
+use crate::{ChcSystem, KVarId, Lang, Quals};
 
 #[cfg(test)]
 mod tests;
@@ -123,40 +123,41 @@ impl<L: Lang> Assignment<L> {
 /// Returns the strongest assignment of them, of those made of candidates, under which every rule holds. Function-sorted
 /// arguments are used only if `higher_order` is set. A candidate that the solver can't decide is dropped.
 ///
-/// `solver` must be the one `chcs` was made in, with the axioms asserted and no scope open.
+/// `solver` must be the one `chcs` was made in, with the axioms asserted and no scope open. `quals` keeps
+/// what it instantiates, for [`check`](crate::check) to use too.
 pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     lang: &L,
     chcs: &ChcSystem<'_, L, S::Cx>,
     higher_order: bool,
     solver: &mut S,
-    encoder: &mut T,
+    quals: &mut Quals<'_, L, S::Cx, T>,
 ) -> Result<Assignment<L>, T::Error> {
     let _t = timer("solve");
-    let mut weakener = Weakener::new(lang, chcs, higher_order, encoder);
+    let mut weakener = Weakener::new(lang, chcs, higher_order, quals);
     weakener.iterate_to_fixpoint(solver)?;
     Ok(weakener.assignment)
 }
 
 /// Weakens the assignment of the kvars until every rule holds.
-struct Weakener<'a, L: Lang, S: Solver, T> {
+struct Weakener<'a, 'q, L: Lang, S: Solver, T> {
     chcs: &'a ChcSystem<'a, L, S::Cx>,
     assignment: Assignment<L>,
-    encoder: &'a mut T,
+    quals: &'a mut Quals<'q, L, S::Cx, T>,
 }
 
-impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
+impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T> {
     /// A weakener of the strongest assignment of the kvars of `chcs`, whose candidates use function-sorted arguments only
     /// if `higher_order` is set.
     fn new(
         lang: &L,
         chcs: &'a ChcSystem<'a, L, S::Cx>,
         higher_order: bool,
-        encoder: &'a mut T,
+        quals: &'a mut Quals<'q, L, S::Cx, T>,
     ) -> Self {
         Self {
             chcs,
             assignment: Assignment::new(lang, chcs, higher_order),
-            encoder,
+            quals,
         }
     }
 
@@ -170,7 +171,7 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
             worklist.push(r, graph.priority[r]);
         }
         while let Some(r) = worklist.pop() {
-            let k = rules[r].kvar;
+            let k = self.chcs.rule_kvar(r);
             let drop = self.weaken(r, &mut cursor)?;
             if self.assignment.weaken(k, &drop) {
                 for &u in &graph.uses[k] {
@@ -187,14 +188,14 @@ impl<'a, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, L, S, T> {
     fn weaken(&mut self, r: RuleId, cursor: &mut Cursor<L, S>) -> Result<Vec<CandId>, T::Error> {
         let _t = timer("weaken");
         let rule = &self.chcs.rules()[r];
-        let quals = self.chcs.quals();
-        cursor.move_to(rule.body, &self.assignment, self.encoder)?;
+        cursor.move_to(rule.body, &self.assignment, self.quals)?;
 
         let mut cands = Vec::new();
         let mut negated = Vec::new();
-        for (c, cand) in self.assignment.alive(rule.kvar) {
-            let cx = cursor.cx();
-            let t = lower::candidate(cand, &rule.args, rule.inst, quals, self.encoder, cx)?;
+        for (c, cand) in self.assignment.alive(self.chcs.rule_kvar(r)) {
+            let t = self
+                .quals
+                .instantiate(self.chcs, rule.head, c, cand, cursor.cx())?;
             cands.push(c);
             negated.push(cursor.cx().not(t)?);
         }
@@ -269,7 +270,7 @@ impl RuleGraph {
             }
             for k in used.iter() {
                 uses[k].push(r);
-                succs[k].push(rule.kvar);
+                succs[k].push(chcs.rule_kvar(r));
             }
         }
         for s in succs.iter_mut() {
@@ -290,16 +291,16 @@ impl RuleGraph {
 
         let rules = chcs.rules();
         let mut priority: IndexVec<RuleId, Priority> = IndexVec::new();
-        for rule in rules.iter() {
+        for r in rules.indices() {
             priority.push(Priority {
-                rank: rank[rule.kvar],
+                rank: rank[chcs.rule_kvar(r)],
                 recursive: false,
             });
         }
         for (k, uses) in uses.iter_enumerated() {
             for &r in uses {
                 // Kvars have the same rank if they are in the same component.
-                priority[r].recursive |= rank[k] == rank[rules[r].kvar];
+                priority[r].recursive |= rank[k] == rank[chcs.rule_kvar(r)];
             }
         }
         RuleGraph { uses, priority }

@@ -49,7 +49,7 @@ pub use encode::{Encoder, Env};
 pub use fix::{Assignment, CandId, solve};
 pub use lower::ChcSystem;
 pub use partition::Partition;
-pub use qual::{Candidate, QualId, Qualifier, Subst, candidates};
+pub use qual::{Candidate, QualId, Qualifier, Quals, Subst, candidates};
 pub use scope::{Padding, Scope};
 
 /// A client's language: the types of what a [`Constraint`] holds, and the little the core needs to know about them.

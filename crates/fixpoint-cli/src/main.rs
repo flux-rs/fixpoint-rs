@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::error::ErrorKind;
 use clap::{ArgAction, CommandFactory as _, Parser, ValueEnum};
-use fixpoint_core::{Config, verify};
+use fixpoint_core::{Config, WeakenOrder, verify};
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaEncoder, EncodeError, Task};
@@ -97,6 +97,10 @@ struct Args {
     #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off, action = ArgAction::Set)]
     #[arg(default_value = "on", default_missing_value = "on", help_heading = OPTIMIZATIONS)]
     opt_keep_hyps: bool,
+    /// The order in which heads are weakened
+    #[arg(long, value_name = "ORDER", value_enum, default_value_t = OrderName::DepsQueue)]
+    #[arg(help_heading = OPTIMIZATIONS)]
+    opt_weaken_order: OrderName,
     /// Send all the checks of a head, then wait for the answers
     ///
     /// When off, it sends one check at a time, and waits for its answer before sending the next. It makes no difference
@@ -147,6 +151,17 @@ fn on_off(value: &str) -> Result<bool, String> {
         "off" | "false" => Ok(false),
         _ => Err("expected `on`, `off`, `true` or `false`".to_owned()),
     }
+}
+
+/// The name of a [`WeakenOrder`].
+#[derive(Clone, Copy, ValueEnum)]
+enum OrderName {
+    /// As they appear in the constraint
+    Tree,
+    /// Each after the heads of the kvars it assumes. Heads that depend on each other go as in `tree`
+    Deps,
+    /// Like `deps`, but heads that depend on each other go in the order they were queued
+    DepsQueue,
 }
 
 /// A solver the tool can run.
@@ -231,6 +246,11 @@ fn run(args: Args) -> Result<bool> {
     let config = Config {
         keep_insts: args.opt_keep_insts,
         keep_hyps: args.opt_keep_hyps,
+        weaken_order: match args.opt_weaken_order {
+            OrderName::Tree => WeakenOrder::Tree,
+            OrderName::Deps => WeakenOrder::Deps,
+            OrderName::DepsQueue => WeakenOrder::DepsQueue,
+        },
         ..task.options.config()
     };
     let seed = task.options.random_seed;

@@ -6,8 +6,8 @@ use fixpoint_smt::Solver;
 
 use crate::encode::Encoder;
 use crate::{
-    Assignment, ChcSystem, Constraint, Dep, HeadId, Lang, Padding, Partition, Quals, Scope, check,
-    solve,
+    Assignment, ChcSystem, Constraint, Dep, HeadId, Lang, Padding, Partition, Quals, Scope,
+    WeakenOrder, check, solve,
 };
 
 /// How to solve a constraint.
@@ -27,6 +27,8 @@ pub struct Config {
     /// Whether the hypotheses that a head shares with the one solved or checked before stay asserted, rather than being
     /// asserted again. It changes how long solving takes, but not the solution.
     pub keep_hyps: bool,
+    /// The order in which the heads of the kvars are weakened. It changes how long solving takes, but not the solution.
+    pub weaken_order: WeakenOrder,
 }
 
 impl Default for Config {
@@ -38,6 +40,7 @@ impl Default for Config {
             prune_dead: true,
             keep_insts: true,
             keep_hyps: true,
+            weaken_order: WeakenOrder::default(),
         }
     }
 }

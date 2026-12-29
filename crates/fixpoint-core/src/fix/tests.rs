@@ -168,7 +168,7 @@ fn lower<'a>(
     .unwrap()
 }
 
-/// Rules are checked by component, those that aren't recursive first within each, and then in tree order.
+/// The order in which each [`WeakenOrder`] checks the rules.
 #[test]
 fn rule_order() {
     let mut b = Builder::<S>::new();
@@ -180,7 +180,7 @@ fn rule_order() {
             inst: (),
         })
     };
-    // Each rule as the kvar its body applies, if any, and its own. `k0` and `k1` are a component, and `k2` uses it.
+    // Each rule as the kvar its body applies, if any, and its own. Rules 1, 2 and 3 are a component.
     let rules = [
         (Some(1), 2),
         (Some(0), 0),
@@ -200,14 +200,30 @@ fn rule_order() {
     let root = b.and(rules.to_vec()).unwrap();
     let c = b.finish(root).unwrap();
     let chcs = lower(&S::default(), &c, &Dep::new(&c), &[]);
-    let graph = RuleGraph::new(&chcs);
+    let rules = |order| -> Vec<usize> {
+        let graph = RuleGraph::new(&chcs, order);
+        let mut worklist = Worklist::new(chcs.rules().len());
+        for r in chcs.rules().indices() {
+            let rank = graph.rank[r];
+            worklist.push(r, Priority { rank, time: 0 });
+        }
+        let rules = std::iter::from_fn(|| worklist.pop());
+        rules.map(RuleId::index).collect()
+    };
+    assert_eq!(rules(WeakenOrder::Tree), [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(rules(WeakenOrder::Deps), [4, 5, 6, 1, 2, 3, 0]);
+    assert_eq!(rules(WeakenOrder::DepsQueue), [4, 5, 6, 1, 2, 3, 0]);
+
+    // Rules 1 and 3 are of the same component, 4 is of an earlier one, and 0 of a later one.
+    let graph = RuleGraph::new(&chcs, WeakenOrder::DepsQueue);
     let mut worklist = Worklist::new(chcs.rules().len());
-    for r in chcs.rules().indices() {
-        worklist.push(r, graph.priority[r]);
+    for (r, time) in [(0, 0), (1, 2), (3, 1), (4, 3)] {
+        let r = RuleId::new(r);
+        let rank = graph.rank[r];
+        worklist.push(r, Priority { rank, time });
     }
     let order = std::iter::from_fn(|| worklist.pop());
-    let order: Vec<usize> = order.map(RuleId::index).collect();
-    assert_eq!(order, [4, 6, 1, 2, 3, 0, 5]);
+    assert_eq!(order.map(RuleId::index).collect::<Vec<_>>(), [4, 3, 1, 0]);
 }
 
 /// A head of a cut kvar that assumes a bot kvar isn't live once pruned, so it gives no rule: `k1` has no heads, so

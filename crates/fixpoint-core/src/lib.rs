@@ -46,7 +46,7 @@ pub use dep::Dep;
 pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, Cube, acyclic_solution};
 pub use encode::{Encoder, Env};
-pub use fix::{Assignment, CandId, solve};
+pub use fix::{Assignment, CandId, WeakenOrder, solve};
 pub use lower::ChcSystem;
 pub use partition::Partition;
 pub use qual::{Candidate, QualId, Qualifier, Quals, Subst, candidates};

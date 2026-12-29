@@ -109,17 +109,20 @@ fn timings() {
     assert_eq!(off, (0, "safe\n".into()));
 }
 
-/// Turning the optimizations off doesn't change the output for any file of the suite.
+/// Turning the optimizations off, or weakening in another order, doesn't change the output for any file of the suite.
 #[test]
 fn optimizations() {
     let off = [
         "--opt-keep-insts=off",
         "--opt-keep-hyps=off",
         "--opt-batch-checks=off",
+        "--opt-weaken-order=tree",
     ];
     for file in common::test_files() {
         let expected = fixpoint(&[&file]);
         let args = [&off[..], &[&file]].concat();
+        assert_eq!(fixpoint(&args), expected, "{file}");
+        let args = ["--opt-weaken-order=deps", &file];
         assert_eq!(fixpoint(&args), expected, "{file}");
     }
 }

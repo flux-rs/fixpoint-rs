@@ -1,35 +1,33 @@
-//! Strongly connected components of graphs on kvars.
+//! Strongly connected components of graphs.
 
-use fixpoint_data_structures::IndexVec;
+use fixpoint_data_structures::{Idx, IndexVec};
 
-use crate::KVarId;
-
-/// Tarjan's strongly connected components, iterative, of a graph on kvars restricted to a set of kvars.
+/// Tarjan's strongly connected components, iterative, of a graph restricted to a set of its nodes.
 ///
-/// The tables are indexed by kvar and reused from one set to the next without being cleared, so that a search costs
-/// as much as its set rather than all the kvars. Each search is a *round*, numbered by `round`. The invariant:
+/// The tables are indexed by node and reused from one set to the next without being cleared, so that a search costs
+/// as much as its set rather than all the nodes. Each search is a *round*, numbered by `round`. The invariant:
 ///
 /// - `k` is in the set being searched iff `member[k] == round`, and has been visited by this search iff
 ///   `visited[k] == round`. Entries left by earlier rounds are smaller, so they read as "not in the set" and "not
 ///   visited".
 /// - `index[k]` and `low[k]` are meaningful only if `visited[k] == round`: they may hold anything from an earlier
 ///   round. So `visited` must be checked before either is read; [`visit`](Scc::visit) sets both.
-pub(crate) struct Scc {
-    /// The round of the set each kvar was last in.
-    member: IndexVec<KVarId, u32>,
+pub(crate) struct Scc<I: Idx> {
+    /// The round of the set each node was last in.
+    member: IndexVec<I, u32>,
     /// The number of the current search.
     round: u32,
     /// If visited in this round: its DFS number while it is on the stack, `u32::MAX` once it is in a component.
-    index: IndexVec<KVarId, u32>,
-    /// If visited in this round: the smallest DFS number reachable from it through the kvars on the stack.
-    low: IndexVec<KVarId, u32>,
-    /// The round in which each kvar was last visited.
-    visited: IndexVec<KVarId, u32>,
+    index: IndexVec<I, u32>,
+    /// If visited in this round: the smallest DFS number reachable from it through the nodes on the stack.
+    low: IndexVec<I, u32>,
+    /// The round in which each node was last visited.
+    visited: IndexVec<I, u32>,
 }
 
-impl Scc {
-    /// Returns the tables for a graph on `n` kvars.
-    pub(crate) fn new(n: usize) -> Scc {
+impl<I: Idx> Scc<I> {
+    /// Returns the tables for a graph on `n` nodes.
+    pub(crate) fn new(n: usize) -> Scc<I> {
         Scc {
             member: IndexVec::from_elem_n(0, n),
             round: 0,
@@ -43,9 +41,9 @@ impl Scc {
     /// A component comes after every component it has an edge to.
     pub(crate) fn components<'s>(
         &mut self,
-        succs: impl Fn(KVarId) -> &'s [KVarId],
-        set: &[KVarId],
-    ) -> Vec<Vec<KVarId>> {
+        succs: impl Fn(I) -> &'s [I],
+        set: &[I],
+    ) -> Vec<Vec<I>> {
         self.round += 1;
         let round = self.round;
         for &k in set {
@@ -54,8 +52,8 @@ impl Scc {
         let mut comps = Vec::new();
         let mut next = 0;
         let mut stack = Vec::new();
-        // The DFS: a kvar and how many of its successors have been looked at.
-        let mut dfs: Vec<(KVarId, usize)> = Vec::new();
+        // The DFS: a node and how many of its successors have been looked at.
+        let mut dfs: Vec<(I, usize)> = Vec::new();
         for &root in set {
             if self.visited[root] == round {
                 continue;
@@ -92,7 +90,7 @@ impl Scc {
                             break;
                         }
                     }
-                    comp.sort_unstable();
+                    comp.sort_unstable_by_key(|k| k.index());
                     comps.push(comp);
                 }
             }
@@ -100,7 +98,7 @@ impl Scc {
         comps
     }
 
-    fn visit(&mut self, k: KVarId, next: &mut u32, stack: &mut Vec<KVarId>) {
+    fn visit(&mut self, k: I, next: &mut u32, stack: &mut Vec<I>) {
         self.visited[k] = self.round;
         self.index[k] = *next;
         self.low[k] = *next;

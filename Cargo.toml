@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# Not `xtask`: its dependencies turn on features of the others', which would build them again.
+default-members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"

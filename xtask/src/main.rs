@@ -1,9 +1,9 @@
 //! `cargo x z3` (or `cargo x cvc5`) downloads the library the z3 (or cvc5) bindings link into `solvers/z3` (or
 //! `solvers/cvc5`), unless it is already there.
 //!
-//! `cargo x <build|check|test|clippy> [-- args..]` downloads both, then runs `cargo <command> --workspace [args..]`
-//! from the workspace root, with both bindings. Arguments for cargo go after `--`, e.g.
-//! `cargo x test -- -p fixpoint-smt`.
+//! `cargo x <build|check|test|clippy> [-- args..]` downloads both, then runs `cargo <command> [args..]` from the
+//! workspace root, with both bindings. `check` and `clippy` also cover this crate. Arguments for cargo go after
+//! `--`, e.g. `cargo x test -- -p fixpoint-smt`.
 //!
 //! `cargo x run [file] [-- args..]` does the same for `cargo run -p fixpoint-cli`, running `fixpoint [args..] [file]`,
 //! e.g. `cargo x run tests/horn/pos/mod00.smt2 -- --api`. Without a file, `fixpoint` reads the task from stdin.
@@ -119,7 +119,8 @@ fn main() -> Result<()> {
 
     let mut cargo = Command::new("cargo");
     cargo.current_dir(root).arg(command);
-    if command != "run" {
+    // `build` and `test` leave out this crate, as `run` does, so that they share what they build.
+    if matches!(command, "check" | "clippy") {
         cargo.arg("--workspace");
     }
     if !features.is_empty() {

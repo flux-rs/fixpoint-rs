@@ -18,6 +18,7 @@ mod process;
 mod solver;
 #[cfg(test)]
 mod test_util;
+mod watchdog;
 #[cfg(feature = "z3-api")]
 #[allow(unsafe_code)]
 mod z3;
@@ -104,14 +105,9 @@ pub enum Error {
         /// Its message.
         message: String,
     },
-    /// A solver process didn't answer in time, and was killed.
-    #[error("{solver} gave no answer within {after:?}")]
-    Timeout {
-        /// The solver.
-        solver: &'static str,
-        /// How long it was waited for.
-        after: std::time::Duration,
-    },
+    /// The solver was stopped, as it reached its time limit ([`Solver::set_time_limit`]).
+    #[error("the time limit of {0:?} was reached")]
+    Timeout(std::time::Duration),
     /// A solver process answered something unexpected.
     #[error("unexpected answer from {solver}: `{answer}`")]
     Answer {

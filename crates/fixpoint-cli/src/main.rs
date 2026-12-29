@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Parser, ValueEnum};
-use fixpoint_core::verify;
+use fixpoint_core::{Config, verify};
 use fixpoint_data_structures::Idx;
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{ArenaEncoder, EncodeError, Task};
@@ -34,6 +34,9 @@ struct Args {
     /// How long the solver may take on a query, in seconds. A head it can't decide in time doesn't hold.
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
+    /// How long solving may take in all, in seconds. When it is reached, the solver is stopped, which is an error.
+    #[arg(long, value_name = "SECONDS")]
+    time_limit: Option<u64>,
     /// Whether the kvars that aren't cut are eliminated.
     #[arg(long, value_name = "true|false", value_parser = task_option(":eliminate-non-cut"))]
     eliminate_non_cut: Option<TaskOption>,
@@ -144,6 +147,10 @@ fn run(args: Args) -> Result<bool> {
     }
     let timeout = args.timeout.map(Duration::from_secs);
     let seed = task.options.random_seed;
+    let config = Config {
+        time_limit: args.time_limit.map(Duration::from_secs),
+        ..task.options.config()
+    };
     let start = timer("start-solver");
     let failed = match (args.solver, args.api) {
         (solver, false) => {
@@ -151,26 +158,26 @@ fn run(args: Args) -> Result<bool> {
                 SolverName::Z3 => Dialect::Z3,
                 SolverName::Cvc5 => Dialect::Cvc5,
             };
-            let config = ProcessConfig {
+            let process = ProcessConfig {
                 path: args.solver_path,
                 timeout,
                 seed,
                 transcript: args.transcript,
                 ..ProcessConfig::new(dialect)
             };
-            start_process(&config)
+            start_process(&process)
                 .map_err(EncodeError::from)
-                .and_then(|s| verify_and_stop(&task, start, s))
+                .and_then(|s| verify_and_stop(&task, &config, start, s))
         }
         #[cfg(feature = "z3-api")]
         (SolverName::Z3, true) => fixpoint_smt::Z3Cx::with(|cx| {
             let s = fixpoint_smt::Z3Solver::new(cx, timeout, seed)?;
-            verify_and_stop(&task, start, s)
+            verify_and_stop(&task, &config, start, s)
         }),
         #[cfg(feature = "cvc5-api")]
         (SolverName::Cvc5, true) => fixpoint_smt::Cvc5Cx::with(|cx| {
             let s = fixpoint_smt::Cvc5Solver::new(cx, timeout, seed)?;
-            verify_and_stop(&task, start, s)
+            verify_and_stop(&task, &config, start, s)
         }),
         #[allow(unreachable_patterns)]
         (solver, true) => {
@@ -208,22 +215,27 @@ fn start_process(config: &ProcessConfig) -> Result<ProcessSolver, fixpoint_smt::
     Ok(solver)
 }
 
-/// Solves `task` in `solver`, which has nothing declared yet, with [`verify_task`], then stops `solver`. `start`
+/// Solves `task` as `config` says in `solver`, which has nothing declared yet, with [`verify_task`], then stops `solver`. `start`
 /// times the solver's start, and ends here.
 fn verify_and_stop<S: Solver>(
     task: &Task,
+    config: &Config,
     start: Timer,
     mut solver: S,
 ) -> Result<Vec<String>, EncodeError> {
     drop(start);
-    let failed = verify_task(task, &mut solver);
+    let failed = verify_task(task, config, &mut solver);
     time_it("stop-solver", || drop(solver));
     failed
 }
 
-/// Solves `task` in `solver`, which has nothing declared yet. Returns how each head that doesn't hold is named: by its
+/// Solves `task` as `config` says in `solver`, which has nothing declared yet. Returns how each head that doesn't hold is named: by its
 /// tag, or by its position among the heads if it has none.
-fn verify_task<S: Solver>(task: &Task, solver: &mut S) -> Result<Vec<String>, EncodeError> {
+fn verify_task<S: Solver>(
+    task: &Task,
+    config: &Config,
+    solver: &mut S,
+) -> Result<Vec<String>, EncodeError> {
     let (mut encoder, assertions) = ArenaEncoder::new(task, solver.cx())?;
     for a in assertions {
         solver.assert(a)?;
@@ -233,7 +245,7 @@ fn verify_task<S: Solver>(task: &Task, solver: &mut S) -> Result<Vec<String>, En
         &task.arena,
         c,
         &task.qualifiers,
-        &task.options.config(),
+        config,
         solver,
         &mut encoder,
     )?;

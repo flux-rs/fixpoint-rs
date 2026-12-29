@@ -12,18 +12,17 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::solver::{SatResult, Scopes, Solver, millis};
+use crate::watchdog::Watchdog;
 use crate::{Error, Names, Result, TermArena, TermId};
 
-/// How long after its own timeout a solver may take to answer before it is killed.
-const GRACE: Duration = Duration::from_secs(1);
-
 /// How many bytes of a batch of checks are sent before reading their answers. It is less than what a pipe holds, so
-/// that a solver that hangs doesn't block us while we send, where no deadline applies.
+/// that sending them doesn't wait for the solver to read.
 const BATCH: usize = 1 << 15;
 
 /// How much of a solver's stderr is kept, from the end, for the error when it exits.
@@ -95,8 +94,8 @@ pub struct ProcessConfig {
     pub dialect: Dialect,
     /// Its binary; by default, the dialect's name, looked up in `PATH`.
     pub path: Option<PathBuf>,
-    /// The solver gives up on a check after this long, and answers `unknown`. If no answer arrives a second after
-    /// that, the process is killed and the call fails with [`Error::Timeout`].
+    /// The solver gives up on a check after this long, and answers `unknown`. Nothing enforces it if the solver doesn't:
+    /// that is what [`Solver::set_time_limit`] is for.
     pub timeout: Option<Duration>,
     /// The seed of the solver's random choices; by default, the solver's own.
     pub seed: Option<u32>,
@@ -127,7 +126,7 @@ pub struct ProcessSolver {
     /// Commands not sent yet.
     buf: Vec<u8>,
     process: Process,
-    timeout: Option<Duration>,
+    time_limit: Option<Watchdog>,
     transcript: Option<BufWriter<File>>,
     failed: bool,
 }
@@ -157,7 +156,7 @@ impl ProcessSolver {
                 .preamble(config.timeout, config.seed)
                 .into_bytes(),
             process,
-            timeout: config.timeout,
+            time_limit: None,
             transcript: transcript.map(BufWriter::new),
             failed: false,
         })
@@ -177,9 +176,15 @@ impl ProcessSolver {
         if self.failed {
             return Err(Error::Failed(self.process.solver));
         }
-        let r = f(self);
+        let r = self.in_time().and_then(|()| f(self));
         self.failed = r.is_err();
-        r
+        // A solver killed for its time limit fails in other ways too, e.g. it exits.
+        r.map_err(|e| self.in_time().err().unwrap_or(e))
+    }
+
+    /// An error if the time limit was reached.
+    fn in_time(&self) -> Result<()> {
+        self.time_limit.as_ref().map_or(Ok(()), Watchdog::check)
     }
 
     /// Buffers the declarations not sent yet.
@@ -220,11 +225,9 @@ impl ProcessSolver {
 
     /// Reads the next answer: its text and its tokens.
     fn read_answer(&mut self) -> Result<(String, Vec<Token>)> {
-        let deadline = self.timeout.map(|t| t + GRACE);
-        let start = Instant::now();
         let mut text = String::new();
         loop {
-            let line = self.process.line(deadline.map(|d| (start + d, d)))?;
+            let line = self.process.line()?;
             if let Some(t) = &mut self.transcript {
                 writeln!(t, "; {line}")?;
                 t.flush()?;
@@ -269,14 +272,31 @@ impl ProcessSolver {
     }
 }
 
+/// What can happen while an answer is waited for.
+enum Event {
+    /// The process wrote a line to its stdout.
+    Line(String),
+    /// The process closed its stdout.
+    Closed,
+    /// The time limit was reached, and the process was killed. Its stdout may stay open, if it started other processes.
+    Killed,
+}
+
+/// Locks `child`. Nothing that could be left half done runs with the lock held, so a poisoned one is fine.
+fn lock(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
+    child.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A solver process: its stdin, its stdout as lines, read on a thread, and the end of its stderr, drained on
 /// another. It is killed when dropped.
 struct Process {
     solver: &'static str,
-    child: Child,
+    /// Shared with the watchdog, which kills it.
+    child: Arc<Mutex<Child>>,
     stdin: ChildStdin,
-    /// Closed when the process closes its stdout.
-    lines: Receiver<String>,
+    /// What the threads tell us, and where they send it.
+    events: Receiver<Event>,
+    sender: Sender<Event>,
     /// Returns the end of stderr.
     stderr: Option<JoinHandle<Vec<u8>>>,
 }
@@ -292,20 +312,23 @@ impl Process {
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
-        let (tx, lines) = mpsc::channel();
+        let (sender, events) = mpsc::channel();
+        let tx = sender.clone();
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
+                if tx.send(Event::Line(line)).is_err() {
+                    return;
                 }
             }
+            let _ = tx.send(Event::Closed);
         });
         let stderr = Some(thread::spawn(move || drain(stderr)));
         Ok(Process {
             solver,
-            child,
+            child: Arc::new(Mutex::new(child)),
             stdin,
-            lines,
+            events,
+            sender,
             stderr,
         })
     }
@@ -319,41 +342,40 @@ impl Process {
             .is_err()
         {
             // The process has probably exited; reading reports why.
-            let _ = self.child.kill();
+            let _ = lock(&self.child).kill();
         }
     }
 
-    /// The next line of stdout, before `deadline` (with how long that was); killed after it.
-    fn line(&mut self, deadline: Option<(Instant, Duration)>) -> Result<String> {
-        let line = match deadline {
-            Some((at, _)) => self
-                .lines
-                .recv_timeout(at.saturating_duration_since(Instant::now())),
-            None => self
-                .lines
-                .recv()
-                .map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        match (line, deadline) {
-            (Ok(line), _) => Ok(line),
-            (Err(RecvTimeoutError::Timeout), Some((_, after))) => {
-                let _ = self.child.kill();
-                Err(Error::Timeout {
-                    solver: self.solver,
-                    after,
-                })
+    /// Starts a watchdog that kills the process after `limit`.
+    fn kill_after(&self, limit: Duration) -> Watchdog {
+        let child = Arc::clone(&self.child);
+        let mut sender = Some(self.sender.clone());
+        Watchdog::start(limit, move || {
+            if let Some(sender) = sender.take() {
+                let _ = lock(&child).kill();
+                let _ = sender.send(Event::Killed);
             }
-            (Err(_), _) => Err(self.exited()),
+        })
+    }
+
+    /// The next line of stdout.
+    fn line(&mut self) -> Result<String> {
+        match self.events.recv() {
+            Ok(Event::Line(line)) => Ok(line),
+            Ok(Event::Closed) => Err(self.exited()),
+            // `ProcessSolver::run` reports the time limit instead. We hold a sender, so the channel is never closed.
+            Ok(Event::Killed) | Err(_) => Err(Error::Failed(self.solver)),
         }
     }
 
     /// The error for a process that closed its stdout, after it is reaped.
     fn exited(&mut self) -> Error {
-        let _ = self.child.kill();
-        let status = self
-            .child
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let status = child
             .wait()
             .map_or_else(|e| e.to_string(), |s| s.to_string());
+        drop(child);
         let stderr = self
             .stderr
             .take()
@@ -369,13 +391,19 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
 impl Solver for ProcessSolver {
     type Cx = TermArena;
+
+    fn set_time_limit(&mut self, limit: Option<Duration>) -> Result<()> {
+        self.time_limit = limit.map(|l| self.process.kill_after(l));
+        Ok(())
+    }
 
     fn cx(&mut self) -> &mut TermArena {
         &mut self.arena
@@ -511,7 +539,10 @@ mod tests {
 
     use super::*;
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver, hard, process};
+    use crate::test_util::{
+        answers, assert_problem, check_limit_in_check, check_limit_lifted, check_limit_when_idle,
+        check_problem, check_solver, hard, process,
+    };
     use crate::{Lit, SmtContext};
 
     const DIALECTS: [Dialect; 2] = [Dialect::Z3, Dialect::Cvc5];
@@ -555,6 +586,16 @@ mod tests {
             let mut s = ProcessSolver::new(&config).unwrap();
             let t = hard(s.cx()).unwrap();
             assert_eq!(s.check_assuming(&[t]).unwrap(), SatResult::Unknown, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn time_limit() {
+        for d in DIALECTS {
+            let new = || ProcessSolver::new(&ProcessConfig::new(d)).unwrap();
+            check_limit_in_check(&mut new());
+            check_limit_when_idle(&mut new());
+            check_limit_lifted(&mut new());
         }
     }
 
@@ -606,7 +647,7 @@ mod tests {
         for d in DIALECTS {
             let mut s = process(d);
             assert_eq!(s.check().unwrap(), SatResult::Sat);
-            s.process.child.kill().unwrap();
+            lock(&s.process.child).kill().unwrap();
             let e = s.check().unwrap_err();
             assert!(matches!(e, Error::Exited { .. }), "{d:?}: {e}");
             assert!(e.to_string().contains("signal: 9"), "{e}");
@@ -628,10 +669,9 @@ mod tests {
         path
     }
 
-    fn fake(name: &str, body: &str, timeout: Option<Duration>) -> ProcessSolver {
+    fn fake(name: &str, body: &str) -> ProcessSolver {
         let config = ProcessConfig {
             path: Some(fake_solver(name, body)),
-            timeout,
             ..ProcessConfig::new(Dialect::Z3)
         };
         loop {
@@ -646,39 +686,55 @@ mod tests {
 
     #[test]
     fn exits_with_stderr() {
-        let mut s = fake("exits", "echo oops >&2; exit 3", None);
+        let mut s = fake("exits", "echo oops >&2; exit 3");
         let e = s.check().unwrap_err().to_string();
         assert_eq!(e, r#"z3 exited (exit status: 3); stderr: "oops""#);
     }
 
-    /// A solver that doesn't answer a second after its timeout is killed.
+    /// A limit of 50ms, which `s` reaches in `f`.
+    fn reaches_limit<T: std::fmt::Debug>(
+        s: &mut ProcessSolver,
+        f: impl FnOnce(&mut ProcessSolver) -> Result<T>,
+    ) {
+        let limit = Duration::from_millis(50);
+        s.set_time_limit(Some(limit)).unwrap();
+        let e = f(s).unwrap_err();
+        assert!(matches!(e, Error::Timeout(l) if l == limit), "{e}");
+        assert!(matches!(s.check(), Err(Error::Failed(_))));
+    }
+
+    /// A solver that doesn't answer is killed at the time limit.
     #[test]
     fn hangs() {
-        let mut s = fake("hangs", "exec sleep 100", Some(Duration::from_millis(10)));
-        let e = s.check().unwrap_err();
-        assert!(matches!(e, Error::Timeout { .. }), "{e}");
+        let mut s = fake("hangs", "exec sleep 100");
+        reaches_limit(&mut s, |s| s.check());
         assert_eq!(
-            s.process.child.wait().unwrap().to_string(),
+            lock(&s.process.child).wait().unwrap().to_string(),
             "signal: 9 (SIGKILL)"
         );
     }
 
-    /// So is one that doesn't read a batch of checks larger than what a pipe holds.
+    /// So is one that doesn't read what is sent, which is more than what a pipe holds.
     #[test]
-    fn hangs_in_batch() {
-        let mut s = fake(
-            "hangs-in-batch",
-            "exec sleep 100",
-            Some(Duration::from_millis(10)),
-        );
+    fn hangs_in_send() {
+        let mut s = fake("hangs-in-send", "exec sleep 100");
         let t = s.cx().lit(Lit::bool(true)).unwrap();
-        let e = s.check_assuming_batch(&[t; 10_000]).unwrap_err();
-        assert!(matches!(e, Error::Timeout { .. }), "{e}");
+        (0..20_000).for_each(|_| s.assert(t).unwrap());
+        reaches_limit(&mut s, |s| s.check());
+    }
+
+    /// We don't wait for a process the solver started, which keeps its stdout open.
+    #[test]
+    fn hangs_in_child() {
+        let mut s = fake("hangs-in-child", "sleep 5; exit 0");
+        let start = std::time::Instant::now();
+        reaches_limit(&mut s, |s| s.check());
+        assert!(start.elapsed() < Duration::from_secs(4));
     }
 
     #[test]
     fn unexpected_answer() {
-        let mut s = fake("garbage", "echo '(sat)'; exec sleep 100", None);
+        let mut s = fake("garbage", "echo '(sat)'; exec sleep 100");
         let e = s.check().unwrap_err().to_string();
         assert_eq!(e, "unexpected answer from z3: `(sat)\n`");
     }

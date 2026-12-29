@@ -2,6 +2,8 @@
 //! lower the constraint to solver terms with the acyclic ones eliminated, solve the others by predicate abstraction, and
 //! check the queries.
 
+use std::time::Duration;
+
 use fixpoint_smt::Solver;
 
 use crate::encode::Encoder;
@@ -20,6 +22,9 @@ pub struct Config {
     pub higher_order_qualifiers: bool,
     /// Whether what can't matter to the concrete heads is pruned ([`Dep::prune`]): neither solved nor checked.
     pub prune_dead: bool,
+    /// How long [`verify`] may take. When it is reached, the solver is stopped, and [`verify`] fails with
+    /// [`fixpoint_smt::Error::Timeout`]; see [`Solver::set_time_limit`] for how reliable that is.
+    pub time_limit: Option<Duration>,
 }
 
 impl Default for Config {
@@ -29,6 +34,7 @@ impl Default for Config {
             padding: Padding::Scope,
             higher_order_qualifiers: false,
             prune_dead: true,
+            time_limit: None,
         }
     }
 }
@@ -52,8 +58,30 @@ impl<L: Lang> Outcome<L> {
 /// Solves the kvars of `cstr` as `config` says, with candidates made from `quals`, and checks its concrete heads,
 /// in `solver`.
 ///
-/// `solver` must have what `encoder` needs declared and the axioms asserted, with no scope open.
+/// `solver` must have what `encoder` needs declared and the axioms asserted, with no scope open. If `config` has a time
+/// limit, it replaces the one of `solver`, and is lifted at the end.
 pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
+    lang: &L,
+    cstr: &Constraint<L>,
+    quals: &[L::Qual],
+    config: &Config,
+    solver: &mut S,
+    encoder: &mut T,
+) -> Result<Outcome<L>, T::Error> {
+    if config.time_limit.is_none() {
+        return run(lang, cstr, quals, config, solver, encoder);
+    }
+    solver.set_time_limit(config.time_limit)?;
+    let outcome = run(lang, cstr, quals, config, solver, encoder);
+    // Even if it failed: the caller may go on with the solver.
+    let lifted = solver.set_time_limit(None);
+    let outcome = outcome?;
+    lifted?;
+    Ok(outcome)
+}
+
+/// Does what [`verify`] does, but for the time limit.
+fn run<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     lang: &L,
     cstr: &Constraint<L>,
     quals: &[L::Qual],

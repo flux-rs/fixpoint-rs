@@ -4,7 +4,7 @@
 
 pub(crate) mod random;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{
     DataCtorDef, DatatypeDef, Dialect, Error, FieldSort, Lit, Names, Op, ProcessConfig,
@@ -468,6 +468,44 @@ pub(crate) fn check_solver<S: Solver>(s: &mut S) {
     assert_eq!(s.check_assuming_batch(&[]).unwrap(), []);
     s.pop().unwrap();
     assert!(matches!(s.pop(), Err(Error::NoScope)));
+}
+
+/// The limit of the tests of [`Solver::set_time_limit`].
+const TIME_LIMIT: Duration = Duration::from_millis(100);
+
+/// Asserts that `r` failed because [`TIME_LIMIT`] was reached.
+fn assert_limit_reached(r: Result<SatResult>) {
+    assert!(
+        matches!(r, Err(Error::Timeout(TIME_LIMIT))),
+        "expected a timeout: {r:?}"
+    );
+}
+
+/// The time limit is reached during a check, which is stopped. `s` must be new, without a timeout.
+pub(crate) fn check_limit_in_check<S: Solver>(s: &mut S) {
+    let t = hard(s.cx()).unwrap();
+    s.set_time_limit(Some(TIME_LIMIT)).unwrap();
+    let start = Instant::now();
+    assert_limit_reached(s.check_assuming(&[t]));
+    let elapsed = start.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+/// The time limit is reached while `s`, which must be new, does nothing. The next check fails, though it is easy.
+pub(crate) fn check_limit_when_idle<S: Solver>(s: &mut S) {
+    s.set_time_limit(Some(TIME_LIMIT)).unwrap();
+    std::thread::sleep(TIME_LIMIT * 2);
+    assert_limit_reached(s.check());
+}
+
+/// The time limit is lifted, or replaced by a later one, before it is reached.
+pub(crate) fn check_limit_lifted<S: Solver>(s: &mut S) {
+    for limit in [None, Some(Duration::from_secs(1000))] {
+        s.set_time_limit(Some(TIME_LIMIT)).unwrap();
+        s.set_time_limit(limit).unwrap();
+        std::thread::sleep(TIME_LIMIT * 2);
+        assert_eq!(s.check().unwrap(), SatResult::Sat);
+    }
 }
 
 /// `x^3 + y^3 = z^3` over positive integers: no solver decides it.

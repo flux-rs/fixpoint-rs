@@ -92,6 +92,31 @@ fn errors() {
     );
 }
 
+/// `--time-limit` stops solving as a whole with an error, unlike `--timeout`, with which a query that takes too long
+/// doesn't hold.
+#[test]
+fn time_limit() {
+    let task = b"(constraint
+      (forall ((x Int)) (=> ((< 0 x)) (forall ((y Int)) (=> ((< 0 y)) (forall ((z Int)) (=> ((< 0 z))
+        ((not (= (+ (* x (* x x)) (* y (* y y))) (* z (* z z))))))))))))";
+    let mut runs = vec![vec!["--solver", "z3"], vec!["--solver", "cvc5"]];
+    if cfg!(feature = "z3-api") {
+        runs.push(vec!["--solver", "z3", "--api"]);
+    }
+    if cfg!(feature = "cvc5-api") {
+        runs.push(vec!["--solver", "cvc5", "--api"]);
+    }
+    for args in runs {
+        let (code, out) = fixpoint_stdin(&[&args[..], &["--time-limit", "1"]].concat(), task);
+        let msg = "fixpoint: the time limit of 1s was reached\n";
+        assert_eq!((code, out.as_str()), (2, msg), "{args:?}");
+        let (code, out) = fixpoint_stdin(&[&args[..], &["--timeout", "1"]].concat(), task);
+        assert_eq!((code, out.as_str()), (1, "unsafe\n  head 0\n"), "{args:?}");
+    }
+    let args = ["--time-limit", "1000", "pos/icfp17-ex1.smt2"];
+    assert_eq!(fixpoint(&args), (0, "safe\n".into()));
+}
+
 /// `--api` runs a solver through its API, if it is built in.
 #[test]
 fn api() {

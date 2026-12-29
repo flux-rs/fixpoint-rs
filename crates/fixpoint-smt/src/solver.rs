@@ -28,6 +28,17 @@ pub trait Solver {
     /// The context terms are built in.
     type Cx: SmtContext;
 
+    /// Limits the time everything from now on may take, or lifts the limit with `None`. Once it is reached, the solver is
+    /// stopped, even in the middle of a check, and the call that was running or the next one fails with
+    /// [`Error::Timeout`]. The solver is unusable after that.
+    ///
+    /// A solver process is killed. A solver run through its API can only be asked to stop, which it does the next time it
+    /// looks: usually within milliseconds, but nothing can stop one that is stuck.
+    ///
+    /// This isn't the timeout of a check, which the solver is made with: a check that reaches that one is
+    /// [`SatResult::Unknown`], and the solver goes on.
+    fn set_time_limit(&mut self, limit: Option<Duration>) -> Result<()>;
+
     /// The context, to build terms and declarations.
     fn cx(&mut self) -> &mut Self::Cx;
     /// Opens a scope.

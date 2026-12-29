@@ -643,7 +643,10 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::test_util::random::{self, Gen, check_random};
-    use crate::test_util::{answers, assert_problem, check_problem, check_solver, hard};
+    use crate::test_util::{
+        answers, assert_problem, check_limit_in_check, check_limit_lifted, check_limit_when_idle,
+        check_problem, check_solver, hard,
+    };
     use crate::{Dialect, SatResult, Solver};
 
     /// Runs `f` on a new solver, with a timeout of 2s per check.
@@ -678,6 +681,13 @@ mod tests {
     #[test]
     fn solver() {
         with_solver(|s| check_solver(s));
+    }
+
+    #[test]
+    fn time_limit() {
+        Cvc5Cx::with(|a| check_limit_in_check(&mut Cvc5Solver::new(a, None, None).unwrap()));
+        Cvc5Cx::with(|a| check_limit_when_idle(&mut Cvc5Solver::new(a, None, None).unwrap()));
+        Cvc5Cx::with(|a| check_limit_lifted(&mut Cvc5Solver::new(a, None, None).unwrap()));
     }
 
     /// The solver accepts a seed.

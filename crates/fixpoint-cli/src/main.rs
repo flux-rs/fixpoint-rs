@@ -91,6 +91,12 @@ struct Args {
     #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off, action = ArgAction::Set)]
     #[arg(default_value = "on", default_missing_value = "on", help_heading = OPTIMIZATIONS)]
     opt_keep_insts: bool,
+    /// From one head to the next, assert only the hypotheses that change
+    ///
+    /// When off, it retracts every hypothesis after each head, and asserts all those of the next one.
+    #[arg(long, value_name = ON_OFF, num_args = 0..=1, require_equals = true, value_parser = on_off, action = ArgAction::Set)]
+    #[arg(default_value = "on", default_missing_value = "on", help_heading = OPTIMIZATIONS)]
+    opt_keep_hyps: bool,
     /// Send all the checks of a head, then wait for the answers
     ///
     /// When off, it sends one check at a time, and waits for its answer before sending the next. It makes no difference
@@ -224,6 +230,7 @@ fn run(args: Args) -> Result<bool> {
     }
     let config = Config {
         keep_insts: args.opt_keep_insts,
+        keep_hyps: args.opt_keep_hyps,
         ..task.options.config()
     };
     let seed = task.options.random_seed;

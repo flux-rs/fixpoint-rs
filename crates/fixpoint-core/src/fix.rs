@@ -28,7 +28,7 @@ use crate::encode::Encoder;
 use crate::lower::RuleId;
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
-use crate::{ChcSystem, KVarId, Lang, Quals};
+use crate::{ChcSystem, Config, KVarId, Lang, Quals};
 
 #[cfg(test)]
 mod tests;
@@ -120,20 +120,20 @@ impl<L: Lang> Assignment<L> {
 }
 
 /// Solves the kvars of `chcs` by predicate abstraction over the candidates made from its qualifiers, in `solver`.
-/// Returns the strongest assignment of them, of those made of candidates, under which every rule holds. Function-sorted
-/// arguments are used only if `higher_order` is set. A candidate that the solver can't decide is dropped.
+/// Returns the strongest assignment of them, of those made of candidates, under which every rule holds, as
+/// `config` says. A candidate that the solver can't decide is dropped.
 ///
 /// `solver` must be the one `chcs` was made in, with the axioms asserted and no scope open. Give the
 /// same `quals` to [`check`](crate::check), which uses the same instantiations.
 pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     lang: &L,
     chcs: &ChcSystem<'_, L, S::Cx>,
-    higher_order: bool,
+    config: &Config,
     solver: &mut S,
     quals: &mut Quals<'_, L, S::Cx, T>,
 ) -> Result<Assignment<L>, T::Error> {
     let _t = timer("solve");
-    let mut weakener = Weakener::new(lang, chcs, higher_order, quals);
+    let mut weakener = Weakener::new(lang, chcs, config, quals);
     weakener.iterate_to_fixpoint(solver)?;
     Ok(weakener.assignment)
 }
@@ -143,27 +143,29 @@ struct Weakener<'a, 'q, L: Lang, S: Solver, T> {
     chcs: &'a ChcSystem<'a, L, S::Cx>,
     assignment: Assignment<L>,
     quals: &'a mut Quals<'q, L, S::Cx, T>,
+    /// Whether the hypotheses that two rules share stay asserted from one to the next.
+    keep_hyps: bool,
 }
 
 impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T> {
-    /// A weakener of the strongest assignment of the kvars of `chcs`, whose candidates use function-sorted arguments only
-    /// if `higher_order` is set.
+    /// A weakener of the strongest assignment of the kvars of `chcs`, as `config` says.
     fn new(
         lang: &L,
         chcs: &'a ChcSystem<'a, L, S::Cx>,
-        higher_order: bool,
+        config: &Config,
         quals: &'a mut Quals<'q, L, S::Cx, T>,
     ) -> Self {
         Self {
             chcs,
-            assignment: Assignment::new(lang, chcs, higher_order),
+            assignment: Assignment::new(lang, chcs, config.higher_order_qualifiers),
             quals,
+            keep_hyps: config.keep_hyps,
         }
     }
 
     /// Weakens the assignment until every rule holds, in `solver`, which must have no scope open.
     fn iterate_to_fixpoint(&mut self, solver: &mut S) -> Result<(), T::Error> {
-        let mut cursor = Cursor::new(self.chcs, solver);
+        let mut cursor = Cursor::new(self.chcs, solver, self.keep_hyps);
         let rules = self.chcs.rules();
         let graph = RuleGraph::new(self.chcs);
         let mut worklist = Worklist::new(rules.len());

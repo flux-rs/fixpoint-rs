@@ -112,11 +112,40 @@ fn timings() {
 /// Turning the optimizations off doesn't change the output for any file of the suite.
 #[test]
 fn optimizations() {
-    let off = ["--opt-keep-insts=off", "--opt-batch-checks=off"];
+    let off = [
+        "--opt-keep-insts=off",
+        "--opt-keep-hyps=off",
+        "--opt-batch-checks=off",
+    ];
     for file in common::test_files() {
         let expected = fixpoint(&[&file]);
-        assert_eq!(fixpoint(&[off[0], off[1], &file]), expected, "{file}");
+        let args = [&off[..], &[&file]].concat();
+        assert_eq!(fixpoint(&args), expected, "{file}");
     }
+}
+
+/// With `--opt-keep-hyps=off`, a head has a single scope for all its hypotheses, and none if it has no hypotheses.
+#[test]
+fn one_scope() {
+    let task = b"(constraint (forall ((x Int)) (and
+        ((= x x))
+        (=> ((> x 0)) (=> ((> x 1)) (and ((> x 0)) ((> x 1))))))))";
+    let scopes = |keep: &str| {
+        let transcript = format!("{}/one_scope-{keep}.smt2", env!("CARGO_TARGET_TMPDIR"));
+        let keep = format!("--opt-keep-hyps={keep}");
+        let (code, out) = fixpoint_stdin(&[&keep, "--transcript", &transcript], task);
+        assert_eq!((code, out.as_str()), (0, "safe\n"));
+        let transcript = std::fs::read_to_string(transcript).unwrap();
+        let commands = transcript.lines().filter_map(|line| match line {
+            "(push 1)" => Some('+'),
+            "(pop 1)" => Some('-'),
+            _ if line.starts_with("(check-sat") => Some('?'),
+            _ => None,
+        });
+        commands.collect::<String>()
+    };
+    assert_eq!(scopes("on"), "?++??--");
+    assert_eq!(scopes("off"), "?+?-+?-");
 }
 
 /// cvc5 doesn't terminate on this file.

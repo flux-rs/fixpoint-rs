@@ -24,6 +24,9 @@ pub struct Config {
     /// Whether each instantiation of a qualifier is encoded only once ([`Quals`]), rather than on every use. It changes
     /// how long solving takes, but not the solution.
     pub keep_insts: bool,
+    /// Whether the hypotheses that a head shares with the one solved or checked before stay asserted, rather than being
+    /// asserted again. It changes how long solving takes, but not the solution.
+    pub keep_hyps: bool,
 }
 
 impl Default for Config {
@@ -34,6 +37,7 @@ impl Default for Config {
             higher_order_qualifiers: false,
             prune_dead: true,
             keep_insts: true,
+            keep_hyps: true,
         }
     }
 }
@@ -82,9 +86,8 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
         encoder,
         solver.cx(),
     )?;
-    let higher_order = config.higher_order_qualifiers;
     let mut quals = Quals::new(quals, encoder, config.keep_insts);
-    let assignment = solve(lang, &chcs, higher_order, solver, &mut quals)?;
-    let failed = check(&chcs, &assignment, solver, &mut quals)?;
+    let assignment = solve(lang, &chcs, config, solver, &mut quals)?;
+    let failed = check(&chcs, &assignment, config, solver, &mut quals)?;
     Ok(Outcome { assignment, failed })
 }

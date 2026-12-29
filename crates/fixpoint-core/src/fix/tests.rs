@@ -158,11 +158,11 @@ fn lower<'a>(
     cstr: &'a Constraint<S>,
     dep: &Dep,
     quals: &'a [Q],
-) -> ChcSystem<'a, S, TermArena> {
+) -> ChcTree<'a, S, TermArena> {
     let partition = Partition::new(cstr, dep, true);
     let scope = Scope::new(lang, cstr, dep, Padding::Scope);
     let mut cx = TermArena::new(Dialect::Z3);
-    ChcSystem::lower(
+    ChcTree::lower(
         lang, cstr, dep, &partition, &scope, quals, &mut True, &mut cx,
     )
     .unwrap()

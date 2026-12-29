@@ -6,7 +6,7 @@ use fixpoint_smt::Solver;
 
 use crate::encode::Encoder;
 use crate::{
-    Assignment, ChcSystem, Constraint, Dep, HeadId, Lang, Padding, Partition, Quals, Scope,
+    Assignment, ChcTree, Constraint, Dep, HeadId, Lang, Padding, Partition, Quals, Scope,
     WeakenOrder, check, solve,
 };
 
@@ -79,7 +79,7 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     }
     let partition = Partition::new(cstr, &dep, config.eliminate_non_cut);
     let scope = Scope::new(lang, cstr, &dep, config.padding);
-    let chcs = ChcSystem::lower(
+    let chcs = ChcTree::lower(
         lang,
         cstr,
         &dep,

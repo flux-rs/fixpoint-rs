@@ -17,7 +17,7 @@
 //!
 //! Nothing is copied or substituted: a solution borrows from the constraint. The variables of the `forall`s are
 //! distinct, so a cube can quantify them under their own names. Encoding a cube replaces the `exists`: each occurrence
-//! of the cube gets its own constants for those variables ([`ChcSystem`](crate::ChcSystem)), except for those that the
+//! of the cube gets its own constants for those variables ([`ChcTree`](crate::ChcTree)), except for those that the
 //! head's arguments fix. A guard that applies another kvar stays an application, so solutions refer to each other in
 //! the order of [`Partition::acyclic`](crate::Partition::acyclic), and their total size is linear in the constraint.
 

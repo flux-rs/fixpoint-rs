@@ -7,7 +7,7 @@
 //!
 //! The order in which rules are checked ([`WeakenOrder`]) changes how many times each is checked, but not the solution.
 //!
-//! The constraint comes as solver terms ([`ChcSystem`]): the weakener only fills the assignment into the hypotheses.
+//! The constraint comes as solver terms ([`ChcTree`]): the weakener only fills the assignment into the hypotheses.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -22,7 +22,7 @@ use crate::encode::Encoder;
 use crate::lower::{Clause, Rule, RuleId};
 use crate::qual::{self, Candidate};
 use crate::scc::Scc;
-use crate::{ChcSystem, Config, KVarId, Lang, Quals};
+use crate::{ChcTree, Config, KVarId, Lang, Quals};
 
 #[cfg(test)]
 mod tests;
@@ -69,7 +69,7 @@ impl<L: Lang> Assignment<L> {
     /// Function-sorted arguments are used only if `higher_order` is set.
     pub(crate) fn new<C: SmtContext>(
         lang: &L,
-        chcs: &ChcSystem<'_, L, C>,
+        chcs: &ChcTree<'_, L, C>,
         higher_order: bool,
     ) -> Self {
         let _t = timer("qualify");
@@ -130,7 +130,7 @@ impl<L: Lang> Assignment<L> {
 /// same `quals` to [`check`](crate::check), which uses the same instantiations.
 pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     lang: &L,
-    chcs: &ChcSystem<'_, L, S::Cx>,
+    chcs: &ChcTree<'_, L, S::Cx>,
     config: &Config,
     solver: &mut S,
     quals: &mut Quals<'_, L, S::Cx, T>,
@@ -143,7 +143,7 @@ pub fn solve<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
 
 /// Weakens the assignment of the kvars until every rule holds.
 struct Weakener<'a, 'q, L: Lang, S: Solver, T> {
-    chcs: &'a ChcSystem<'a, L, S::Cx>,
+    chcs: &'a ChcTree<'a, L, S::Cx>,
     assignment: Assignment<L>,
     quals: &'a mut Quals<'q, L, S::Cx, T>,
     config: &'a Config,
@@ -153,7 +153,7 @@ impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T>
     /// A weakener of the strongest assignment of the kvars of `chcs`, as `config` says.
     fn new(
         lang: &L,
-        chcs: &'a ChcSystem<'a, L, S::Cx>,
+        chcs: &'a ChcTree<'a, L, S::Cx>,
         config: &'a Config,
         quals: &'a mut Quals<'q, L, S::Cx, T>,
     ) -> Self {
@@ -268,7 +268,7 @@ struct RuleGraph {
 
 impl RuleGraph {
     /// Returns the graph of the rules of `chcs`, with the ranks that `order` gives them.
-    fn new<L: Lang, C: SmtContext>(chcs: &ChcSystem<'_, L, C>, order: WeakenOrder) -> RuleGraph {
+    fn new<L: Lang, C: SmtContext>(chcs: &ChcTree<'_, L, C>, order: WeakenOrder) -> RuleGraph {
         let n = chcs.kvars().len();
         let mut rules_assuming = IndexVec::from_elem_n(Vec::new(), n);
         for rule in chcs.rules() {

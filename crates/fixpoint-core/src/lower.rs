@@ -1,9 +1,4 @@
-//! Lowering a constraint to solver terms, once, before solving ([`ChcSystem`]).
-//!
-//! The walk over the constraint ([`LoweringCx`]) asks the client to encode each expression ([`Encoder`]), and unfolds
-//! the eliminated kvars into their cubes. The applications of the other kvars are left open, since they depend on the
-//! assignment. So solving encodes no expression: it only fills those in ([`HypKind::fill`]), with instantiated
-//! qualifiers ([`Quals`]).
+//! Lowering of constraints into a shape suitable for fixpoint solving ([`ChcTree`]).
 
 use derive_where::derive_where;
 use fixpoint_data_structures::{IndexVec, SetVec, newtype_index};
@@ -17,12 +12,12 @@ use crate::{
 };
 
 newtype_index! {
-    /// A body of a system of CHCs.
+    /// A body in the CHC tree.
     pub(crate) struct BodyId;
 }
 
 newtype_index! {
-    /// A rule of a system of CHCs, numbered in tree order.
+    /// A rule in the CHC tree, numbered in tree order.
     pub(crate) struct RuleId;
 }
 
@@ -31,28 +26,21 @@ newtype_index! {
     pub(crate) struct AppId;
 }
 
-/// The system of constrained Horn clauses (CHCs) that a constraint lowers to: its live part as solver terms, with the
-/// eliminated kvars unfolded. It is all that solving and checking need.
+/// A system of constrained Horn clauses (CHCs) represented as a nested tree of clauses with shared bodies lowered
+/// from a [constraint](`Constraint`).
 ///
-/// There is one clause for each live head, unless its kvar is eliminated. The clause is a *rule*, which derives a kvar,
-/// if the head applies a kvar, and a *query*, which must hold once the kvars are solved, if it is concrete. Its body
-/// has the guards on the path to the head, and clauses share the part of their bodies that they have in common.
+/// - Each binder of a live `forall` gets one global constant for the whole solve.
+/// - Non-cut kvars are unfolded into the disjunctin of its cubes
+/// - Each live head gives a clause (unless its kvar is eliminated): a *rule* if the head applies a kvar, a *query* if
+///   it is concrete.
+/// - The body of a clause has the guards on the path to its head, so clauses share the bodies of the implications above
+///   them.
+/// - Exists of unfolded non-cut kvars are skolemized
+/// - Expressions are encoded into the SMT backend's terms,
 ///
-/// Each binder of a live `forall` gets one constant for the whole solve, at the sort the encoder gives it
-/// ([`Encoder::sort`]). The variables of a constraint are distinct, so outside the binder's subtree no assertion in
-/// scope mentions its constant, which is then unconstrained.
-///
-/// An eliminated kvar is unfolded where it is used: into the disjunction of its cubes. The cubes are *skolemized*: each
-/// occurrence of a cube gets its own constants for the binders of its `exists`, rather than a quantifier. This is
-/// sound because kvars are unfolded only in hypotheses, which are asserted and never negated. Two occurrences never
-/// share constants, as `∃x. φ ∧ ∃x. ψ` doesn't imply `∃x. φ ∧ ψ`, but the constants of one occurrence are the same each
-/// time its guard is asserted. While a cube is lowered, its binders are bound to its constants, so a kvar used in the
-/// cube refers to them for the binders it shares. This is exponential on chains of kvars whose cubes use the previous
-/// one.
-///
-/// A binder that is itself an argument of the cube's head gets no constant. The cube equates it to the argument at the
-/// same position of the use, so it is *eliminated*: bound to the term of that argument, which makes the equality trivial.
-pub struct ChcSystem<'a, L: Lang, C: SmtContext> {
+/// This type is parametric on a [`Lang`] because qualifier matching needs to happen in the source language for
+/// solutions to remain well-typed.
+pub struct ChcTree<'a, L: Lang, C: SmtContext> {
     /// The bodies, each after the one it extends.
     bodies: IndexVec<BodyId, Body<C>>,
     /// The rules, in tree order.
@@ -78,7 +66,7 @@ struct Body<C: SmtContext> {
     kvars: Vec<KVarId>,
 }
 
-/// A clause that derives a kvar: its body implies `head`.
+/// A clause that has a kvar application in its head.
 struct RuleData {
     /// The body. `None` if there are no hypotheses.
     body: Option<BodyId>,
@@ -96,7 +84,7 @@ struct AppData<'a, L: Lang, C: SmtContext> {
     inst: &'a L::Inst,
 }
 
-/// A clause that must hold once the kvars are solved: its body implies `term`.
+/// A clause that has a concrete term in its head.
 struct QueryData<C: SmtContext> {
     /// The body. `None` if there are no hypotheses.
     body: Option<BodyId>,
@@ -108,19 +96,20 @@ struct QueryData<C: SmtContext> {
 
 /// A hypothesis, with the applications of kvars left to fill in ([`Hyp::fill`]): a guard, or a conjunct of a cube.
 ///
-/// Hypotheses are asserted and never negated, which is what lets [`ChcSystem`] skolemize the cubes in them.
+/// Hypotheses are asserted and never negated, which is what lets [`ChcTree`] skolemize the cubes in them.
 enum HypKind<C: SmtContext> {
     /// A hypothesis that applies no kvar, once the eliminated ones are unfolded.
     Term(C::Term),
     /// An application of a kvar.
     KVar(AppId),
-    /// The unfolded solution of an eliminated kvar, if it applies other kvars: the disjunction of its cubes, each the
-    /// conjunction of its guards and of the equalities for its head's arguments. A CHC has no disjunctions in its body,
-    /// so a clause with this hypothesis stands for several.
+    /// The unfolded solution of an eliminated kvar. This is a list of cubes, i.e., a disjunction of conjunctions.
+    ///
+    /// This may contain kvar atoms making it technically not a CHC, but this doesn't matter for fixpoint solving.
+    /// We can think of it as a compact way to represent the unfolded system.
     Or(Vec<Vec<Self>>),
 }
 
-impl<'a, L: Lang, C: SmtContext> ChcSystem<'a, L, C> {
+impl<'a, L: Lang, C: SmtContext> ChcTree<'a, L, C> {
     /// Lowers what is live in `cstr`, as `dep` says, declaring in `cx` the constants it needs. The kvars that
     /// aren't cut in `partition` are eliminated, with the scopes in `scope`. The candidates of the others are to be made
     /// from `quals`.
@@ -148,7 +137,7 @@ impl<'a, L: Lang, C: SmtContext> ChcSystem<'a, L, C> {
             env: Env::new(),
             encoder,
             cx,
-            chcs: ChcSystem {
+            chcs: ChcTree {
                 bodies: IndexVec::new(),
                 rules: IndexVec::new(),
                 queries: Vec::new(),
@@ -223,28 +212,28 @@ impl<'a, L: Lang, C: SmtContext> ChcSystem<'a, L, C> {
 /// An application of a kvar left to solve, with the system it belongs to.
 #[derive_where(Clone, Copy)]
 pub(crate) struct App<'a, L: Lang, C: SmtContext> {
-    chcs: &'a ChcSystem<'a, L, C>,
+    chcs: &'a ChcTree<'a, L, C>,
     id: AppId,
 }
 
 /// A hypothesis, with the system it belongs to.
 #[derive_where(Clone, Copy)]
 pub(crate) struct Hyp<'a, L: Lang, C: SmtContext> {
-    chcs: &'a ChcSystem<'a, L, C>,
+    chcs: &'a ChcTree<'a, L, C>,
     kind: &'a HypKind<C>,
 }
 
 /// A rule, with the system it belongs to.
 #[derive_where(Clone, Copy)]
 pub(crate) struct Rule<'a, L: Lang, C: SmtContext> {
-    chcs: &'a ChcSystem<'a, L, C>,
+    chcs: &'a ChcTree<'a, L, C>,
     id: RuleId,
 }
 
 /// A query, with the system it belongs to.
 #[derive_where(Clone, Copy)]
 pub(crate) struct Query<'a, L: Lang, C: SmtContext> {
-    chcs: &'a ChcSystem<'a, L, C>,
+    chcs: &'a ChcTree<'a, L, C>,
     query: &'a QueryData<C>,
 }
 
@@ -377,7 +366,7 @@ impl<'a, L: Lang, C: SmtContext> Clause<'a, L, C> {
     }
 }
 
-/// The walk over the live nodes of a constraint that makes its [`ChcSystem`].
+/// The walk over the live nodes of a constraint that makes its [`ChcTree`].
 struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
     lang: &'p L,
     cstr: &'a Constraint<L>,
@@ -388,7 +377,7 @@ struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
     env: Env<L, C>,
     encoder: &'p mut T,
     cx: &'p mut C,
-    chcs: ChcSystem<'a, L, C>,
+    chcs: ChcTree<'a, L, C>,
 }
 
 impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
@@ -493,7 +482,8 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         kvars
     }
 
-    /// Lowers an occurrence of `solution` applied to `args`. If it applies no other kvar, folds it into one term.
+    /// Lowers an occurrence of `solution` applied to `args`. If it applies no other kvar, folds it into one term. This is
+    /// exponential on chains of kvars whose cubes use the previous one.
     fn unfold(
         &mut self,
         solution: &AcyclicSolution<'a, L>,
@@ -514,7 +504,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
     }
 
     /// Lowers an occurrence of `cube` applied to `args`, over constants of its own for the binders that `args` doesn't
-    /// fix. Returns its conjuncts.
+    /// fix. Returns its conjuncts. Two occurrences don't share constants, as `∃x. φ ∧ ∃x. ψ` doesn't imply `∃x. φ ∧ ψ`.
     fn cube(&mut self, cube: &Cube<'a, L>, args: &[C::Term]) -> Result<Vec<HypKind<C>>, T::Error> {
         let olds = self.bind_cube(cube, args)?;
         let conjuncts = self.cube_body(cube, args)?;

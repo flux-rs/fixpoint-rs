@@ -4,24 +4,15 @@ use fixpoint_profile::time_it;
 use fixpoint_smt::{SatResult, Solver, Term};
 
 use crate::encode::Encoder;
-use crate::lower::{BodyId, ChcSystem, Clause};
+use crate::lower::{BodyId, ChcTree, Clause};
 use crate::{Assignment, KVarId, Lang, Quals};
 
-/// The body whose hypotheses a solver holds.
+/// A cursor that moves between clauses and tracks the hypotheses that weakening steps can share.
 ///
-/// The solver has a scope for each step of the cursor's *path*: the bodies from the outermost down to the one the cursor
-/// is at, each with its own hypotheses asserted, as an assignment solves the kvars. So the next clause needs only the
-/// hypotheses that aren't asserted already.
-///
-/// A step is *current* while none of the kvars its hypotheses apply has been weakened since they were asserted. The
-/// *reusable point* of a body is the deepest step of the cursor's path that the body extends (or is) and that is
-/// current, with every step above it. To move to a body, the cursor climbs up to its reusable point, closing the scopes
-/// below it, and descends from there to the body, opening a scope for each step on the way.
-///
-/// If `keep_hyps` is off, no hypothesis stays asserted from one body to the next. Then the path has at most one step, for
-/// the body and all those it extends, so that a move closes one scope and opens another.
+/// When it jumps to a new clause, the cursor computes the *reusable point*: the longest prefix of shared hypotheses in
+/// the CHC tree whose kvars haven't changed their assignment. It then pops and pushes solver scopes to match.
 pub(crate) struct Cursor<'a, L: Lang, S: Solver> {
-    chcs: &'a ChcSystem<'a, L, S::Cx>,
+    chcs: &'a ChcTree<'a, L, S::Cx>,
     /// The steps, outermost first.
     path: Vec<Step>,
     /// The solver, with a scope open for each step.
@@ -41,11 +32,7 @@ struct Step {
 impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
     /// A cursor at no body, over the bodies of `chcs`. `solver` must be the one `chcs` was made in, with no scope open. If
     /// `keep_hyps` is set, the hypotheses that two bodies share stay asserted when moving from one to the other.
-    pub(crate) fn new(
-        chcs: &'a ChcSystem<'a, L, S::Cx>,
-        solver: &'a mut S,
-        keep_hyps: bool,
-    ) -> Self {
+    pub(crate) fn new(chcs: &'a ChcTree<'a, L, S::Cx>, solver: &'a mut S, keep_hyps: bool) -> Self {
         Cursor {
             chcs,
             path: Vec::new(),

@@ -6,7 +6,7 @@
 //!    ([`Dep::prune`]).
 //! 3. Partition the kvars into cut and acyclic ones ([`Partition`]).
 //! 4. Compute the scope of each kvar ([`Scope`]).
-//! 5. Lower the live part of the constraint to solver terms, once ([`ChcSystem`]), with the acyclic kvars
+//! 5. Lower the live part of the constraint to solver terms, once ([`ChcTree`]), with the acyclic kvars
 //!    unfolded into their solutions ([`acyclic_solution`]). What is left is a system of constrained Horn clauses, *rules*
 //!    and *queries*, over the cut kvars.
 //! 6. Solve its kvars by predicate abstraction, so that the rules hold ([`Qualifier`], [`Assignment`], [`solve`]).
@@ -47,7 +47,7 @@ pub use driver::{Config, Outcome, verify};
 pub use elim::{AcyclicSolution, Cube, acyclic_solution};
 pub use encode::{Encoder, Env};
 pub use fix::{Assignment, CandId, WeakenOrder, solve};
-pub use lower::ChcSystem;
+pub use lower::ChcTree;
 pub use partition::Partition;
 pub use qual::{Candidate, QualId, Qualifier, Quals, Subst, candidates};
 pub use scope::{Padding, Scope};

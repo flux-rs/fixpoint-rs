@@ -9,6 +9,7 @@
 
 use std::fmt;
 
+use derive_where::derive_where;
 use fixpoint_smt::SmtContext;
 use rustc_hash::FxHashMap;
 
@@ -49,6 +50,7 @@ pub trait Encoder<L: Lang, C: SmtContext> {
 
 /// The backend's term of each variable in scope: the constant declared for its binder. In a cube, it is the constant of
 /// the occurrence being encoded, or the argument of the use that the variable equals.
+#[derive_where(Default)]
 pub struct Env<L: Lang, C: SmtContext> {
     vars: FxHashMap<L::Var, C::Term>,
 }
@@ -78,12 +80,6 @@ impl<L: Lang, C: SmtContext> Env<L, C> {
             Some(t) => self.vars.insert(v.clone(), t),
             None => self.vars.remove(v),
         };
-    }
-}
-
-impl<L: Lang, C: SmtContext> Default for Env<L, C> {
-    fn default() -> Self {
-        Env::new()
     }
 }
 

@@ -12,6 +12,7 @@
 
 use std::fmt;
 
+use derive_where::derive_where;
 use fixpoint_data_structures::{Idx, IndexVec, newtype_index};
 use rustc_hash::FxHashSet;
 
@@ -274,17 +275,12 @@ impl<L: Lang> Constraint<L> {
 /// A builder of a [`Constraint`], bottom-up: children are made before their parents. It also declares the kvars, so
 /// a client can look up a kvar while it builds the tree.
 #[derive(Debug)]
+#[derive_where(Default)]
 pub struct Builder<L: Lang> {
     nodes: IndexVec<CstrId, NodeKind<L>>,
     binders: IndexVec<BinderId, Binder<L>>,
     kvars: IndexVec<KVarId, KVarDecl<L>>,
     heads: Vec<(CstrId, Pred<L>, L::Tag)>,
-}
-
-impl<L: Lang> Default for Builder<L> {
-    fn default() -> Self {
-        Builder::new()
-    }
 }
 
 impl<L: Lang> Builder<L> {
@@ -301,11 +297,6 @@ impl<L: Lang> Builder<L> {
     /// Declares a kvar.
     pub fn declare_kvar(&mut self, decl: KVarDecl<L>) -> KVarId {
         self.kvars.push(decl)
-    }
-
-    /// The declaration of `k`.
-    pub fn kvar(&self, k: KVarId) -> &KVarDecl<L> {
-        &self.kvars[k]
     }
 
     /// Marks `k` as cut.

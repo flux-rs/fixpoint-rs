@@ -269,6 +269,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "derive-where"
+version = "1.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e2b94854e8576378ccda7c8de8a66ed8b4e8acbd2c50ec3418ea6c8aaf4b567"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -344,6 +355,7 @@ dependencies = [
 name = "fixpoint-core"
 version = "0.1.0"
 dependencies = [
+ "derive-where",
  "fixpoint-data-structures",
  "fixpoint-profile",
  "fixpoint-smt",
@@ -355,6 +367,9 @@ dependencies = [
 [[package]]
 name = "fixpoint-data-structures"
 version = "0.1.0"
+dependencies = [
+ "derive-where",
+]
 
 [[package]]
 name = "fixpoint-lang"
@@ -380,6 +395,7 @@ name = "fixpoint-smt"
 version = "0.1.0"
 dependencies = [
  "cvc5-sys",
+ "derive-where",
  "indexmap",
  "insta",
  "proptest",

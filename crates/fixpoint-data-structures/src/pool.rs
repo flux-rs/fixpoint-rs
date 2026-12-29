@@ -4,7 +4,10 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Index;
 
+use derive_where::derive_where;
+
 /// A slice of a [`Pool<T>`]. Using a slice with a pool other than the one that made it is a bug.
+#[derive_where(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Slice<T> {
     start: u32,
     len: u32,
@@ -35,41 +38,15 @@ impl<T> Slice<T> {
     }
 }
 
-impl<T> Clone for Slice<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T> Copy for Slice<T> {}
-
-impl<T> PartialEq for Slice<T> {
-    fn eq(&self, other: &Self) -> bool {
-        (self.start, self.len) == (other.start, other.len)
-    }
-}
-
-impl<T> Eq for Slice<T> {}
-
-impl<T> std::hash::Hash for Slice<T> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        (self.start, self.len).hash(state);
-    }
-}
-
 impl<T> fmt::Debug for Slice<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Slice({}..{})", self.start, self.start + self.len)
     }
 }
 
-impl<T> Default for Slice<T> {
-    fn default() -> Self {
-        Self::EMPTY
-    }
-}
-
 /// An append-only table of `T`s, indexed by the [`Slice`]s it returns.
+#[derive(Clone)]
+#[derive_where(Default)]
 pub struct Pool<T> {
     raw: Vec<T>,
 }
@@ -118,20 +95,6 @@ impl<T> Index<Slice<T>> for Pool<T> {
     #[inline]
     fn index(&self, slice: Slice<T>) -> &[T] {
         &self.raw[slice.range()]
-    }
-}
-
-impl<T> Default for Pool<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T: Clone> Clone for Pool<T> {
-    fn clone(&self) -> Self {
-        Pool {
-            raw: self.raw.clone(),
-        }
     }
 }
 

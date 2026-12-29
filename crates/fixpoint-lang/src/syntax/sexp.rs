@@ -38,11 +38,6 @@ pub struct SExprs<'src> {
 }
 
 impl<'src> SExprs<'src> {
-    /// The source that was read.
-    pub fn src(&self) -> &'src str {
-        self.src
-    }
-
     /// The top-level s-expressions, in order.
     pub fn roots(&self) -> &[SExpr] {
         self.items(&self.roots)

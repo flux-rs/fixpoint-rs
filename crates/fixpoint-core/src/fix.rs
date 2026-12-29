@@ -97,11 +97,6 @@ impl<L: Lang> Assignment<L> {
         state.alive.iter().map(|c| (c, &state.candidates[c]))
     }
 
-    /// Checks whether the candidate `c` of `k` is alive. Panics if `k` has no solution here.
-    pub fn is_alive(&self, k: KVarId, c: CandId) -> bool {
-        self.state(k).alive.contains(c)
-    }
-
     /// Returns the number of times `k` was weakened. Panics if `k` has no solution here.
     pub fn version(&self, k: KVarId) -> u32 {
         self.state(k).version

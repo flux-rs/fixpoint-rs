@@ -20,14 +20,6 @@ impl Span {
             hi: hi as u32,
         }
     }
-
-    /// The smallest span covering `self` and `other`.
-    pub fn to(self, other: Span) -> Span {
-        Span {
-            lo: self.lo.min(other.lo),
-            hi: self.hi.max(other.hi),
-        }
-    }
 }
 
 /// A syntax error: a message and where it applies.

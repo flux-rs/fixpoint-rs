@@ -1,8 +1,10 @@
 //! The [`SmtContext`] trait and the values it takes.
 
-use std::fmt::{self, Debug};
-use std::hash::{Hash, Hasher};
+use std::fmt::Debug;
+use std::hash::Hash;
 use std::num::NonZeroU32;
+
+use derive_where::derive_where;
 
 use crate::{Error, Result};
 
@@ -316,6 +318,7 @@ fn invalid(kind: &'static str, text: &str) -> Error {
 }
 
 /// One of the datatypes defined together by [`SmtContext::define_datatypes`].
+#[derive_where(Clone, Debug)]
 pub struct DatatypeDef<'a, C: SmtContext + ?Sized> {
     /// Name hint.
     pub hint: &'a str,
@@ -326,6 +329,7 @@ pub struct DatatypeDef<'a, C: SmtContext + ?Sized> {
 }
 
 /// A constructor in a [`DatatypeDef`].
+#[derive_where(Clone, Debug)]
 pub struct DataCtorDef<'a, C: SmtContext + ?Sized> {
     /// Name hint.
     pub hint: &'a str,
@@ -333,42 +337,9 @@ pub struct DataCtorDef<'a, C: SmtContext + ?Sized> {
     pub fields: Vec<(&'a str, FieldSort<C>)>,
 }
 
-impl<C: SmtContext + ?Sized> Clone for DatatypeDef<'_, C> {
-    fn clone(&self) -> Self {
-        let hint = self.hint;
-        let arity = self.arity;
-        let ctors = self.ctors.clone();
-        DatatypeDef { hint, arity, ctors }
-    }
-}
-
-impl<C: SmtContext + ?Sized> Debug for DatatypeDef<'_, C> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut d = f.debug_struct("DatatypeDef");
-        d.field("hint", &self.hint).field("arity", &self.arity);
-        d.field("ctors", &self.ctors).finish()
-    }
-}
-
-impl<C: SmtContext + ?Sized> Clone for DataCtorDef<'_, C> {
-    fn clone(&self) -> Self {
-        let hint = self.hint;
-        let fields = self.fields.clone();
-        DataCtorDef { hint, fields }
-    }
-}
-
-impl<C: SmtContext + ?Sized> Debug for DataCtorDef<'_, C> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut d = f.debug_struct("DataCtorDef");
-        d.field("hint", &self.hint)
-            .field("fields", &self.fields)
-            .finish()
-    }
-}
-
 /// The sort of a field of a datatype, built once the datatypes being defined are known: `Param(i)` is a parameter of
 /// the datatype, and `Rec(i, ..)` one of the datatypes being defined.
+#[derive_where(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum FieldSort<C: SmtContext + ?Sized> {
     /// `Bool`.
     Bool,
@@ -453,79 +424,6 @@ pub(crate) trait FieldResolver<C: SmtContext + ?Sized> {
     fn rec(&self, cx: &mut C, i: usize, args: &[C::Sort]) -> Result<C::Sort>;
     /// The `i`-th parameter of the datatype whose field it is.
     fn param(&self, cx: &mut C, i: u32) -> Result<C::Sort>;
-}
-
-impl<C: SmtContext + ?Sized> Clone for FieldSort<C> {
-    fn clone(&self) -> Self {
-        match self {
-            FieldSort::Bool => FieldSort::Bool,
-            FieldSort::Int => FieldSort::Int,
-            FieldSort::Real => FieldSort::Real,
-            FieldSort::String => FieldSort::String,
-            FieldSort::BitVec(n) => FieldSort::BitVec(*n),
-            FieldSort::Array(kv) => FieldSort::Array(kv.clone()),
-            FieldSort::Set(a) => FieldSort::Set(a.clone()),
-            FieldSort::Bag(a) => FieldSort::Bag(a.clone()),
-            FieldSort::Sort(s) => FieldSort::Sort(*s),
-            FieldSort::App(c, args) => FieldSort::App(*c, args.clone()),
-            FieldSort::Rec(i, args) => FieldSort::Rec(*i, args.clone()),
-            FieldSort::Param(i) => FieldSort::Param(*i),
-        }
-    }
-}
-
-impl<C: SmtContext + ?Sized> PartialEq for FieldSort<C> {
-    fn eq(&self, other: &Self) -> bool {
-        use FieldSort::*;
-        match (self, other) {
-            (Bool, Bool) | (Int, Int) | (Real, Real) | (String, String) => true,
-            (BitVec(n), BitVec(m)) => n == m,
-            (Array(kv), Array(kv2)) => kv == kv2,
-            (Set(a), Set(b)) | (Bag(a), Bag(b)) => a == b,
-            (Sort(s), Sort(s2)) => s == s2,
-            (App(c, args), App(c2, args2)) => c == c2 && args == args2,
-            (Rec(i, args), Rec(i2, args2)) => i == i2 && args == args2,
-            (Param(i), Param(i2)) => i == i2,
-            _ => false,
-        }
-    }
-}
-
-impl<C: SmtContext + ?Sized> Eq for FieldSort<C> {}
-
-impl<C: SmtContext + ?Sized> Hash for FieldSort<C> {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        std::mem::discriminant(self).hash(h);
-        match self {
-            FieldSort::Bool | FieldSort::Int | FieldSort::Real | FieldSort::String => {}
-            FieldSort::BitVec(n) => n.hash(h),
-            FieldSort::Array(kv) => kv.hash(h),
-            FieldSort::Set(a) | FieldSort::Bag(a) => a.hash(h),
-            FieldSort::Sort(s) => s.hash(h),
-            FieldSort::App(c, args) => (c, args).hash(h),
-            FieldSort::Rec(i, args) => (i, args).hash(h),
-            FieldSort::Param(i) => i.hash(h),
-        }
-    }
-}
-
-impl<C: SmtContext + ?Sized> Debug for FieldSort<C> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            FieldSort::Bool => f.write_str("Bool"),
-            FieldSort::Int => f.write_str("Int"),
-            FieldSort::Real => f.write_str("Real"),
-            FieldSort::String => f.write_str("String"),
-            FieldSort::BitVec(n) => f.debug_tuple("BitVec").field(n).finish(),
-            FieldSort::Array(kv) => f.debug_tuple("Array").field(kv).finish(),
-            FieldSort::Set(a) => f.debug_tuple("Set").field(a).finish(),
-            FieldSort::Bag(a) => f.debug_tuple("Bag").field(a).finish(),
-            FieldSort::Sort(s) => f.debug_tuple("Sort").field(s).finish(),
-            FieldSort::App(c, args) => f.debug_tuple("App").field(c).field(args).finish(),
-            FieldSort::Rec(i, args) => f.debug_tuple("Rec").field(i).field(args).finish(),
-            FieldSort::Param(i) => f.debug_tuple("Param").field(i).finish(),
-        }
-    }
 }
 
 /// A defined datatype constructor and its selectors.

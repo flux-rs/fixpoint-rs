@@ -35,11 +35,6 @@ impl<I: Idx> BitSet<I> {
         set
     }
 
-    /// Returns the size of the domain.
-    pub fn domain(&self) -> usize {
-        self.domain
-    }
-
     /// Checks whether `i` is in the set.
     pub fn contains(&self, i: I) -> bool {
         let (word, bit) = self.position(i);

@@ -4,6 +4,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::{Index, IndexMut};
 
+use derive_where::derive_where;
+
 /// A typed index of a table: a newtype of a `u32`, made by [`newtype_index!`](crate::newtype_index).
 pub trait Idx: Copy + Eq + fmt::Debug + 'static {
     /// The index `index`. Panics if it doesn't fit the index's representation.
@@ -47,6 +49,8 @@ macro_rules! newtype_index {
 }
 
 /// A vector indexed by `I`.
+#[derive_where(Clone, PartialEq, Eq; T)]
+#[derive_where(Default)]
 pub struct IndexVec<I: Idx, T> {
     raw: Vec<T>,
     _marker: PhantomData<fn(&I)>,
@@ -104,11 +108,6 @@ impl<I: Idx, T> IndexVec<I, T> {
         self.raw.get(index.index())
     }
 
-    /// The entry at `index`, if any, to change.
-    pub fn get_mut(&mut self, index: I) -> Option<&mut T> {
-        self.raw.get_mut(index.index())
-    }
-
     /// The entries, mutably, in order.
     pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
         self.raw.iter_mut()
@@ -154,31 +153,11 @@ impl<I: Idx, T> IndexMut<I> for IndexVec<I, T> {
     }
 }
 
-impl<I: Idx, T> Default for IndexVec<I, T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<I: Idx, T: Clone> Clone for IndexVec<I, T> {
-    fn clone(&self) -> Self {
-        Self::from_raw(self.raw.clone())
-    }
-}
-
 impl<I: Idx, T: fmt::Debug> fmt::Debug for IndexVec<I, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.raw.fmt(f)
     }
 }
-
-impl<I: Idx, T: PartialEq> PartialEq for IndexVec<I, T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.raw == other.raw
-    }
-}
-
-impl<I: Idx, T: Eq> Eq for IndexVec<I, T> {}
 
 impl<I: Idx, T> FromIterator<T> for IndexVec<I, T> {
     fn from_iter<It: IntoIterator<Item = T>>(iter: It) -> Self {

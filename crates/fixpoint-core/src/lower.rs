@@ -1,5 +1,7 @@
 //! Lowering of constraints into a shape suitable for fixpoint solving ([`ChcTree`]).
 
+use std::iter;
+
 use derive_where::derive_where;
 use fixpoint_data_structures::{IndexVec, SetVec, newtype_index};
 use fixpoint_profile::timer;
@@ -134,7 +136,6 @@ impl<'a, L: Lang, C: SmtContext> ChcTree<'a, L, C> {
             dep,
             partition,
             scope,
-            env: Env::new(),
             encoder,
             cx,
             chcs: ChcTree {
@@ -146,7 +147,7 @@ impl<'a, L: Lang, C: SmtContext> ChcTree<'a, L, C> {
                 quals,
             },
         };
-        lcx.node(cstr.root(), None)?;
+        lcx.node(cstr.root(), None, &mut Env::new())?;
         Ok(lcx.chcs)
     }
 
@@ -373,8 +374,6 @@ struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
     dep: &'p Dep,
     partition: &'p Partition,
     scope: &'p Scope,
-    /// The terms of the binders above the current node, and of the binders of the cubes being unfolded.
-    env: Env<L, C>,
     encoder: &'p mut T,
     cx: &'p mut C,
     chcs: ChcTree<'a, L, C>,
@@ -382,46 +381,51 @@ struct LoweringCx<'a, 'p, L: Lang, C: SmtContext, T> {
 
 impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
     /// Lowers what is at `node` and under it, if it is live. `body` is the body of the implications above it.
-    fn node(&mut self, node: CstrId, body: Option<BodyId>) -> Result<(), T::Error> {
+    fn node(
+        &mut self,
+        node: CstrId,
+        body: Option<BodyId>,
+        env: &mut Env<L, C>,
+    ) -> Result<(), T::Error> {
         if !self.dep.is_live_node(node) {
             return Ok(());
         }
         let cstr = self.cstr;
         match cstr.kind(node) {
-            NodeKind::Head(h) => self.head(*h, body)?,
+            NodeKind::Head(h) => self.head(*h, body, env)?,
             NodeKind::And(children) => {
                 for &c in children {
-                    self.node(c, body)?;
+                    self.node(c, body, env)?;
                 }
             }
             NodeKind::Forall {
                 binder,
                 body: under,
             } => {
-                self.bind(cstr.binder(*binder))?;
-                self.node(*under, body)?;
+                self.bind(cstr.binder(*binder), env)?;
+                self.node(*under, body, env)?;
             }
             NodeKind::Implies {
                 guards,
                 body: under,
             } => {
-                let hyps = self.hyps(guards)?;
+                let hyps = self.hyps(guards, env)?;
                 let extended = self.chcs.bodies.push(Body {
                     parent: body,
                     kvars: self.kvars(&hyps),
                     hyps,
                 });
-                self.node(*under, Some(extended))?;
+                self.node(*under, Some(extended), env)?;
             }
         }
         Ok(())
     }
 
     /// Lowers the live head `h`, under the hypotheses of `body`, to a rule or a query, unless its kvar is eliminated.
-    fn head(&mut self, h: HeadId, body: Option<BodyId>) -> Result<(), T::Error> {
+    fn head(&mut self, h: HeadId, body: Option<BodyId>, env: &Env<L, C>) -> Result<(), T::Error> {
         match &self.cstr.head(h).pred {
             Pred::Expr(e) => {
-                let term = self.expr(e)?;
+                let term = self.expr(e, env)?;
                 self.chcs.queries.push(QueryData {
                     body,
                     head: h,
@@ -430,7 +434,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
             }
             Pred::KVar(app) if !self.partition.is_cut(app.kvar) => {}
             Pred::KVar(app) => {
-                let args = self.exprs(&app.args)?;
+                let args = self.exprs(&app.args, env)?;
                 let head = self.app(app, args);
                 self.chcs.rules.push(RuleData { body, head });
             }
@@ -442,21 +446,22 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
     fn hyps(
         &mut self,
         ps: impl IntoIterator<Item = &'a Pred<L>>,
+        env: &mut Env<L, C>,
     ) -> Result<Vec<HypKind<C>>, T::Error> {
-        ps.into_iter().map(|p| self.hyp(p)).collect()
+        ps.into_iter().map(|p| self.hyp(p, env)).collect()
     }
 
     /// Lowers the hypothesis `p`, unfolding it if it applies an eliminated kvar.
-    fn hyp(&mut self, p: &'a Pred<L>) -> Result<HypKind<C>, T::Error> {
+    fn hyp(&mut self, p: &'a Pred<L>, env: &mut Env<L, C>) -> Result<HypKind<C>, T::Error> {
         match p {
-            Pred::Expr(e) => Ok(HypKind::Term(self.expr(e)?)),
+            Pred::Expr(e) => Ok(HypKind::Term(self.expr(e, env)?)),
             Pred::KVar(app) => {
-                let args = self.exprs(&app.args)?;
+                let args = self.exprs(&app.args, env)?;
                 if self.partition.is_cut(app.kvar) {
                     Ok(HypKind::KVar(self.app(app, args)))
                 } else {
                     let solution = acyclic_solution(self.cstr, self.dep, self.scope, app.kvar);
-                    self.unfold(&solution, &args)
+                    self.unfold(&solution, &args, env)
                 }
             }
         }
@@ -488,10 +493,11 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         &mut self,
         solution: &AcyclicSolution<'a, L>,
         args: &[C::Term],
+        env: &mut Env<L, C>,
     ) -> Result<HypKind<C>, T::Error> {
         let mut cubes = Vec::new();
         for cube in &solution.cubes {
-            cubes.push(self.cube(cube, args)?);
+            cubes.push(self.cube(cube, args, env)?);
         }
         let Some(closed) = cubes.iter().map(|c| terms(c)).collect::<Option<Vec<_>>>() else {
             return Ok(HypKind::Or(cubes));
@@ -505,11 +511,16 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
 
     /// Lowers an occurrence of `cube` applied to `args`, over constants of its own for the binders that `args` doesn't
     /// fix. Returns its conjuncts. Two occurrences don't share constants, as `∃x. φ ∧ ∃x. ψ` doesn't imply `∃x. φ ∧ ψ`.
-    fn cube(&mut self, cube: &Cube<'a, L>, args: &[C::Term]) -> Result<Vec<HypKind<C>>, T::Error> {
-        let olds = self.bind_cube(cube, args)?;
-        let conjuncts = self.cube_body(cube, args)?;
-        for (b, old) in cube.exists.iter().zip(olds) {
-            self.env.restore(&b.var, old);
+    fn cube(
+        &mut self,
+        cube: &Cube<'a, L>,
+        args: &[C::Term],
+        env: &mut Env<L, C>,
+    ) -> Result<Vec<HypKind<C>>, T::Error> {
+        let olds = self.bind_cube(cube, args, env)?;
+        let conjuncts = self.cube_body(cube, args, env)?;
+        for (b, old) in iter::zip(&cube.exists, olds) {
+            env.restore(&b.var, old);
         }
         Ok(conjuncts)
     }
@@ -520,14 +531,15 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         &mut self,
         cube: &Cube<'a, L>,
         args: &[C::Term],
+        env: &mut Env<L, C>,
     ) -> Result<Vec<Option<C::Term>>, T::Error> {
         let head_vars: Vec<_> = cube.args.iter().map(|e| self.lang.as_var(e)).collect();
         let mut olds = Vec::new();
         for b in &cube.exists {
             let fixed = head_vars.iter().position(|v| v.as_ref() == Some(&b.var));
             olds.push(match fixed {
-                Some(i) => self.env.bind(b.var.clone(), args[i]),
-                None => self.bind(b)?,
+                Some(i) => env.bind(b.var.clone(), args[i]),
+                None => self.bind(b, env)?,
             });
         }
         Ok(olds)
@@ -539,10 +551,11 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         &mut self,
         cube: &Cube<'a, L>,
         args: &[C::Term],
+        env: &mut Env<L, C>,
     ) -> Result<Vec<HypKind<C>>, T::Error> {
-        let mut conjuncts = self.hyps(cube.guards.iter().copied())?;
+        let mut conjuncts = self.hyps(cube.guards.iter().copied(), env)?;
         for (e, &arg) in cube.args.iter().zip(args) {
-            let t = self.expr(e)?;
+            let t = self.expr(e, env)?;
             if t != arg {
                 conjuncts.push(HypKind::Term(self.cx.eq(t, arg)?));
             }
@@ -551,18 +564,18 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
     }
 
     /// Binds `b` to a fresh constant. Returns what it was bound to before.
-    fn bind(&mut self, b: &Binder<L>) -> Result<Option<C::Term>, T::Error> {
+    fn bind(&mut self, b: &Binder<L>, env: &mut Env<L, C>) -> Result<Option<C::Term>, T::Error> {
         let sort = self.encoder.sort(&b.sort, self.cx)?;
         let t = self.cx.declare_const(self.encoder.hint(&b.var), sort)?;
-        Ok(self.env.bind(b.var.clone(), t))
+        Ok(env.bind(b.var.clone(), t))
     }
 
-    fn exprs(&mut self, es: &[L::Expr]) -> Result<Vec<C::Term>, T::Error> {
-        es.iter().map(|e| self.expr(e)).collect()
+    fn exprs(&mut self, es: &[L::Expr], env: &Env<L, C>) -> Result<Vec<C::Term>, T::Error> {
+        es.iter().map(|e| self.expr(e, env)).collect()
     }
 
-    fn expr(&mut self, e: &L::Expr) -> Result<C::Term, T::Error> {
-        self.encoder.expr(e, &self.env, self.cx)
+    fn expr(&mut self, e: &L::Expr, env: &Env<L, C>) -> Result<C::Term, T::Error> {
+        self.encoder.expr(e, env, self.cx)
     }
 }
 

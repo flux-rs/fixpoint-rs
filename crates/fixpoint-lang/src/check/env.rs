@@ -2,6 +2,7 @@
 //! the constructors, selectors and testers of datatypes.
 
 use std::collections::hash_map::Entry;
+use std::iter;
 
 use super::Context;
 use crate::ir::{
@@ -47,7 +48,7 @@ impl Context {
         };
         let params: Vec<Sort> = (0..arity).map(|i| self.mk(SortKind::Param(i))).collect();
         let me = self.mk_app(datatype, &params);
-        for (ctor, data_ctor) in (0..).zip(&ctors) {
+        for (ctor, data_ctor) in iter::zip(0.., &ctors) {
             self.add_data_ctor(datatype, me, ctor, data_ctor)?;
         }
         self.push_data_ctors(datatype, ctors);
@@ -73,7 +74,7 @@ impl Context {
         let sort = self.func(&[me], Sort::BOOL);
         let kind = GlobalKind::Tester { datatype, ctor };
         self.add_global_at(tester, params, sort, kind)?;
-        for (field, Field { name, sort }) in (0..).zip(&data_ctor.fields) {
+        for (field, Field { name, sort }) in iter::zip(0.., &data_ctor.fields) {
             let sort = self.func(&[me], *sort);
             let kind = GlobalKind::Selector {
                 datatype,

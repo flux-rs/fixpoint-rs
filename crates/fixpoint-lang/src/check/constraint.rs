@@ -7,6 +7,8 @@
 //! arguments bind: they are at the sorts of the kvar's parameters at that instance. An argument of a kvar at a
 //! polymorphic sort is passed whole, as any variable checked at a polymorphic sort is ([`super::infer`]).
 
+use std::iter;
+
 use super::{Context, ItemCx};
 use fixpoint_core as core;
 
@@ -116,7 +118,7 @@ impl ItemCx<'_> {
             return Err(Error::new(app.span, msg));
         }
         let sorts = self.instantiate_binder_with_fresh_vars(app.id, app.span, sig);
-        for (e, &sort) in app.args.iter().zip(&sorts) {
+        for (e, &sort) in iter::zip(&app.args, &sorts) {
             self.check_expect(e, sort)?;
         }
         Ok(())

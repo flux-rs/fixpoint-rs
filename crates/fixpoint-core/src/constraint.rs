@@ -10,7 +10,7 @@
 //! walking a path allocates nothing. A head's environment is its path to the root: the binders of the `forall`s and
 //! the guards of the implications above it.
 
-use std::fmt;
+use std::{fmt, iter};
 
 use derive_where::derive_where;
 use fixpoint_data_structures::{Idx, IndexVec, newtype_index};
@@ -391,14 +391,14 @@ impl<L: Lang> Builder<L> {
             renumber[old.index()] = HeadId::new(new);
         }
         let mut heads: Vec<_> = self.heads.into_iter().map(Some).collect();
-        let heads = order.iter().map(|old| {
+        let heads = order.into_iter().map(|old| {
             let (node, pred, tag) = heads[old.index()]
                 .take()
                 .expect("each head is reached once");
             Head { node, pred, tag }
         });
         let heads = heads.collect();
-        let nodes = self.nodes.into_iter().zip(place.iter());
+        let nodes = iter::zip(self.nodes, &place);
         let nodes = nodes.map(|(kind, &(parent, depth, pre, post))| {
             let kind = match kind {
                 NodeKind::Head(h) => NodeKind::Head(renumber[h.index()]),
@@ -412,11 +412,7 @@ impl<L: Lang> Builder<L> {
                 post,
             }
         });
-        let binders: IndexVec<_, _> = self
-            .binders
-            .into_iter()
-            .zip(binder_nodes.iter().copied())
-            .collect();
+        let binders: IndexVec<_, _> = iter::zip(self.binders, binder_nodes).collect();
         let mut vars = FxHashSet::default();
         for (b, (binder, _)) in binders.iter_enumerated() {
             if !vars.insert(&binder.var) {

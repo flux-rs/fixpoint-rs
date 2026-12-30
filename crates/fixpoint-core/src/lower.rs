@@ -554,7 +554,7 @@ impl<'a, L: Lang, C: SmtContext, T: Encoder<L, C>> LoweringCx<'a, '_, L, C, T> {
         env: &mut Env<L, C>,
     ) -> Result<Vec<HypKind<C>>, T::Error> {
         let mut conjuncts = self.hyps(cube.guards.iter().copied(), env)?;
-        for (e, &arg) in cube.args.iter().zip(args) {
+        for (e, &arg) in iter::zip(cube.args, args) {
             let t = self.expr(e, env)?;
             if t != arg {
                 conjuncts.push(HypKind::Term(self.cx.eq(t, arg)?));

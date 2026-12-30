@@ -12,6 +12,7 @@
 //! are generalized first. A declaration lowers its sorts as an item with no expressions ([`Context::lower_sort`]),
 //! so a hole there is never inferred.
 
+use std::iter;
 use std::ops::Range;
 
 use fixpoint_data_structures::Idx;
@@ -137,7 +138,7 @@ impl ItemCx<'_> {
             return Err(Error::new(sort.span, msg));
         }
         let mut lowered = Vec::new();
-        for (arg, param) in args.iter().zip(&params) {
+        for (arg, param) in iter::zip(args, &params) {
             lowered.push(self.lower_at(arg, param.arity())?);
         }
         Ok(self.mk_app(ctor, &lowered))

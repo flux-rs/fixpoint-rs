@@ -1,5 +1,7 @@
 //! Moving a solver between the bodies of a system of CHCs ([`Cursor`]).
 
+use std::iter;
+
 use fixpoint_profile::{time_it, timer};
 use fixpoint_smt::{SatResult, Solver, Term};
 
@@ -95,9 +97,7 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
     /// Returns the depth of the *reusable point* of a body: the longest prefix with hypothesis whose kvars
     /// are *current*.
     fn reusable_point(&self, bodies: &[BodyId], assignment: &Assignment<L>) -> usize {
-        self.path
-            .iter()
-            .zip(bodies)
+        iter::zip(&self.path, bodies)
             .take_while(|&(step, &b)| step.body == b && step.is_current(assignment))
             .count()
     }

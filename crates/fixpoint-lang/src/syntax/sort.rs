@@ -20,7 +20,6 @@ pub struct Sort {
 }
 
 /// The kinds of sorts.
-#[derive(Debug)]
 pub enum SortKind {
     /// `Int` or `int`.
     Int,

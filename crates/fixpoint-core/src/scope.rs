@@ -14,6 +14,8 @@
 //!
 //! On well-scoped input, where every occurrence passes all the binders above the LCA, both paddings give the LCA.
 
+use std::iter;
+
 use fixpoint_data_structures::IndexVec;
 use fixpoint_profile::timer;
 
@@ -101,7 +103,7 @@ fn explicit<L: Lang>(lang: &L, cstr: &Constraint<L>, dep: &Dep, k: KVarId, lca: 
         if i == 0 {
             passed = vars.collect();
         } else {
-            for (p, v) in passed.iter_mut().zip(vars) {
+            for (p, v) in iter::zip(&mut passed, vars) {
                 if *p != v {
                     *p = None;
                 }

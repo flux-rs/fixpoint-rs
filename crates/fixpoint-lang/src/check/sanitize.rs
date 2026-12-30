@@ -1,6 +1,8 @@
 //! Global checks: the binders of one list have distinct names, and datatypes are regular. Unbound names are found where
 //! they are used, during elaboration, and names defined twice where they are defined.
 
+use std::iter;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::symbol::Symbol;
@@ -107,5 +109,5 @@ fn visit(apps: &Apps<'_>, d: Symbol, seen: &mut FxHashSet<Symbol>) {
 /// Whether `args` are the parameters `0..params`, in order.
 fn is_regular(args: &[Sort], params: u32) -> bool {
     let is_var = |(arg, i): (&Sort, u32)| matches!(arg.kind, SortKind::Param(n) if n == i);
-    args.len() == params as usize && args.iter().zip(0..).all(is_var)
+    args.len() == params as usize && iter::zip(args, 0..).all(is_var)
 }

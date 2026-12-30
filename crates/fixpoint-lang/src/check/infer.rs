@@ -8,7 +8,7 @@
 //! to stays a parameter, but the item records that it is a number (see [`super::unify`]). A qualifier's holes are
 //! inference variables like any other until its body is checked.
 
-use std::slice;
+use std::{iter, slice};
 
 use super::elab::{NodeSort, Var};
 use super::scope::Lookup;
@@ -157,7 +157,7 @@ impl ItemCx<'_> {
         let f_sort = self.check(f)?;
         let params = self.call_params(f.id, f_sort, args.len());
         self.node_calls.insert(id, params.len());
-        for (arg, &param) in args.iter().zip(&params) {
+        for (arg, &param) in iter::zip(args, &params) {
             self.check_expect(arg, param)?;
         }
         let mut sort = self.result_after(f_sort, params.len());

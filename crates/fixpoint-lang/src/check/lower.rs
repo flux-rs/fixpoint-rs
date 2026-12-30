@@ -180,7 +180,7 @@ impl ItemCx<'_> {
     fn record_param_use(&mut self, n: u32, span: Span) {
         let param = self.sort_params.get(n as usize);
         if let Some(name) = param.and_then(|p| p.name) {
-            let key = DeclKey::At(name);
+            let key = DeclKey::Binder(name);
             self.record(Record::Use {
                 key,
                 span,

@@ -112,8 +112,8 @@ impl ItemCx<'_> {
     /// variable or a constant: then it is passed whole, at its own sort.
     fn check_var(&mut self, id: NodeId, x: Ident, span: Span, whole: bool) -> Result<Sort> {
         let (var, sort, key) = match self.scope.lookup(x.name) {
-            Some(Lookup::Local(index, sort, at)) => (Var::Local(index), sort, DeclKey::At(at)),
-            Some(Lookup::Free(var, sort, at)) => (Var::Free(var), sort, DeclKey::At(at)),
+            Some(Lookup::Local(index, sort, at)) => (Var::Local(index), sort, DeclKey::Binder(at)),
+            Some(Lookup::Free(var, sort, at)) => (Var::Free(var), sort, DeclKey::Binder(at)),
             None => {
                 let Some(global) = self.global_id(x.name) else {
                     return Err(Error::new(span, format!("unbound variable `{x}`")));
@@ -243,6 +243,11 @@ impl ItemCx<'_> {
         let sort = self.func(&[param], ret);
         self.node_sorts
             .insert(f.id, NodeSort { sort, span: f.span });
+        self.record(Record::Use {
+            key: DeclKey::Indexed(name),
+            span: f.span,
+            sort: Some(sort),
+        });
         self.node_calls.insert(id, 1);
         Ok(ret)
     }

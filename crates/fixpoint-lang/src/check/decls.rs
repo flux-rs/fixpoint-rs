@@ -5,8 +5,9 @@
 //! The names recorded are those of sorts, sort parameters, globals, local variables (of expressions, of
 //! definitions, qualifiers and axioms, and of the constraint's `forall`s), kvars and qualifiers. A declaration is
 //! recorded where elaboration declares the name, and a use where it resolves one. Built-ins, the sorts and functions
-//! of the theories and the testers of datatypes, have no declaration in the task: each is declared at its first use,
-//! without a span. Holes are not recorded.
+//! of the theories, their indexed functions and the testers of datatypes, have no declaration in the task: each is
+//! declared at its first use, without a span. A use of an indexed function is at the sort of its call, which its
+//! indices and its argument decide, as if it were polymorphic. Holes are not recorded.
 //!
 //! An item records into a buffer of its own, which goes to the table once the item is resolved, when the sorts in it
 //! are known: so the sorts are printed without inference variables, and an item that fails records nothing. Each
@@ -48,14 +49,22 @@ pub struct Use {
     pub sort: Option<String>,
 }
 
-/// What finds a declaration again: a global, sort or kvar by its handle or name, and anything else, local to an
-/// item, by where its name is declared.
+/// What finds a declaration again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum DeclKey {
+    /// A global, by its handle.
     Global(GlobalId),
+    /// A sort constructor, by its handle.
     SortCtor(SortCtor),
+    /// A kvar, by its name.
     KVar(Symbol),
-    At(Span),
+    /// An indexed function of a theory, such as `int_to_bv` or `extract`, by its name.
+    Indexed(Symbol),
+    /// A local variable or a sort parameter, by where its binder or `par` writes its name: names in different scopes
+    /// may be the same.
+    Binder(Span),
+    /// A qualifier, by where its name is written. Nothing uses it.
+    Qualifier(Span),
 }
 
 /// The table being recorded, with each declaration by its key.
@@ -129,7 +138,7 @@ impl Context {
                 0 => format!("{} : sort parameter", param.name),
                 n => format!("{} : sort parameter of {}", param.name, arguments(n)),
             };
-            self.record_decl(DeclKey::At(param.name.span), param.name.span, info);
+            self.record_decl(DeclKey::Binder(param.name.span), param.name.span, info);
         }
     }
 
@@ -161,7 +170,8 @@ impl Context {
         let builtin = match key {
             DeclKey::Global(global) => Some(self.global_info(global)),
             DeclKey::SortCtor(ctor) => Some(self.sort_ctor_info(ctor)),
-            DeclKey::KVar(_) | DeclKey::At(_) => None,
+            DeclKey::Indexed(name) => Some(format!("{name} : indexed function")),
+            DeclKey::KVar(_) | DeclKey::Binder(_) | DeclKey::Qualifier(_) => None,
         };
         let recorder = self.decls.as_mut().expect("recording");
         if !recorder.keys.contains_key(&key) {
@@ -223,7 +233,7 @@ impl ItemCx<'_> {
                 Record::Local { name, span, sort } => {
                     let sort = self.resolve(sort);
                     let info = format!("{name} : {}", self.display_sort(sort));
-                    self.cx.record_decl(DeclKey::At(span), span, |_| info);
+                    self.cx.record_decl(DeclKey::Binder(span), span, |_| info);
                 }
                 Record::Use { key, span, sort } => {
                     let sort = sort.map(|sort| {

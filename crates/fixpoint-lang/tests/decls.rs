@@ -83,6 +83,18 @@ fn every_kind() {
     assert_eq!(decls(src), expected);
 }
 
+/// A use of an indexed function is at the sort of its call. Its uses share one declaration, whatever their indices.
+#[test]
+fn indexed() {
+    let src = "(constraint (forall ((x Int)) (= ((_ extract 3 0) ((_ int_to_bv 8) x)) ((_ int_to_bv 4) x))))";
+    let expected = [
+        "x : Int @1:23 | 1:68 | 1:89",
+        "int_to_bv : indexed function | 1:52 at (func (Int) (_ BitVec 8)) | 1:73 at (func (Int) (_ BitVec 4))",
+        "extract : indexed function | 1:35 at (func ((_ BitVec 8)) (_ BitVec 4))",
+    ];
+    assert_eq!(decls(src), expected);
+}
+
 /// A local's sort is printed once the item infers its holes.
 #[test]
 fn inferred() {

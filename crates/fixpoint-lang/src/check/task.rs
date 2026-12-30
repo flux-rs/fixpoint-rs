@@ -54,7 +54,7 @@ impl Context {
                     defines.insert(global, define);
                 }
                 ItemKind::Qualifier(q) => {
-                    self.record_decl(DeclKey::At(q.name.span), q.name.span, |_| {
+                    self.record_decl(DeclKey::Qualifier(q.name.span), q.name.span, |_| {
                         format!("{} : qualifier", q.name)
                     });
                     self.record_sort_params(&q.sort_params);

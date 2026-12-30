@@ -198,7 +198,7 @@ pub use parser::{Ident, Parser};
 pub use sexp::{SExpr, SExprKind, SExprs, read};
 pub(crate) use sort::is_hole;
 pub use sort::{Sort, SortKind, SortParam};
-pub use span::{Error, Result, Span, line_col};
+pub use span::{Error, Result, Span};
 pub use task::{
     Axiom, ConstDecl, DataCtor, DataDecl, DefineFun, Item, ItemKind, KVarDecl, Padding, QualParam,
     Qualifier, Scrape, SortDecl, Task, TaskOption, parse,

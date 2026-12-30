@@ -13,6 +13,9 @@
 //! writes `fixpoint-wasm.js`, and the wasm that it loads, to `target/wasm32-unknown-emscripten/release`. `--debug`
 //! makes a debug build, in `debug` instead. Arguments for cargo go after `--`.
 //!
+//! `cargo x build-web` does the same, then builds the web page in `web/`, which uses the bindings, into `target/web`. It
+//! needs `npm` on `PATH`.
+//!
 //! `cargo x <build|check|test|clippy> [-- args..]` downloads both libraries, then runs `cargo <command> [args..]` from
 //! the workspace root, with both bindings. `check` and `clippy` also cover this crate. Arguments for cargo go after
 //! `--`, e.g. `cargo x test -- -p fixpoint-smt`.
@@ -59,6 +62,8 @@ mod flags {
                 /// Arguments for cargo, after `--`.
                 repeated args: String
             }
+            /// Build the web page, compiling the JavaScript bindings first.
+            cmd build-web {}
             /// Run `cargo build`.
             cmd build {
                 /// Arguments for cargo, after `--`.
@@ -113,6 +118,7 @@ fn main() -> Result<()> {
         }
         flags::XtaskCmd::BuildZ3Wasm(_) => return build_z3_wasm(root),
         flags::XtaskCmd::BuildWasm(c) => return build_wasm(root, c.debug, &c.args),
+        flags::XtaskCmd::BuildWeb(_) => return build_web(root),
         flags::XtaskCmd::Build(c) => ("build", c.args),
         flags::XtaskCmd::Check(c) => ("check", c.args),
         flags::XtaskCmd::Test(c) => ("test", c.args),
@@ -232,13 +238,27 @@ fn build_wasm(root: &Path, debug: bool, args: &[String]) -> Result<()> {
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
     run(root, &mut cargo).context("compiling fixpoint-wasm")?;
 
-    let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| "target".into(), PathBuf::from);
-    let out = target
+    let out = target_dir()
         .join(WASM_TARGET)
         .join(if debug { "debug" } else { "release" })
         .join("fixpoint-wasm.js");
     println!("The bindings are in {}", out.display());
     Ok(())
+}
+
+/// Builds the web page into `target/web`, compiling the bindings first.
+fn build_web(root: &Path) -> Result<()> {
+    build_wasm(root, false, &[])?;
+    let web = root.join("web");
+    run(&web, Command::new("npm").arg("ci")).context("installing the packages of the web page")?;
+    run(&web, Command::new("npm").args(["run", "build"])).context("building the web page")?;
+    println!("The web page is in {}", target_dir().join("web").display());
+    Ok(())
+}
+
+/// The directory cargo builds into. A relative path is relative to the workspace root.
+fn target_dir() -> PathBuf {
+    env::var_os("CARGO_TARGET_DIR").map_or_else(|| "target".into(), PathBuf::from)
 }
 
 /// Unpacks the release of the `wasm-bindgen` tool into `external/wasm-bindgen`, and returns that directory. Its version
@@ -275,11 +295,11 @@ fn wasm_bindgen(root: &Path) -> Result<PathBuf> {
     Ok(root.join("external/wasm-bindgen"))
 }
 
-/// Runs `command` in `root`. Fails if it can't be started, or if it exits with an error.
-fn run(root: &Path, command: &mut Command) -> Result<()> {
+/// Runs `command` in the directory `dir`. Fails if it can't be started, or if it exits with an error.
+fn run(dir: &Path, command: &mut Command) -> Result<()> {
     let program = command.get_program().display().to_string();
     let status = command
-        .current_dir(root)
+        .current_dir(dir)
         .status()
         .with_context(|| format!("running {program}"))?;
     if !status.success() {

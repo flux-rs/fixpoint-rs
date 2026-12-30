@@ -16,7 +16,7 @@ use fixpoint_core::{Config, WeakenOrder};
 use fixpoint_lang::check::Context;
 use fixpoint_lang::ir::{EncodeError, Task};
 use fixpoint_lang::syntax::{self, TaskOption, parse};
-use fixpoint_lang::verify_task;
+use fixpoint_lang::{FailedHead, verify_task};
 use fixpoint_profile::{Recorder, Timer, enabled, time_it, timer};
 use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, with_timeout};
 
@@ -301,8 +301,8 @@ fn run(args: Args) -> Result<bool> {
         return Ok(true);
     }
     println!("unsafe");
-    for tag in failed {
-        println!("  {tag}");
+    for head in failed {
+        println!("  {head}");
     }
     Ok(false)
 }
@@ -325,7 +325,7 @@ fn verify_and_stop<S: Solver>(
     timeout: Option<Duration>,
     start: Timer,
     mut solver: S,
-) -> Result<Vec<String>, EncodeError> {
+) -> Result<Vec<FailedHead>, EncodeError> {
     drop(start);
     let failed = with_timeout(&mut solver, timeout, |s| verify_task(task, config, s));
     time_it("stop-solver", || drop(solver));

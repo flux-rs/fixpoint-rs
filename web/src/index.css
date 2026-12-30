@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --background: #f4f4f5;
+  --surface: #ffffff;
+  --text: #18181b;
+  --muted: #63636e;
+  --border: #d9d9de;
+  --hover: #ececef;
+  --active-line: #f4f4f580;
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --kill: #dc2626;
+  --kill-hover: #b91c1c;
+  --safe: #15803d;
+  --unsafe: #b91c1c;
+  --keyword: #7c3aed;
+  --comment: #6b7280;
+  --kvar: #b45309;
+  --sort: #0f766e;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #18181b;
+  --surface: #1f1f23;
+  --text: #e4e4e7;
+  --muted: #a1a1aa;
+  --border: #3f3f46;
+  --hover: #34343a;
+  --active-line: #ffffff0a;
+  --accent: #5b54ea;
+  --accent-hover: #6d67f0;
+  --kill: #cf2f2f;
+  --kill-hover: #dc2626;
+  --safe: #4ade80;
+  --unsafe: #f87171;
+  --keyword: #c4a7ff;
+  --comment: #9096a2;
+  --kvar: #fbbf6b;
+  --sort: #5eead4;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-hover: var(--hover);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-kill: var(--kill);
+  --color-kill-hover: var(--kill-hover);
+  --color-safe: var(--safe);
+  --color-unsafe: var(--unsafe);
+}

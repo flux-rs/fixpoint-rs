@@ -1,7 +1,8 @@
 # Horn regression tests
 
-Each `.smt2` file here is a task with an expected outcome. The test suite solves every file in `pos/` and `neg/` and
-checks its outcome. The files in `pending/` need a feature that isn't supported yet.
+Each `.smt2` file here is a task with an expected outcome. The test suite solves every file in `pos/`, `neg/` and
+`examples/`, and checks its outcome. The files in `examples/` are the examples of the web page (`web/`). The files in `pending/` need a
+feature that isn't supported yet.
 
 ## Origin
 
@@ -21,6 +22,7 @@ These tests are new:
   function at two instances.
 - `neg/fn-sort-collapse` checks that values of different function sorts aren't confused, as one `apply` per pair of
   encoded sorts, LF's, would confuse them.
+- `examples/` has short tasks written to be read. The web page shows them without the directive.
 - `pos/bags` and `neg/bags` use each operation of the bag theory, and `pos/bags` a kvar whose solution needs a qualifier
   over bags.
 

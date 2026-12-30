@@ -60,6 +60,16 @@ pub enum Pred {
     KVar(KVarApp),
 }
 
+impl Pred {
+    /// Returns where it is written.
+    pub fn span(&self) -> Span {
+        match self {
+            Pred::Expr(e) => e.span,
+            Pred::KVar(app) => app.span,
+        }
+    }
+}
+
 /// `($k e..)`: a kvar applied to expressions.
 #[derive(Debug)]
 pub struct KVarApp {

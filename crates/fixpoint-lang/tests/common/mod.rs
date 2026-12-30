@@ -13,9 +13,9 @@ use fixpoint_lang::syntax::{
 };
 use proptest::prelude::*;
 
-/// The `.smt2` files of the regression suite, `tests/horn/{pos,neg}`, sorted, with their contents.
+/// The `.smt2` files of the regression suite, `tests/horn/{pos,neg,examples}`, sorted, with their contents.
 pub fn corpus() -> Vec<(PathBuf, String)> {
-    smt2_files(&["pos", "neg"])
+    smt2_files(&["pos", "neg", "examples"])
 }
 
 /// The pending files of the regression suite, `tests/horn/pending/{pos,neg}`, sorted, with their contents (see

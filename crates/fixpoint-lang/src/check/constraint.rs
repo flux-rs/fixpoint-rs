@@ -12,7 +12,7 @@ use std::iter;
 use super::{Context, ItemCx};
 use fixpoint_core as core;
 
-use crate::ir::{Arena, FreeVar, Sort};
+use crate::ir::{Arena, FreeVar, HeadTag, Sort};
 use crate::symbol::Symbol;
 use crate::syntax::{self, Constraint, ConstraintKind, Error, Ident, KVarApp, Result};
 
@@ -49,15 +49,18 @@ impl ItemCx<'_> {
     }
 
     /// The build step for the constraint `c`, checked and resolved. A head of several conjuncts becomes an `and`
-    /// of heads, one per conjunct, with the same tag.
+    /// of heads, one per conjunct, with the same name.
     fn build_constraint(&mut self, c: &Constraint) -> Result<core::CstrId> {
         let err = |e: core::Error| Error::new(c.span, e.to_string());
         match &c.kind {
             ConstraintKind::Head { preds, tag } => {
-                let preds = self.build_preds(preds)?;
                 let mut heads = Vec::with_capacity(preds.len());
-                for p in preds {
-                    heads.push(self.cstr.head(p, tag.clone()).map_err(err)?);
+                for (p, built) in iter::zip(preds, self.build_preds(preds)?) {
+                    let tag = HeadTag {
+                        name: tag.clone(),
+                        span: p.span(),
+                    };
+                    heads.push(self.cstr.head(built, tag).map_err(err)?);
                 }
                 match heads[..] {
                     [head] => Ok(head),

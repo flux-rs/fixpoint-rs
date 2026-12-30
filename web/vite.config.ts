@@ -1,0 +1,23 @@
+import { resolve } from "node:path";
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+const root = resolve(import.meta.dirname, "..");
+const target = resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
+
+export default defineConfig({
+  // Relative links work at any path, such as that of a GitHub Pages site.
+  base: "./",
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: {
+      // What `cargo x build-wasm` writes. It loads the wasm next to it.
+      "fixpoint-wasm": resolve(target, "wasm32-unknown-emscripten/release/fixpoint-wasm.js"),
+    },
+  },
+  worker: { format: "es" },
+  // The bindings and the examples are outside this directory.
+  server: { fs: { allow: [root, target] } },
+  build: { outDir: resolve(target, "web"), emptyOutDir: true },
+});

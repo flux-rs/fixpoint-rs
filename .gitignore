@@ -1,5 +1,6 @@
 /target
 /external
+/web/node_modules
 __pycache__/
 # The generated corpora, which tests/corpus/gen.py makes
 /tests/corpus/flux/

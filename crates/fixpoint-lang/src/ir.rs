@@ -85,7 +85,7 @@ impl core::Lang for Arena {
     type Sort = Sort;
     type Inst = Box<[Sort]>;
     type Expr = ExprId;
-    type Tag = Option<Box<str>>;
+    type Tag = HeadTag;
     type Qual = Qualifier;
 
     fn as_var(&self, e: &ExprId) -> Option<VarId> {
@@ -109,6 +109,15 @@ impl core::Lang for Arena {
             _ => false,
         }
     }
+}
+
+/// What identifies a head in reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadTag {
+    /// The name that `(tag p "name")` gives it.
+    pub name: Option<Box<str>>,
+    /// Where its predicate is written, without the tag.
+    pub span: Span,
 }
 
 /// A qualifier, as [`fixpoint_core`] sees it. Matching its parameters binds its sort parameters.
@@ -169,8 +178,8 @@ impl core::Printer<Arena> for Arena {
     fn expr(&self, e: &ExprId, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.display(*e))
     }
-    fn tag(&self, t: &Option<Box<str>>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match t {
+    fn tag(&self, t: &HeadTag, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &t.name {
             Some(t) => write!(f, "{t:?}"),
             None => f.write_str("_"),
         }

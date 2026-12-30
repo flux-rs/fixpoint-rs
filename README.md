@@ -30,6 +30,19 @@ cargo x run tests/horn/pos/mod00.smt2 -- --api
 Plain `cargo build` and `cargo test` build without the bindings. The tests run both z3 and cvc5, so both must be on
 `PATH`.
 
+## Web page
+
+`web` is a page that solves tasks in the browser, with the solver compiled to wasm. Building it needs cmake, ninja, npm
+and Emscripten's `emcmake` on `PATH`:
+
+```sh
+cargo x build-web
+python3 -m http.server -d target/web
+```
+
+To work on the page, run `npm run dev` in `web` once the bindings are built, by `cargo x build-web` or
+`cargo x build-wasm`.
+
 ## Other directories
 
 - `tests/horn`: the regression tests, each with its expected outcome.

@@ -6,20 +6,41 @@ pub mod ir;
 pub mod symbol;
 pub mod syntax;
 
+use std::fmt;
+
 use fixpoint_core::{Config, verify};
 use fixpoint_data_structures::Idx;
 use fixpoint_smt::Solver;
 
-use crate::ir::{ArenaEncoder, EncodeError, Task};
+use crate::ir::{ArenaEncoder, EncodeError, HeadTag, Task};
 
-/// Solves `task` in `solver`, which has nothing declared yet, as `config` says. Returns the names of the heads that
-/// don't hold, so the task is safe if there are none. A head is named by its tag, or by its position among the heads if
-/// it has none.
+/// A head that doesn't hold.
+///
+/// `Display` prints the name its tag gives it, or its position among the heads if it has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedHead {
+    /// Its position among the heads, from 0. Each conjunct of a head counts as one.
+    pub index: usize,
+    /// Its name and where it is written.
+    pub tag: HeadTag,
+}
+
+impl fmt::Display for FailedHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.tag.name {
+            Some(name) => f.write_str(name),
+            None => write!(f, "head {}", self.index),
+        }
+    }
+}
+
+/// Solves `task` in `solver`, which has nothing declared yet, as `config` says. Returns the heads that
+/// don't hold, so the task is safe if there are none.
 pub fn verify_task<S: Solver>(
     task: &Task,
     config: &Config,
     solver: &mut S,
-) -> Result<Vec<String>, EncodeError> {
+) -> Result<Vec<FailedHead>, EncodeError> {
     let (mut encoder, assertions) = ArenaEncoder::new(task, solver.cx())?;
     for a in assertions {
         solver.assert(a)?;
@@ -33,9 +54,9 @@ pub fn verify_task<S: Solver>(
         solver,
         &mut encoder,
     )?;
-    let names = outcome.failed.iter().map(|&h| match &c.head(h).tag {
-        Some(tag) => tag.to_string(),
-        None => format!("head {}", h.index()),
+    let failed = outcome.failed.iter().map(|&h| FailedHead {
+        index: h.index(),
+        tag: c.head(h).tag.clone(),
     });
-    Ok(names.collect())
+    Ok(failed.collect())
 }

@@ -1,8 +1,16 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
-# Not `xtask`: its dependencies turn on features of the others', which would build them again.
-default-members = ["crates/*"]
+# Not `xtask`: its dependencies turn on features of the others', which would build them again. Not `fixpoint-wasm`: it
+# turns on the z3 bindings, which need libz3.
+default-members = [
+    "crates/fixpoint-cli",
+    "crates/fixpoint-core",
+    "crates/fixpoint-data-structures",
+    "crates/fixpoint-lang",
+    "crates/fixpoint-profile",
+    "crates/fixpoint-smt",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -28,6 +36,7 @@ thiserror = "2"
 insta = "1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 z3-sys = "0.14"
+wasm-bindgen = "0.2.131"
 cvc5-sys = { version = "0.6.1", features = ["static"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

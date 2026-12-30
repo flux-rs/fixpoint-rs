@@ -3,10 +3,35 @@ x = "xtask"
 xtask = "run --package xtask --"
 
 [env]
-# The z3 bindings link the libz3.a `cargo x z3` unpacks here. An exported variable takes precedence.
-Z3_LIBRARY_PATH_OVERRIDE = { value = "solvers/z3/lib", relative = true }
+# The z3 bindings link the libz3.a `cargo x download z3` unpacks here. An exported variable takes precedence.
+Z3_LIBRARY_PATH_OVERRIDE = { value = "external/z3/lib", relative = true }
 # Without this, the bindings ask pkg-config for z3 first, and a system z3 it finds (an old one, on CI's Ubuntu) comes
 # before the path above.
 Z3_NO_PKG_CONFIG = "1"
-# The cvc5 bindings link the library `cargo x cvc5` unpacks here. An exported variable takes precedence.
-CVC5_LIB_DIR = { value = "solvers/cvc5/lib", relative = true }
+# The cvc5 bindings link the library `cargo x download cvc5` unpacks here. An exported variable takes precedence.
+CVC5_LIB_DIR = { value = "external/cvc5/lib", relative = true }
+
+# For wasm, this replaces the build script of z3-sys, so none of the variables above apply. It links the libz3.a that
+# `cargo x build-z3-wasm` compiles. The path is relative to the workspace root, where the linker runs.
+[target.wasm32-unknown-emscripten.z3]
+rustc-link-lib = ["z3"]
+rustc-link-search = ["native=external/z3-wasm"]
+
+[target.wasm32-unknown-emscripten]
+rustflags = [
+    "-Crelocation-model=static",
+    # Run the `wasm-bindgen` on `PATH` on the linked module. Its version must be that of the crate in Cargo.lock.
+    "-Clink-arg=-sWASM_BINDGEN",
+    "-Clink-arg=-Wno-experimental",
+    # Make the output an ES module that exports a function to create an instance.
+    "-Clink-arg=-sMODULARIZE",
+    "-Clink-arg=-sEXPORT_ES6",
+    # Link the C++ runtime, which z3 needs.
+    "-Clink-arg=-sDEFAULT_TO_CXX",
+    # Keep the object file that registers z3's tactics, which nothing else refers to.
+    "-Clink-arg=-Wl,--undefined=z3_register_builtins",
+    # The defaults are too small for z3: 16 MB of memory, which can't grow, and a stack of 64 KB.
+    "-Clink-arg=-sALLOW_MEMORY_GROWTH",
+    "-Clink-arg=-sMAXIMUM_MEMORY=4GB",
+    "-Clink-arg=-sSTACK_SIZE=8MB",
+]

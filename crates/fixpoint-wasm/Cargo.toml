@@ -1,0 +1,16 @@
+[package]
+name = "fixpoint-wasm"
+description = "JavaScript bindings of fixpoint-rs, compiled to wasm with Emscripten"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fixpoint-lang.workspace = true
+fixpoint-smt = { workspace = true, features = ["z3-api"] }
+wasm-bindgen.workspace = true

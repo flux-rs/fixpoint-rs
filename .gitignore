@@ -1,5 +1,5 @@
 /target
-/solvers
+/external
 __pycache__/
 # The generated corpora, which tests/corpus/gen.py makes
 /tests/corpus/flux/

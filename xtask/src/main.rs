@@ -1,8 +1,20 @@
-//! `cargo x z3` (or `cargo x cvc5`) downloads the library the z3 (or cvc5) bindings link into `solvers/z3` (or
-//! `solvers/cvc5`), unless it is already there.
+//! `cargo x download z3` (or `cargo x download cvc5`) downloads the library the z3 (or cvc5) bindings link into
+//! `external/z3` (or `external/cvc5`), unless it is already there.
 //!
-//! `cargo x <build|check|test|clippy> [-- args..]` downloads both, then runs `cargo <command> [args..]` from the
-//! workspace root, with both bindings. `check` and `clippy` also cover this crate. Arguments for cargo go after
+//! `cargo x download z3-src` downloads the source code of the same z3 release into `external/z3-src`, unless it is
+//! already there.
+//!
+//! `cargo x build-z3-wasm` does the same, then compiles it to wasm, into `external/z3-wasm/libz3.a`. It needs cmake,
+//! ninja and Emscripten's `emcmake` on `PATH`.
+//!
+//! `cargo x build-wasm [-- args..]` compiles the JavaScript bindings, the crate `fixpoint-wasm`, to wasm, with the link
+//! flags in `.cargo/config.toml`. It compiles z3 first, as `cargo x build-z3-wasm` does, and downloads into
+//! `external/wasm-bindgen` the `wasm-bindgen` tool of the version in `Cargo.lock`, unless it is already there. It
+//! writes `fixpoint-wasm.js`, and the wasm that it loads, to `target/wasm32-unknown-emscripten/release`. `--debug`
+//! makes a debug build, in `debug` instead. Arguments for cargo go after `--`.
+//!
+//! `cargo x <build|check|test|clippy> [-- args..]` downloads both libraries, then runs `cargo <command> [args..]` from
+//! the workspace root, with both bindings. `check` and `clippy` also cover this crate. Arguments for cargo go after
 //! `--`, e.g. `cargo x test -- -p fixpoint-smt`.
 //!
 //! `cargo x run [file] [-- args..]` does the same for `cargo run -p fixpoint-cli`, running `fixpoint [args..] [file]`,
@@ -12,9 +24,9 @@
 //! `--no-z3` and `--no-cvc5` (e.g. `cargo x test --no-z3`) build without that solver's bindings, and don't download it.
 
 use std::fs::{self, File};
-use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
+use std::{env, io};
 
 use anyhow::{Context, Result, bail};
 use zip::ZipArchive;
@@ -29,10 +41,24 @@ mod flags {
             optional --no-z3
             /// Build without the cvc5 bindings, and don't download cvc5.
             optional --no-cvc5
-            /// Download the z3 library the z3 bindings link, unless it is already there.
-            cmd z3 {}
-            /// Download the cvc5 library the cvc5 bindings link, unless it is already there.
-            cmd cvc5 {}
+            /// Download a solver, unless it is already there.
+            cmd download {
+                /// Download the z3 library the z3 bindings link.
+                cmd z3 {}
+                /// Download the source code of z3.
+                cmd z3-src {}
+                /// Download the cvc5 library the cvc5 bindings link.
+                cmd cvc5 {}
+            }
+            /// Compile z3 to wasm with Emscripten, downloading its source code unless it is already there.
+            cmd build-z3-wasm {}
+            /// Compile the JavaScript bindings to wasm with Emscripten, compiling z3 first.
+            cmd build-wasm {
+                /// Make a debug build.
+                optional --debug
+                /// Arguments for cargo, after `--`.
+                repeated args: String
+            }
             /// Run `cargo build`.
             cmd build {
                 /// Arguments for cargo, after `--`.
@@ -66,7 +92,7 @@ mod flags {
     }
 }
 
-/// The z3 release whose library the z3 bindings link.
+/// The z3 release to download.
 const Z3_VERSION: &str = "5.4.1";
 
 /// The cvc5 release whose library the cvc5 bindings link.
@@ -78,8 +104,15 @@ fn main() -> Result<()> {
         .parent()
         .context("xtask has no parent directory")?;
     let (command, args) = match flags.subcommand {
-        flags::XtaskCmd::Z3(_) => return z3(root),
-        flags::XtaskCmd::Cvc5(_) => return cvc5(root),
+        flags::XtaskCmd::Download(c) => {
+            return match c.subcommand {
+                flags::DownloadCmd::Z3(_) => z3(root),
+                flags::DownloadCmd::Z3Src(_) => z3_src(root),
+                flags::DownloadCmd::Cvc5(_) => cvc5(root),
+            };
+        }
+        flags::XtaskCmd::BuildZ3Wasm(_) => return build_z3_wasm(root),
+        flags::XtaskCmd::BuildWasm(c) => return build_wasm(root, c.debug, &c.args),
         flags::XtaskCmd::Build(c) => ("build", c.args),
         flags::XtaskCmd::Check(c) => ("check", c.args),
         flags::XtaskCmd::Test(c) => ("test", c.args),
@@ -130,13 +163,14 @@ fn main() -> Result<()> {
     exit(status.code().unwrap_or(1));
 }
 
-/// Puts `libz3.a` of the z3 release in `solvers/z3/lib`, alone: the linker would prefer a `libz3.so` next to it.
+/// Puts `libz3.a` of the z3 release in `external/z3/lib`, alone: the linker would prefer a `libz3.so` next to it.
 fn z3(root: &Path) -> Result<()> {
     let v = Z3_VERSION;
     let url = format!(
         "https://github.com/Z3Prover/z3/releases/download/z3-{v}/z3-{v}-x64-glibc-2.39.zip"
     );
-    fetch(root, "z3", v, &url, |mut archive, dir| {
+    fetch(root, "z3", v, &url, |archive, dir| {
+        let mut archive = open_zip(archive)?;
         let mut lib = archive.by_name(&format!("z3-{v}-x64-glibc-2.39/bin/libz3.a"))?;
         fs::create_dir(dir.join("lib"))?;
         io::copy(&mut lib, &mut File::create(dir.join("lib/libz3.a"))?)?;
@@ -144,38 +178,154 @@ fn z3(root: &Path) -> Result<()> {
     })
 }
 
-/// Unpacks the cvc5 release into `solvers/cvc5`.
+/// Unpacks the source code of the z3 release into `external/z3-src`.
+fn z3_src(root: &Path) -> Result<()> {
+    let v = Z3_VERSION;
+    let url = format!("https://github.com/Z3Prover/z3/archive/refs/tags/z3-{v}.zip");
+    fetch(root, "z3-src", v, &url, |archive, dir| {
+        let mut archive = open_zip(archive)?;
+        // The archive has one directory, `z3-z3-{v}`, with the repository in it.
+        archive.extract_unwrapped_root_dir(dir, zip::read::root_dir_common_filter)?;
+        Ok(())
+    })
+}
+
+/// Compiles the z3 release to wasm, into `external/z3-wasm/libz3.a`.
+fn build_z3_wasm(root: &Path) -> Result<()> {
+    z3_src(root)?;
+    let mut configure = Command::new("emcmake");
+    configure
+        .args(["cmake", "-S", "external/z3-src", "-B", "external/z3-wasm"])
+        .args(["-G", "Ninja"])
+        .arg("-DCMAKE_BUILD_TYPE=Release")
+        .arg("-DBUILD_SHARED_LIBS=OFF")
+        .arg("-DZ3_SINGLE_THREADED=ON")
+        // Rust's standard library for Emscripten unwinds with wasm exceptions, and both must use the same mechanism.
+        .arg("-DCMAKE_CXX_FLAGS=-fwasm-exceptions -sSUPPORT_LONGJMP=wasm");
+    run(root, &mut configure).context("configuring z3 (is Emscripten on `PATH`?)")?;
+
+    let mut build = Command::new("cmake");
+    build
+        .args(["--build", "external/z3-wasm"])
+        .args(["--target", "libz3", "--parallel"]);
+    run(root, &mut build).context("compiling z3")
+}
+
+/// The target of the JavaScript bindings.
+const WASM_TARGET: &str = "wasm32-unknown-emscripten";
+
+/// Compiles the crate `fixpoint-wasm` to wasm, passing `args` to cargo. Makes a release build, unless `debug` is set.
+fn build_wasm(root: &Path, debug: bool, args: &[String]) -> Result<()> {
+    build_z3_wasm(root)?;
+    // Emscripten runs the `wasm-bindgen` that is first on `PATH`.
+    let mut path = vec![wasm_bindgen(root)?];
+    path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+
+    let mut cargo = Command::new("cargo");
+    cargo
+        .args(["build", "-p", "fixpoint-wasm", "--target", WASM_TARGET])
+        .args((!debug).then_some("--release"))
+        .args(args)
+        .env("PATH", env::join_paths(path)?)
+        // These would replace the flags in `.cargo/config.toml`.
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    run(root, &mut cargo).context("compiling fixpoint-wasm")?;
+
+    let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| "target".into(), PathBuf::from);
+    let out = target
+        .join(WASM_TARGET)
+        .join(if debug { "debug" } else { "release" })
+        .join("fixpoint-wasm.js");
+    println!("The bindings are in {}", out.display());
+    Ok(())
+}
+
+/// Unpacks the release of the `wasm-bindgen` tool into `external/wasm-bindgen`, and returns that directory. Its version
+/// is that of the crate in `Cargo.lock`, since both must be the same.
+fn wasm_bindgen(root: &Path) -> Result<PathBuf> {
+    let out = Command::new("cargo")
+        .args(["pkgid", "wasm-bindgen"])
+        .current_dir(root)
+        .output()
+        .context("running cargo pkgid")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("finding the version of wasm-bindgen: {}", err.trim());
+    }
+    // The id ends in `#wasm-bindgen@{version}`.
+    let id = String::from_utf8(out.stdout)?;
+    let (_, v) = id
+        .trim()
+        .rsplit_once('@')
+        .with_context(|| format!("no version in the package id `{}`", id.trim()))?;
+    let url = format!(
+        "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/{v}/wasm-bindgen-{v}-x86_64-unknown-linux-musl.tar.gz"
+    );
+    fetch(root, "wasm-bindgen", v, &url, |archive, dir| {
+        // The archive has one directory, with the tool in it.
+        let mut tar = Command::new("tar");
+        tar.arg("-xzf")
+            .arg(archive)
+            .arg("-C")
+            .arg(dir)
+            .arg("--strip-components=1");
+        run(root, &mut tar)
+    })?;
+    Ok(root.join("external/wasm-bindgen"))
+}
+
+/// Runs `command` in `root`. Fails if it can't be started, or if it exits with an error.
+fn run(root: &Path, command: &mut Command) -> Result<()> {
+    let program = command.get_program().display().to_string();
+    let status = command
+        .current_dir(root)
+        .status()
+        .with_context(|| format!("running {program}"))?;
+    if !status.success() {
+        bail!("{program} failed: {status}");
+    }
+    Ok(())
+}
+
+/// Unpacks the cvc5 release into `external/cvc5`.
 fn cvc5(root: &Path) -> Result<()> {
     let url = format!(
         "https://github.com/cvc5/cvc5/releases/download/cvc5-{CVC5_VERSION}/cvc5-Linux-x86_64-static.zip"
     );
-    fetch(root, "cvc5", CVC5_VERSION, &url, |mut archive, dir| {
+    fetch(root, "cvc5", CVC5_VERSION, &url, |archive, dir| {
+        let mut archive = open_zip(archive)?;
         // The archive has one directory, `cvc5-Linux-x86_64-static`, with `lib`, `include` and `bin` in it.
         archive.extract_unwrapped_root_dir(dir, zip::read::root_dir_common_filter)?;
         Ok(())
     })
 }
 
-/// Downloads the archive at `url` and calls `unpack` with it and `solvers/{name}`, unless `solvers/{name}/VERSION`
-/// says `version` already.
+/// Opens the zip archive at `path`.
+fn open_zip(path: &Path) -> Result<ZipArchive<File>> {
+    Ok(ZipArchive::new(File::open(path)?)?)
+}
+
+/// Downloads the archive at `url` and calls `unpack` with its path and `external/{name}`, unless
+/// `external/{name}/VERSION` says `version` already.
 fn fetch(
     root: &Path,
     name: &str,
     version: &str,
     url: &str,
-    unpack: impl FnOnce(ZipArchive<File>, &Path) -> Result<()>,
+    unpack: impl FnOnce(&Path, &Path) -> Result<()>,
 ) -> Result<()> {
-    let dir = root.join("solvers").join(name);
+    let dir = root.join("external").join(name);
     let marker = dir.join("VERSION");
     if fs::read_to_string(&marker).is_ok_and(|v| v.trim() == version) {
         return Ok(());
     }
     if dir.exists() {
-        fs::remove_dir_all(&dir).with_context(|| format!("removing the old solvers/{name}"))?;
+        fs::remove_dir_all(&dir).with_context(|| format!("removing the old external/{name}"))?;
     }
     fs::create_dir_all(&dir)?;
 
-    let archive = root.join("solvers").join(format!("{name}.zip"));
+    let archive = root.join("external").join(format!("{name}.download"));
     let status = Command::new("curl")
         .args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3"])
         .arg("-o")
@@ -186,8 +336,7 @@ fn fetch(
     if !status.success() {
         bail!("downloading {url} failed");
     }
-    unpack(ZipArchive::new(File::open(&archive)?)?, &dir)
-        .with_context(|| format!("unpacking {url}"))?;
+    unpack(&archive, &dir).with_context(|| format!("unpacking {url}"))?;
     fs::remove_file(&archive)?;
     fs::write(&marker, format!("{version}\n"))?;
     Ok(())

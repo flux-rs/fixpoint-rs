@@ -12,11 +12,11 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::error::ErrorKind;
 use clap::{ArgAction, CommandFactory as _, Parser, ValueEnum};
-use fixpoint_core::{Config, WeakenOrder, verify};
-use fixpoint_data_structures::Idx;
+use fixpoint_core::{Config, WeakenOrder};
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{ArenaEncoder, EncodeError, Task};
+use fixpoint_lang::ir::{EncodeError, Task};
 use fixpoint_lang::syntax::{self, TaskOption, parse};
+use fixpoint_lang::verify_task;
 use fixpoint_profile::{Recorder, Timer, enabled, time_it, timer};
 use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver, with_timeout};
 
@@ -292,11 +292,9 @@ fn run(args: Args) -> Result<bool> {
             )
         }
     };
-    let failed = failed.map_err(|err| match err {
-        EncodeError::Unsupported {
-            span: Some(span), ..
-        } => at(syntax::Error::new(span, err.to_string())),
-        err => anyhow!(err),
+    let failed = failed.map_err(|err| match err.span() {
+        Some(span) => at(syntax::Error::new(span, err.to_string())),
+        None => anyhow!(err),
     })?;
     if failed.is_empty() {
         println!("safe");
@@ -332,31 +330,4 @@ fn verify_and_stop<S: Solver>(
     let failed = with_timeout(&mut solver, timeout, |s| verify_task(task, config, s));
     time_it("stop-solver", || drop(solver));
     failed
-}
-
-/// Solves `task` in `solver`, which has nothing declared yet, as `config` says. Returns how each head that doesn't hold is named: by its
-/// tag, or by its position among the heads if it has none.
-fn verify_task<S: Solver>(
-    task: &Task,
-    config: &Config,
-    solver: &mut S,
-) -> Result<Vec<String>, EncodeError> {
-    let (mut encoder, assertions) = ArenaEncoder::new(task, solver.cx())?;
-    for a in assertions {
-        solver.assert(a)?;
-    }
-    let c = &task.constraint;
-    let outcome = verify(
-        &task.arena,
-        c,
-        &task.qualifiers,
-        config,
-        solver,
-        &mut encoder,
-    )?;
-    let names = outcome.failed.iter().map(|&h| match &c.head(h).tag {
-        Some(tag) => tag.to_string(),
-        None => format!("head {}", h.index()),
-    });
-    Ok(names.collect())
 }

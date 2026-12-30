@@ -56,6 +56,16 @@ pub enum EncodeError {
     RecursiveDefine(Symbol),
 }
 
+impl EncodeError {
+    /// Returns where in the source the error is. Returns `None` if it isn't at a place in the source.
+    pub fn span(&self) -> Option<Span> {
+        match self {
+            EncodeError::Unsupported { span, .. } => *span,
+            _ => None,
+        }
+    }
+}
+
 impl From<smt::Error> for EncodeError {
     fn from(err: smt::Error) -> Self {
         EncodeError::Smt(err)

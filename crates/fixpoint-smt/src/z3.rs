@@ -3,9 +3,9 @@
 //! # Building
 //!
 //! The `z3-api` feature links libz3, which must be z3 4.15.4 or later: earlier versions can't declare parametric
-//! datatypes through the API. `cargo x z3` (and every other `cargo x` command, e.g. `cargo x test`; see `xtask/`)
-//! downloads the z3 5.4.1 release, the version CI's z3 binary has, and puts its static `libz3.a` alone in
-//! `solvers/z3/lib`, which `.cargo/config.toml`'s `Z3_LIBRARY_PATH_OVERRIDE` points z3-sys at.
+//! datatypes through the API. `cargo x download z3` (and each `cargo x` command that builds the workspace, e.g.
+//! `cargo x test`; see `xtask/`) downloads the z3 5.4.1 release, the version CI's z3 binary has, and puts its static
+//! `libz3.a` alone in `external/z3/lib`, which `.cargo/config.toml`'s `Z3_LIBRARY_PATH_OVERRIDE` points z3-sys at.
 //!
 //! Without `cargo x`, e.g. `cargo build --features z3-api`, the build links that `libz3.a` if it is there, and
 //! otherwise the system's libz3 (z3-sys's default, found with pkg-config). To link a libz3 elsewhere, export

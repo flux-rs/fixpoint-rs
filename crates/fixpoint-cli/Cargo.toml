@@ -19,7 +19,6 @@ cvc5-api = ["fixpoint-smt/cvc5-api"]
 fixpoint-profile.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-fixpoint-data-structures.workspace = true
 fixpoint-smt.workspace = true
 fixpoint-core.workspace = true
 fixpoint-lang.workspace = true

@@ -10,6 +10,7 @@ A solver for Horn constraints over SMT expressions, with kvars solved by elimina
 | `fixpoint-lang` | The built-in `.smt2` constraint language: syntax, sort checking, and encoding into SMT. |
 | `fixpoint-smt` | SMT terms, printing, and the solver backends: z3 and cvc5, as processes or through their APIs. |
 | `fixpoint-cli` | The `fixpoint` command-line tool. |
+| `fixpoint-wasm` | JavaScript bindings, compiled to wasm with Emscripten. |
 | `fixpoint-data-structures` | Typed indices, index vectors, bit sets and slice pools. |
 | `fixpoint-profile` | Timers for the phases of a solve. |
 
@@ -18,7 +19,7 @@ The syntax of the constraint language is documented in the `syntax` module of `f
 ## Building and testing
 
 `fixpoint` runs z3 or cvc5 as a process by default, so either needs to be on `PATH`. To also build the bindings to
-their libraries, use `cargo x`, which downloads them into `solvers/`:
+their libraries, use `cargo x`, which downloads them into `external/`:
 
 ```sh
 cargo x build

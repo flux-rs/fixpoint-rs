@@ -7,10 +7,10 @@
 //! of a cvc5 release archive: `CVC5_LIB_DIR` names its `lib` directory. Without it, cvc5-sys clones cvc5 and builds
 //! it from source, which takes long. Building the bindings also needs libclang.
 //!
-//! `cargo x cvc5` (and every other `cargo x` command, e.g. `cargo x test`; see `xtask/`) downloads the cvc5 1.5.0
-//! release archive (`cvc5-Linux-x86_64-static.zip`) and unpacks it into `solvers/cvc5`, which `.cargo/config.toml`'s
-//! `CVC5_LIB_DIR` points at. To link another cvc5, set `CVC5_LIB_DIR` to its `lib` directory: an exported variable
-//! takes precedence. cvc5 before 1.4.0 won't do: its C API exits the process on an error.
+//! `cargo x download cvc5` (and each `cargo x` command that builds the workspace, e.g. `cargo x test`; see `xtask/`)
+//! downloads the cvc5 1.5.0 release archive (`cvc5-Linux-x86_64-static.zip`) and unpacks it into `external/cvc5`, which
+//! `.cargo/config.toml`'s `CVC5_LIB_DIR` points at. To link another cvc5, set `CVC5_LIB_DIR` to its `lib` directory: an
+//! exported variable takes precedence. cvc5 before 1.4.0 won't do: its C API exits the process on an error.
 //!
 //! # Semantics
 //!

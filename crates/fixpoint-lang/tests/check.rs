@@ -6,11 +6,11 @@ mod common;
 
 use std::path::Path;
 
-use fixpoint_core::verify;
 use fixpoint_lang::check::Context;
-use fixpoint_lang::ir::{ArenaEncoder, Task};
+use fixpoint_lang::ir::Task;
 use fixpoint_lang::syntax::parse;
-use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver, Solver};
+use fixpoint_lang::verify_task;
+use fixpoint_smt::{Dialect, ProcessConfig, ProcessSolver};
 
 /// The verdict a file expects, from its directive.
 fn expected(src: &str) -> Option<bool> {
@@ -30,21 +30,9 @@ fn verdict(task: &Task, dialect: Dialect) -> Result<bool, String> {
         ..ProcessConfig::new(dialect)
     };
     let mut solver = ProcessSolver::new(&config).map_err(|e| e.to_string())?;
-    let (mut encoder, assertions) =
-        ArenaEncoder::new(task, solver.cx()).map_err(|e| e.to_string())?;
-    for a in assertions {
-        solver.assert(a).map_err(|e| e.to_string())?;
-    }
-    let outcome = verify(
-        &task.arena,
-        &task.constraint,
-        &task.qualifiers,
-        &task.options.config(),
-        &mut solver,
-        &mut encoder,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(outcome.is_safe())
+    let failed =
+        verify_task(task, &task.options.config(), &mut solver).map_err(|e| e.to_string())?;
+    Ok(failed.is_empty())
 }
 
 /// The safe files of the suite that aren't proved safe yet, with what they wait for.

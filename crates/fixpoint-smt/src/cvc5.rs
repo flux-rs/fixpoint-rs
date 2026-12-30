@@ -8,9 +8,10 @@
 //! it from source, which takes long. Building the bindings also needs libclang.
 //!
 //! `cargo x download cvc5` (and each `cargo x` command that builds the workspace, e.g. `cargo x test`; see `xtask/`)
-//! downloads the cvc5 1.5.0 release archive (`cvc5-Linux-x86_64-static.zip`) and unpacks it into `external/cvc5`, which
-//! `.cargo/config.toml`'s `CVC5_LIB_DIR` points at. To link another cvc5, set `CVC5_LIB_DIR` to its `lib` directory: an
-//! exported variable takes precedence. cvc5 before 1.4.0 won't do: its C API exits the process on an error.
+//! downloads the cvc5 1.5.0 release archive for the machine (e.g. `cvc5-Linux-x86_64-static.zip`) and unpacks it
+//! into `external/cvc5`, which `.cargo/config.toml`'s `CVC5_LIB_DIR` points at. To link another cvc5, set
+//! `CVC5_LIB_DIR` to its `lib` directory: an exported variable takes precedence. cvc5 before 1.4.0 won't do: its C
+//! API exits the process on an error.
 //!
 //! # Semantics
 //!

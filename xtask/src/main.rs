@@ -170,18 +170,31 @@ fn main() -> Result<()> {
     exit(status.code().unwrap_or(1));
 }
 
-/// Puts `libz3.a` of the z3 release in `external/z3/lib`, alone: the linker would prefer a `libz3.so` next to it.
+/// Puts `libz3.a` of the z3 release in `external/z3/lib`, alone: the linker would prefer a `libz3.so` (or
+/// `libz3.dylib`) next to it.
 fn z3(root: &Path) -> Result<()> {
     let v = Z3_VERSION;
-    let url = format!(
-        "https://github.com/Z3Prover/z3/releases/download/z3-{v}/z3-{v}-x64-glibc-2.39.zip"
-    );
+    // The archive has one directory, named as the archive is.
+    let name = format!("z3-{v}-{}", z3_platform()?);
+    let url = format!("https://github.com/Z3Prover/z3/releases/download/z3-{v}/{name}.zip");
     fetch(root, "z3", v, &url, |archive, dir| {
         let mut archive = open_zip(archive)?;
-        let mut lib = archive.by_name(&format!("z3-{v}-x64-glibc-2.39/bin/libz3.a"))?;
+        let mut lib = archive.by_name(&format!("{name}/bin/libz3.a"))?;
         fs::create_dir(dir.join("lib"))?;
         io::copy(&mut lib, &mut File::create(dir.join("lib/libz3.a"))?)?;
         Ok(())
+    })
+}
+
+/// The platform in the name of the z3 release archive for this machine. The OS version in it differs between
+/// archives, and may change with the release.
+fn z3_platform() -> Result<&'static str> {
+    Ok(match (env::consts::OS, env::consts::ARCH) {
+        ("linux", "x86_64") => "x64-glibc-2.39",
+        ("linux", "aarch64") => "arm64-glibc-2.38",
+        ("macos", "x86_64") => "x64-osx-13.3",
+        ("macos", "aarch64") => "arm64-osx-13.3",
+        _ => return Err(unsupported_platform()),
     })
 }
 
@@ -281,8 +294,9 @@ fn wasm_bindgen(root: &Path) -> Result<PathBuf> {
         .trim()
         .rsplit_once('@')
         .with_context(|| format!("no version in the package id `{}`", id.trim()))?;
+    let target = wasm_bindgen_target()?;
     let url = format!(
-        "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/{v}/wasm-bindgen-{v}-x86_64-unknown-linux-musl.tar.gz"
+        "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/{v}/wasm-bindgen-{v}-{target}.tar.gz"
     );
     fetch(root, "wasm-bindgen", v, &url, |archive, dir| {
         // The archive has one directory, with the tool in it.
@@ -295,6 +309,16 @@ fn wasm_bindgen(root: &Path) -> Result<PathBuf> {
         run(root, &mut tar)
     })?;
     Ok(root.join("external/wasm-bindgen"))
+}
+
+/// The target triple in the name of the `wasm-bindgen` release archive for this machine.
+fn wasm_bindgen_target() -> Result<String> {
+    let os = match env::consts::OS {
+        "linux" => "unknown-linux-musl",
+        "macos" => "apple-darwin",
+        _ => return Err(unsupported_platform()),
+    };
+    Ok(format!("{}-{os}", env::consts::ARCH))
 }
 
 /// Runs `command` in the directory `dir`. Fails if it can't be started, or if it exits with an error.
@@ -312,15 +336,40 @@ fn run(dir: &Path, command: &mut Command) -> Result<()> {
 
 /// Unpacks the cvc5 release into `external/cvc5`.
 fn cvc5(root: &Path) -> Result<()> {
+    let platform = cvc5_platform()?;
     let url = format!(
-        "https://github.com/cvc5/cvc5/releases/download/cvc5-{CVC5_VERSION}/cvc5-Linux-x86_64-static.zip"
+        "https://github.com/cvc5/cvc5/releases/download/cvc5-{CVC5_VERSION}/cvc5-{platform}-static.zip"
     );
     fetch(root, "cvc5", CVC5_VERSION, &url, |archive, dir| {
         let mut archive = open_zip(archive)?;
-        // The archive has one directory, `cvc5-Linux-x86_64-static`, with `lib`, `include` and `bin` in it.
+        // The archive has one directory, e.g. `cvc5-Linux-x86_64-static`, with `lib`, `include` and `bin` in it.
         archive.extract_unwrapped_root_dir(dir, zip::read::root_dir_common_filter)?;
         Ok(())
     })
+}
+
+/// The platform in the name of the cvc5 release archive for this machine.
+fn cvc5_platform() -> Result<String> {
+    let os = match env::consts::OS {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        _ => return Err(unsupported_platform()),
+    };
+    let arch = match env::consts::ARCH {
+        "x86_64" => "x86_64",
+        "aarch64" => "arm64",
+        _ => return Err(unsupported_platform()),
+    };
+    Ok(format!("{os}-{arch}"))
+}
+
+/// The error for a machine that no release is downloaded for.
+fn unsupported_platform() -> anyhow::Error {
+    anyhow::anyhow!(
+        "no release to download for {} on {}: only Linux and macOS on x86_64 and aarch64",
+        env::consts::OS,
+        env::consts::ARCH
+    )
 }
 
 /// Opens the zip archive at `path`.

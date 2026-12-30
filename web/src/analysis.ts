@@ -5,9 +5,12 @@ import {
   EditorView,
   hoverTooltip,
   keymap,
+  showTooltip,
+  type Tooltip,
   ViewPlugin,
   type ViewUpdate,
 } from "@codemirror/view";
+import { Vim } from "@replit/codemirror-vim";
 import type { Analysis, Decl, Diagnostic } from "./analyzer";
 import { appendHighlighted } from "./language";
 import { Message } from "./marks";
@@ -21,8 +24,8 @@ export type Analyze = (source: string) => Promise<Analysis | null>;
 /**
  * Analyzes the text as it is written, with `analyze`: underlines what is wrong, and with `errorLens` tints its line and
  * shows the message after it, highlights the declaration and the uses of the name at the cursor, shows what is wrong and
- * what a name is on hover, and jumps to the declaration of the name at the cursor with F12, or of the one clicked with
- * Ctrl or ⌘.
+ * what a name is on hover, and jumps to the declaration of the name at the cursor with F12 (or `gd` in vim mode), of
+ * the one clicked with Ctrl or ⌘, or of the one right-clicked, from its menu.
  */
 export function analysis(analyze: Analyze, errorLens: boolean) {
   return [
@@ -33,7 +36,8 @@ export function analysis(analyze: Analyze, errorLens: boolean) {
     highlights,
     tooltips,
     keymap.of([{ key: "F12", run: (view) => goToDecl(view, view.state.selection.main.head) }]),
-    EditorView.domEventHandlers({ mousedown: goToClicked }),
+    EditorView.domEventHandlers({ mousedown: goToClicked, contextmenu: openMenu }),
+    menu,
     theme,
   ];
 }
@@ -307,15 +311,28 @@ function code(text: string, className = ""): HTMLElement {
   return dom;
 }
 
+/** Where the declaration of the name at `pos` starts, if it is declared in the text. */
+function declAt(state: EditorState, pos: number): number | null {
+  const value = state.field(names);
+  const at = value && occurrenceAt(value, pos);
+  return (at && value.decls[at.decl]?.span?.start) ?? null;
+}
+
 /** Moves the cursor to the declaration of the name at `pos`, if it is declared in the text. */
 function goToDecl(view: EditorView, pos: number): boolean {
-  const value = view.state.field(names);
-  const at = value && occurrenceAt(value, pos);
-  const span = at && value.decls[at.decl]?.span;
-  if (!span) return false;
-  view.dispatch({ selection: { anchor: span.start }, effects: EditorView.scrollIntoView(span.start, { y: "center" }) });
+  const start = declAt(view.state, pos);
+  if (start === null) return false;
+  view.dispatch({ selection: { anchor: start }, effects: EditorView.scrollIntoView(start, { y: "center" }) });
   return true;
 }
+
+// In vim mode, `gd` is a motion to the declaration of the name at the cursor, which adds a jump point: Ctrl-o goes back.
+// Off a name declared in the text it doesn't move.
+Vim.defineMotion("goToDecl", (cm, head) => {
+  const start = declAt(cm.cm6.state, cm.indexFromPos(head));
+  return start === null ? null : cm.posFromIndex(start);
+});
+Vim.mapCommand("gd", "motion", "goToDecl", { toJumplist: true }, {});
 
 /** Ctrl-click, or ⌘-click, jumps to the declaration of the name clicked. */
 function goToClicked(event: MouseEvent, view: EditorView): boolean {
@@ -324,6 +341,74 @@ function goToClicked(event: MouseEvent, view: EditorView): boolean {
   if (pos === null || !goToDecl(view, pos)) return false;
   event.preventDefault();
   return true;
+}
+
+const setMenu = StateEffect.define<number | null>();
+
+/** The menu of the name right-clicked, at where it is. It closes when the text or the selection changes. */
+const menu = StateField.define<Tooltip | null>({
+  create: () => null,
+  update(tooltip, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setMenu)) return effect.value === null ? null : menuTooltip(effect.value);
+    }
+    return tr.docChanged || tr.selection ? null : tooltip;
+  },
+  provide: (field) => showTooltip.from(field),
+});
+
+/**
+ * Right-clicking a name declared in the text opens its menu in place of the browser's, which right-clicking anything
+ * else still opens.
+ */
+function openMenu(event: MouseEvent, view: EditorView): boolean {
+  const pos = view.posAtCoords(event);
+  if (pos === null || declAt(view.state, pos) === null) return false;
+  event.preventDefault();
+  view.dispatch({ effects: setMenu.of(pos) });
+  return true;
+}
+
+/** The menu of the name at `pos`: its one item jumps to the declaration. Escape, or focus leaving it, closes it. */
+function menuTooltip(pos: number): Tooltip {
+  return {
+    pos,
+    create(view) {
+      const close = () => view.dispatch({ effects: setMenu.of(null) });
+      const dom = element("cm-contextMenu");
+      dom.setAttribute("role", "menu");
+      const item = menuItem("Go to Definition", "F12");
+      // Clicking it would take the focus, and the focus leaving the menu closes it before the click.
+      item.addEventListener("mousedown", (event) => event.preventDefault());
+      item.addEventListener("click", () => {
+        close();
+        goToDecl(view, pos);
+        view.focus();
+      });
+      dom.append(item);
+      dom.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        close();
+        view.focus();
+      });
+      dom.addEventListener("focusout", (event) => {
+        if (!dom.contains(event.relatedTarget as Node | null)) close();
+      });
+      return { dom, mount: () => item.focus() };
+    },
+  };
+}
+
+/** An item of a menu, with its label, and its key binding at the end. */
+function menuItem(label: string, key: string): HTMLButtonElement {
+  const item = document.createElement("button");
+  item.className = "cm-contextMenuItem";
+  item.setAttribute("role", "menuitem");
+  const shortcut = document.createElement("span");
+  shortcut.className = "cm-contextMenuKey";
+  shortcut.textContent = key;
+  item.append(label, shortcut);
+  return item;
 }
 
 /** A box like VS Code's hover: sections separated by rules, messages in the UI font, code in the editor's. */
@@ -354,4 +439,32 @@ const theme = EditorView.theme({
   ".cm-hoverError": { fontFamily: "var(--font-sans)", fontSize: "13px", whiteSpace: "pre-wrap" },
   ".cm-hoverCode": { fontFamily: "var(--font-mono)", fontSize: "13px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
   ".cm-hoverGeneral": { opacity: "0.7" },
+  ".cm-tooltip.cm-contextMenu": {
+    padding: "4px",
+    minWidth: "180px",
+    color: "var(--text)",
+    backgroundColor: "var(--surface)",
+    border: "1px solid var(--border)",
+    borderRadius: "6px",
+    boxShadow: "0 4px 16px rgb(0 0 0 / 0.16)",
+  },
+  ".cm-contextMenuItem": {
+    display: "flex",
+    width: "100%",
+    justifyContent: "space-between",
+    gap: "24px",
+    padding: "4px 8px",
+    border: "none",
+    borderRadius: "4px",
+    color: "inherit",
+    background: "none",
+    font: "13px var(--font-sans)",
+    textAlign: "left",
+    cursor: "pointer",
+  },
+  ".cm-contextMenuItem:hover, .cm-contextMenuItem:focus-visible": {
+    backgroundColor: "color-mix(in srgb, var(--accent) 16%, transparent)",
+    outline: "none",
+  },
+  ".cm-contextMenuKey": { opacity: "0.6" },
 });

@@ -1,4 +1,5 @@
-//! The spans of the bindings, shared by both modules. Each binary includes this file.
+//! The spans of the bindings, shared by both modules, and their conversion from the spans of a source. Each binary
+//! includes this file.
 
 use fixpoint_lang::syntax;
 use wasm_bindgen::prelude::*;
@@ -15,14 +16,31 @@ pub struct Span {
     pub end: u32,
 }
 
-impl Span {
-    /// Converts `span`, whose offsets in `source` are in bytes.
-    pub fn new(source: &str, span: syntax::Span) -> Span {
-        // JavaScript indexes the UTF-16 code units of a string.
-        let index = |byte: u32| source[..byte as usize].encode_utf16().count() as u32;
+/// Converts the spans of a source, whose offsets are in bytes, to spans of a JavaScript string, which indexes its
+/// UTF-16 code units.
+pub struct Offsets {
+    /// The index in the string of each byte of the source, and of its end.
+    units: Vec<u32>,
+}
+
+impl Offsets {
+    /// The conversion for `source`.
+    pub fn new(source: &str) -> Offsets {
+        let mut units = Vec::with_capacity(source.len() + 1);
+        let mut index = 0;
+        for c in source.chars() {
+            units.extend(std::iter::repeat_n(index, c.len_utf8()));
+            index += c.len_utf16() as u32;
+        }
+        units.push(index);
+        Offsets { units }
+    }
+
+    /// Converts `span`, of the source.
+    pub fn span(&self, span: syntax::Span) -> Span {
         Span {
-            start: index(span.lo),
-            end: index(span.hi),
+            start: self.units[span.lo as usize],
+            end: self.units[span.hi as usize],
         }
     }
 }

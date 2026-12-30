@@ -4,6 +4,7 @@ import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/sea
 import { Compartment, EditorState, type Extension, Facet, Prec } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
 import { Vim, vim } from "@replit/codemirror-vim";
+import { type Analyze, analysis, analysisErrors } from "./analysis";
 import { language } from "./language";
 import { type Mark, marks, setMarks } from "./marks";
 import type { Report, Span } from "./verifier";
@@ -19,6 +20,8 @@ export interface EditorOptions {
   onChange: () => void;
   /** Called by Ctrl/Cmd+Enter, and by `:w` in vim mode. */
   onVerify: () => void;
+  /** Analyzes the text as it is written. */
+  analyze: Analyze;
 }
 
 const vimMode = new Compartment();
@@ -62,6 +65,7 @@ export function createEditor(options: EditorOptions): EditorView {
     darkMode.of(EditorView.darkTheme.of(options.dark)),
     lineNumbers(),
     marks(),
+    analysis(options.analyze),
     history(),
     drawSelection(),
     highlightActiveLine(),
@@ -118,17 +122,26 @@ export function replaceText(view: EditorView, source: string) {
   view.focus();
 }
 
-/** Marks what `report` says is wrong, until the text changes. The report must be about the current text. */
+/**
+ * Marks what `report` says is wrong, until the text changes, except an error that the analysis of the text already
+ * marks. The report must be about the current text.
+ */
 export function mark(view: EditorView, report: Report) {
-  view.dispatch({ effects: setMarks.of(wrongPieces(report)) });
+  view.dispatch({ effects: setMarks.of(wrongPieces(view, report)) });
 }
 
-function wrongPieces(report: Report): Mark[] {
+function wrongPieces(view: EditorView, report: Report): Mark[] {
   switch (report.kind) {
     case "unsafe":
       return report.failures.map(({ span }) => ({ span }));
-    case "error":
-      return report.span ? [{ span: report.span, message: report.message }] : [];
+    case "error": {
+      const { span, message } = report;
+      if (!span) return [];
+      const known = analysisErrors(view.state).some(
+        (error) => error.message === message && error.span.start === span.start && error.span.end === span.end,
+      );
+      return known ? [] : [{ span, message }];
+    }
     default:
       return [];
   }

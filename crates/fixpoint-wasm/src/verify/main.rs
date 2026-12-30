@@ -15,7 +15,7 @@ mod span;
 #[cfg(test)]
 mod tests;
 
-use span::Span;
+use span::{Offsets, Span};
 
 fn main() {}
 
@@ -32,11 +32,11 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// Converts `head`, of the task written in `source`.
-    fn new(source: &str, head: FailedHead) -> Failure {
+    /// Converts `head`, of a task whose spans `offsets` converts.
+    fn new(offsets: &Offsets, head: FailedHead) -> Failure {
         Failure {
             tag: head.tag.name.map(String::from),
-            span: Span::new(source, head.tag.span),
+            span: offsets.span(head.tag.span),
         }
     }
 }
@@ -66,11 +66,11 @@ pub struct SolveError {
 }
 
 impl SolveError {
-    /// Returns the error `message`, at `span` in `source` if it is given.
-    fn new(source: &str, message: String, span: Option<syntax::Span>) -> SolveError {
+    /// Returns the error `message`, at `span` if it is given, a span that `offsets` converts.
+    fn new(offsets: &Offsets, message: String, span: Option<syntax::Span>) -> SolveError {
         SolveError {
             message,
-            span: span.map(|span| Span::new(source, span)),
+            span: span.map(|span| offsets.span(span)),
         }
     }
 }
@@ -80,8 +80,9 @@ impl SolveError {
 /// solver fails.
 #[wasm_bindgen]
 pub fn solve(source: &str, compat: bool) -> Result<Outcome, SolveError> {
-    let syntax_error = |err: syntax::Error| SolveError::new(source, err.msg, Some(err.span));
-    let encode_error = |err: EncodeError| SolveError::new(source, err.to_string(), err.span());
+    let offsets = Offsets::new(source);
+    let syntax_error = |err: syntax::Error| SolveError::new(&offsets, err.msg, Some(err.span));
+    let encode_error = |err: EncodeError| SolveError::new(&offsets, err.to_string(), err.span());
     let parsed = parse(source, compat).map_err(syntax_error)?;
     let task = Context::new().elaborate(&parsed).map_err(syntax_error)?;
     let failed = Z3Cx::with(|cx| {
@@ -93,7 +94,7 @@ pub fn solve(source: &str, compat: bool) -> Result<Outcome, SolveError> {
         safe: failed.is_empty(),
         failed: failed
             .into_iter()
-            .map(|head| Failure::new(source, head))
+            .map(|head| Failure::new(&offsets, head))
             .collect(),
     })
 }

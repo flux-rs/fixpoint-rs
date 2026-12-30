@@ -315,7 +315,7 @@ pub fn expr() -> impl Strategy<Value = Expr> {
     let leaf = prop_oneof![
         var().prop_map(|x| mk_expr(ExprKind::Var(x.name))),
         lit().prop_map(|lit| mk_expr(ExprKind::Lit(lit))),
-        (var(), sort()).prop_map(|(x, sort)| mk_expr(ExprKind::As(x.name, Box::new(sort)))),
+        (var(), sort()).prop_map(|(x, sort)| mk_expr(ExprKind::As(x, Box::new(sort)))),
         (
             prop::sample::select(&["extract", "zero_extend"][..]),
             prop::collection::vec(any::<u32>(), 1..=2)

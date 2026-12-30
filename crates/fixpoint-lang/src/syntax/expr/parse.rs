@@ -155,7 +155,7 @@ impl<'a> Parser<'a> {
             (sym::underscore, [f, indices @ ..]) if !indices.is_empty() => {
                 self.indexed(f, indices)?
             }
-            (sym::r#as, [f, sort]) => ExprKind::As(self.ident(f)?.name, Box::new(self.sort(sort)?)),
+            (sym::r#as, [f, sort]) => ExprKind::As(self.ident(f)?, Box::new(self.sort(sort)?)),
             _ => return Ok(None),
         };
         Ok(Some(kind))

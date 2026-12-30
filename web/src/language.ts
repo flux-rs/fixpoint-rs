@@ -1,5 +1,5 @@
 import { HighlightStyle, StreamLanguage, syntaxHighlighting, type StringStream } from "@codemirror/language";
-import { tags } from "@lezer/highlight";
+import { highlightCode, tags } from "@lezer/highlight";
 
 /** The words that start an item or a tagged head. Elsewhere, they are names. */
 const FORMS = new Set(
@@ -44,7 +44,9 @@ function token(stream: StringStream, state: State): string | null {
   }
   const word = atom[0];
   if (word.startsWith("$")) return "variableName.special";
-  if (word.startsWith(":") || KEYWORDS.has(word) || (open && FORMS.has(word))) return "keyword";
+  // A keyword is `:` followed by a symbol: `:` alone, as in `x : Int`, isn't one.
+  const keyword = word.length > 1 && word.startsWith(":");
+  if (keyword || KEYWORDS.has(word) || (open && FORMS.has(word))) return "keyword";
   return SORTS.has(word) ? "typeName" : null;
 }
 
@@ -64,3 +66,16 @@ const style = HighlightStyle.define([
 
 /** Highlights keywords, comments, kvars and built-in sorts. */
 export const language = [smt2, syntaxHighlighting(style)];
+
+/** Appends `code` to `parent`, highlighted as the editor highlights it. */
+export function appendHighlighted(parent: HTMLElement, code: string) {
+  const tree = smt2.parser.parse(code);
+  const putText = (text: string, classes: string) => {
+    if (!classes) return parent.append(text);
+    const span = document.createElement("span");
+    span.className = classes;
+    span.textContent = text;
+    parent.append(span);
+  };
+  highlightCode(code, tree, style, putText, () => parent.append(document.createElement("br")));
+}

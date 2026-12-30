@@ -31,6 +31,7 @@
 
 mod build;
 mod constraint;
+mod decls;
 mod elab;
 mod env;
 mod infer;
@@ -56,7 +57,8 @@ use crate::ir::{
     UniverseIndex,
 };
 use crate::symbol::Symbol;
-use crate::syntax::NodeId;
+use crate::syntax::{NodeId, SortParam, Span};
+pub use decls::{Decl, Decls, Use};
 use elab::{NodeArgs, NodeMap, NodeSort, Var};
 use lower::Hole;
 
@@ -73,6 +75,8 @@ pub struct Context {
     kvar_names: FxHashMap<Symbol, core::KVarId>,
     /// The constraint being built, which also declares the kvars.
     cstr: core::Builder<ir::Arena>,
+    /// The declarations and their uses, if they are recorded ([`decls`]).
+    decls: Option<decls::Recorder>,
 }
 
 /// The state of elaborating one item (a definition, qualifier, axiom or constraint): inference, the scope, and what
@@ -96,7 +100,7 @@ pub struct ItemCx<'a> {
     /// lowered, such as a kvar's. The kind of each: a sort constructor, or a sort of the domain it may be
     /// instantiated at, as the body needs. A qualifier's named by `par` come first, and generalizing its holes adds
     /// the others ([`ItemCx::generalize`]).
-    sort_params: Vec<ParamKind>,
+    sort_params: Vec<ItemParam>,
     /// The sort of each node.
     node_sorts: NodeMap<NodeSort>,
     /// What each variable refers to.
@@ -112,6 +116,26 @@ pub struct ItemCx<'a> {
     int_lits: Vec<NodeId>,
     /// The variables of the constraint's `forall`s, in the order the check step binds them, for the build step.
     forall_vars: VecDeque<ir::VarId>,
+    /// What the item records once it is resolved, if declarations are recorded ([`decls`]).
+    records: Vec<decls::Record>,
+}
+
+/// A sort parameter that an item may mention.
+#[derive(Clone, Copy, Debug)]
+struct ItemParam {
+    /// A sort of a domain, or a sort constructor of some arguments.
+    kind: ParamKind,
+    /// Where a `par` names it: none for one generalized from a hole of a qualifier.
+    name: Option<Span>,
+}
+
+impl From<&SortParam> for ItemParam {
+    fn from(param: &SortParam) -> ItemParam {
+        ItemParam {
+            kind: lower::param_kind(param.arity),
+            name: Some(param.name.span),
+        }
+    }
 }
 
 impl Default for Context {
@@ -144,6 +168,7 @@ impl Context {
             global_names: FxHashMap::default(),
             kvar_names: FxHashMap::default(),
             cstr: core::Builder::new(),
+            decls: None,
         };
         cx.declare_theories();
         cx
@@ -179,15 +204,16 @@ impl Context {
 }
 
 impl<'a> ItemCx<'a> {
-    /// A context for an item of `cx` whose nodes are `nodes`, with sort parameters of the kinds `sort_params`.
-    fn new(cx: &'a mut Context, nodes: Range<NodeId>, sort_params: &[ParamKind]) -> ItemCx<'a> {
+    /// A context for an item of `cx` whose nodes are `nodes`, whose sort parameters are those that the `par` around
+    /// it names, `sort_params`.
+    fn new(cx: &'a mut Context, nodes: Range<NodeId>, sort_params: &[SortParam]) -> ItemCx<'a> {
         ItemCx {
             cx,
             vars: InPlaceUnificationTable::new(),
             universe: UniverseIndex::ROOT,
             scope: scope::Scope::default(),
             holes: IndexMap::default(),
-            sort_params: sort_params.to_vec(),
+            sort_params: sort_params.iter().map(ItemParam::from).collect(),
             node_sorts: NodeMap::new(nodes.clone()),
             node_vars: NodeMap::new(nodes.clone()),
             node_args: NodeMap::new(nodes.clone()),
@@ -195,6 +221,7 @@ impl<'a> ItemCx<'a> {
             node_binders: NodeMap::new(nodes),
             int_lits: Vec::new(),
             forall_vars: VecDeque::new(),
+            records: Vec::new(),
         }
     }
 }

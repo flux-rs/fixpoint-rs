@@ -10,6 +10,7 @@
 
 use std::iter;
 
+use super::decls::{DeclKey, Record};
 use super::{Context, ItemCx, sanitize};
 use fixpoint_core as core;
 
@@ -93,8 +94,14 @@ impl ItemCx<'_> {
             sort: self.lower_binder_sort(&binder.sort)?,
         };
         let var = self.cx.arena.push_var(free);
-        self.scope.push_free(free, var);
+        let span = binder.name.span;
+        self.scope.push_free(free, var, span);
         self.forall_vars.push_back(var);
+        self.record(Record::Local {
+            name: free.name,
+            span,
+            sort: free.sort,
+        });
         Ok(())
     }
 
@@ -131,6 +138,11 @@ impl ItemCx<'_> {
     /// instance of its sort parameters to infer.
     fn check_kvar_app(&mut self, app: &KVarApp) -> Result<()> {
         self.resolve_kvar(app.kvar)?;
+        self.record(Record::Use {
+            key: DeclKey::KVar(app.kvar.name),
+            span: app.kvar.span,
+            sort: None,
+        });
         let sig = self.kvar_sig(app.kvar.name).clone();
         let arity = sig.as_deref().skip_binder().len();
         if arity != app.args.len() {

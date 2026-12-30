@@ -17,10 +17,11 @@ use std::ops::Range;
 
 use fixpoint_data_structures::Idx;
 
+use super::decls::{DeclKey, Record};
 use super::{Context, ItemCx};
 use crate::ir::{ParamKind, Sort, SortCtor, SortKind};
 use crate::symbol::Symbol;
-use crate::syntax::{self, Error, NodeId, Result, Span};
+use crate::syntax::{self, Error, NodeId, Result, SortParam, Span};
 
 /// A hole of an item: the inference variable it stands for, and where the item first writes it.
 #[derive(Clone, Copy, Debug)]
@@ -32,35 +33,37 @@ pub(crate) struct Hole {
 }
 
 impl Context {
-    /// The sort written `sort` in a declaration, inside a `par` of parameters of the kinds `params`, such as the sort
+    /// The sort written `sort` in a declaration, inside a `par` that names the parameters `params`, such as the sort
     /// of a field of a datatype: lowered as in an item with no expressions, so a hole is an error.
-    pub fn lower_sort(&mut self, sort: &syntax::Sort, params: &[ParamKind]) -> Result<Sort> {
+    pub fn lower_sort(&mut self, sort: &syntax::Sort, params: &[SortParam]) -> Result<Sort> {
         self.lower_alone(params, |cx| cx.lower_sort(sort))
     }
 
-    /// The sort of a constant or of a kvar's parameter written `sort`, inside a `par` of parameters of the kinds
+    /// The sort of a constant or of a kvar's parameter written `sort`, inside a `par` that names the parameters
     /// `outer`, the sort parameters of the kvar, none for a constant: polymorphic if it is `(par (T..) body)`.
-    pub fn lower_poly_sort(&mut self, sort: &syntax::Sort, outer: &[ParamKind]) -> Result<Sort> {
+    pub fn lower_poly_sort(&mut self, sort: &syntax::Sort, outer: &[SortParam]) -> Result<Sort> {
         let syntax::SortKind::Forall { params, body } = &sort.kind else {
             return self.lower_sort(sort, outer);
         };
-        let params: Vec<ParamKind> = params.iter().map(|p| param_kind(p.arity)).collect();
-        let scope: Vec<ParamKind> = params.iter().chain(outer).copied().collect();
+        self.record_sort_params(params);
+        let scope: Vec<SortParam> = params.iter().chain(outer).copied().collect();
         let body = self.lower_sort(body, &scope)?;
+        let params: Vec<ParamKind> = params.iter().map(|p| param_kind(p.arity)).collect();
         Ok(self.forall(&params, body))
     }
 
-    /// Runs `lower` in an item with no expressions and sort parameters of the kinds `params`: an error if it
-    /// writes a hole, which nothing can infer.
+    /// Runs `lower` in an item with no expressions, whose sort parameters are those that the `par` around it names,
+    /// `params`: an error if it writes a hole, which nothing can infer.
     fn lower_alone<T>(
         &mut self,
-        params: &[ParamKind],
+        params: &[SortParam],
         lower: impl FnOnce(&mut ItemCx<'_>) -> Result<T>,
     ) -> Result<T> {
         let none: Range<NodeId> = NodeId::new(0)..NodeId::new(0);
         let mut cx = ItemCx::new(self, none, params);
         let value = lower(&mut cx)?;
         cx.check_holes()?;
+        cx.flush_records();
         Ok(value)
     }
 }
@@ -97,9 +100,11 @@ impl ItemCx<'_> {
             syntax::SortKind::App(name, args) => self.lower_app(sort, *name, args, arity),
             syntax::SortKind::Param(n) => {
                 expect_arity(sort.span, arity, self.param_arity(*n))?;
+                self.record_param_use(*n, sort.span);
                 Ok(self.mk(SortKind::Param(*n)))
             }
-            syntax::SortKind::Apply(n, args) => {
+            syntax::SortKind::Apply(n, head, args) => {
+                self.record_param_use(*n, *head);
                 let applied = u32::try_from(args.len()).expect("fewer than 2^32 arguments");
                 let left = self.param_arity(*n) - applied;
                 expect_arity(sort.span, arity, left)?;
@@ -126,6 +131,12 @@ impl ItemCx<'_> {
             let msg = format!("unknown sort `{name}`");
             return Err(Error::new(name.span, msg));
         };
+        let key = DeclKey::SortCtor(ctor);
+        self.record(Record::Use {
+            key,
+            span: name.span,
+            sort: None,
+        });
         let params = self.ctor_params(ctor);
         if args.len() > params.len() || params.len() - args.len() != arity as usize {
             return Err(self.app_arity_error(ctor, sort.span, name.span, args.len(), arity));
@@ -165,11 +176,25 @@ impl ItemCx<'_> {
         kind_error(span, arity, left)
     }
 
+    /// Records a use of the item's sort parameter `n`, written at `span`, if a `par` names it.
+    fn record_param_use(&mut self, n: u32, span: Span) {
+        let param = self.sort_params.get(n as usize);
+        if let Some(name) = param.and_then(|p| p.name) {
+            let key = DeclKey::At(name);
+            self.record(Record::Use {
+                key,
+                span,
+                sort: None,
+            });
+        }
+    }
+
     /// The number of arguments the item's sort parameter `n` takes.
     fn param_arity(&self, n: u32) -> u32 {
         let param = self.sort_params.get(n as usize);
         param
             .expect("the parser binds each sort parameter to a `par` around it")
+            .kind
             .arity()
     }
 

@@ -34,8 +34,8 @@ pub enum SortKind {
     /// the innermost, and inside a polymorphic sort of `k` parameters, `k + n` is the `n`th of the `par` around it.
     Param(u32),
     /// `(M args..)`: a sort parameter that is a sort constructor, numbered as a [`SortKind::Param`], applied to at
-    /// least one sort and at most as many as it takes.
-    Apply(u32, Vec<Sort>),
+    /// least one sort and at most as many as it takes. The span is that of `M`.
+    Apply(u32, Span, Vec<Sort>),
     /// `(func (args..) ret)`: a function from `args` to `ret`.
     Func {
         /// The sorts of the arguments.
@@ -279,11 +279,11 @@ pub(super) fn bind_params(
             let i = depth.saturating_add(u32::try_from(i).expect("fewer than 2^32 parameters"));
             sort.kind = match std::mem::take(args) {
                 args if args.is_empty() => SortKind::Param(i),
-                args => SortKind::Apply(i, args),
+                args => SortKind::Apply(i, name.span, args),
             };
             Ok(())
         }
-        SortKind::Apply(_, args) => args
+        SortKind::Apply(_, _, args) => args
             .iter_mut()
             .try_for_each(|arg| bind_params(arg, params, depth, used)),
         SortKind::Func { args, ret } => args
@@ -317,7 +317,7 @@ impl Sort {
             SortKind::String => f.write_str("String"),
             SortKind::BitVec(n) => write!(f, "(_ BitVec {n})"),
             SortKind::Param(n) => write!(f, "{}", param_name(scope, *n)),
-            SortKind::Apply(n, args) => {
+            SortKind::Apply(n, _, args) => {
                 write!(f, "({}", param_name(scope, *n))?;
                 args.iter()
                     .try_for_each(|arg| write!(f, " {}", arg.display_in(scope)))?;

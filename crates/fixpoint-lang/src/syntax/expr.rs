@@ -60,7 +60,7 @@ pub enum ExprKind {
     /// `(let ((x e1)) e2)`: `e2` with `x` bound to `e1`.
     Let(Ident, Box<[Expr; 2]>),
     /// `(as f sort)`: the variable, constant or function `f`, whose result is of `sort`, as in SMT-LIB.
-    As(Symbol, Box<Sort>),
+    As(Ident, Box<Sort>),
     /// `(_ f n..)`: the function `f` of a theory, indexed by numbers, as in `(_ extract 7 0)`.
     Indexed(Symbol, Vec<u32>),
 }

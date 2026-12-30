@@ -12,8 +12,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      // What `cargo x build-wasm` writes. It loads the wasm next to it.
+      // What `cargo x build-wasm` writes. Each loads the wasm next to it.
       "fixpoint-verify": resolve(target, "wasm32-unknown-emscripten/release/fixpoint-verify.js"),
+      "fixpoint-analyze": resolve(target, "wasm32-unknown-emscripten/release/fixpoint-analyze.js"),
     },
   },
   worker: { format: "es" },

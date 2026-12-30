@@ -10,12 +10,14 @@
 //! its own: it is checked whole, resolved, and built whole.
 
 use std::collections::hash_map::Entry;
+use std::{iter, mem};
 
 use fixpoint_core as core;
 use fixpoint_profile::timer;
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
+use super::decls::DeclKey;
 use super::lower::param_kind;
 use super::{Context, ItemCx, sanitize};
 use crate::ir::{
@@ -29,6 +31,11 @@ impl Context {
     /// Elaborates `task`, stopping at the first error, and returns it with the context's arena. Its constraint is
     /// the conjunction of its `constraint` items.
     pub fn elaborate(mut self, task: &Task) -> Result<ir::Task> {
+        self.elab_task(task)
+    }
+
+    /// [`Context::elaborate`], leaving the context without its arena.
+    pub(super) fn elab_task(&mut self, task: &Task) -> Result<ir::Task> {
         let _t = timer("elaborate");
         self.declare_sorts(task)?;
         for item in &task.items {
@@ -43,17 +50,18 @@ impl Context {
             let nodes = item.nodes.clone();
             match &item.kind {
                 ItemKind::DefineFun(d) => {
-                    let (global, define) = ItemCx::new(&mut self, nodes, &[]).elab_define(d)?;
+                    let (global, define) = ItemCx::new(self, nodes, &[]).elab_define(d)?;
                     defines.insert(global, define);
                 }
                 ItemKind::Qualifier(q) => {
-                    let sort_params = vec![ParamKind::Sort(Domain::Any); q.sort_params.len()];
-                    let mut cx = ItemCx::new(&mut self, nodes, &sort_params);
+                    self.record_decl(DeclKey::At(q.name.span), q.name.span, |_| {
+                        format!("{} : qualifier", q.name)
+                    });
+                    self.record_sort_params(&q.sort_params);
+                    let mut cx = ItemCx::new(self, nodes, &q.sort_params);
                     qualifiers.push(cx.elab_qualifier(q)?);
                 }
-                ItemKind::Axiom(a) => {
-                    axioms.push(ItemCx::new(&mut self, nodes, &[]).elab_axiom(a)?)
-                }
+                ItemKind::Axiom(a) => axioms.push(ItemCx::new(self, nodes, &[]).elab_axiom(a)?),
                 ItemKind::Distinct(names) => distinct.push(self.elab_distinct(names)?),
                 ItemKind::Cut(k) => self.cut(*k)?,
                 ItemKind::Option(o) => options.set(*o),
@@ -63,7 +71,7 @@ impl Context {
         let mut roots = Vec::new();
         for item in &task.items {
             if let ItemKind::Constraint(c) = &item.kind {
-                let mut cx = ItemCx::new(&mut self, item.nodes.clone(), &[]);
+                let mut cx = ItemCx::new(self, item.nodes.clone(), &[]);
                 roots.push(cx.elab_constraint(c)?);
             }
         }
@@ -71,13 +79,12 @@ impl Context {
             .cstr
             .and(roots)
             .expect("the roots are nodes of the builder");
-        let constraint = self
-            .cstr
+        let constraint = mem::replace(&mut self.cstr, core::Builder::new())
             .finish(root)
             .expect("each constraint item is a tree");
         set_kvar_domains(&mut self.arena, &constraint);
         Ok(ir::Task {
-            arena: self.arena,
+            arena: mem::take(&mut self.arena),
             qualifiers,
             defines,
             axioms,
@@ -115,18 +122,22 @@ impl Context {
 
     /// Declares the sort constructor `name`, which must be new.
     fn declare_new_sort(&mut self, name: Ident, kind: SortCtorKind) -> Result<()> {
-        self.declare_sort_ctor(name.name, kind)
+        let ctor = self
+            .declare_sort_ctor(name.name, kind)
             .map_err(|_| defined_twice(name.name, name.span))?;
+        self.record_decl(DeclKey::SortCtor(ctor), name.span, |cx| {
+            cx.sort_ctor_info(ctor)
+        });
         Ok(())
     }
 
     /// Defines the constructors of the datatype `d`, declared.
     fn define_data(&mut self, d: &syntax::DataDecl) -> Result<()> {
-        let params = vec![ParamKind::Sort(Domain::Any); d.params.len()];
+        self.record_sort_params(&d.params);
         let mut ctors = Vec::new();
         for ctor in &d.ctors {
             let fields = ctor.fields.iter().map(|field| {
-                let sort = self.lower_sort(&field.sort, &params)?;
+                let sort = self.lower_sort(&field.sort, &d.params)?;
                 let name = field.name.name;
                 Ok(Field { name, sort })
             });
@@ -137,7 +148,15 @@ impl Context {
         let datatype =
             (self.sort_ctor_id(d.name.name)).expect("`declare_sorts` declares each datatype");
         self.define_datatype(datatype, ctors)
-            .map_err(|name| defined_twice(name, span_in(d, name)))
+            .map_err(|name| defined_twice(name, span_in(d, name)))?;
+        for ctor in &d.ctors {
+            let fields = ctor.fields.iter().map(|field| field.name);
+            for name in iter::once(ctor.name).chain(fields) {
+                let global = self.global_id(name.name).expect("the datatype defines it");
+                self.record_global(global, name.span);
+            }
+        }
+        Ok(())
     }
 
     /// Declares the global or kvar of `item`, if it has one.
@@ -156,8 +175,13 @@ impl Context {
 
     /// Elaborates `(distinct names..)`: the constants named, which must be different constants of one sort.
     fn elab_distinct(&mut self, names: &[Ident]) -> Result<Box<[GlobalId]>> {
-        let globals = names.iter().map(|&x| self.distinct_constant(x));
-        let globals = globals.collect::<Result<Box<[_]>>>()?;
+        let mut globals = Vec::with_capacity(names.len());
+        for &x in names {
+            let global = self.distinct_constant(x)?;
+            self.record_use(DeclKey::Global(global), x.span, None);
+            globals.push(global);
+        }
+        let globals = globals.into_boxed_slice();
         let sort = self.global(globals[0]).sort;
         for (i, &g) in globals.iter().enumerate().skip(1) {
             let x = names[i];
@@ -208,8 +232,10 @@ impl Context {
             sort,
             kind,
         };
-        self.add_global(global)
+        let global = self
+            .add_global(global)
             .map_err(|_| defined_twice(name.name, name.span))?;
+        self.record_global(global, name.span);
         Ok(())
     }
 
@@ -225,11 +251,12 @@ impl Context {
     /// the parameters of a binder around the sorts of its parameters, sort constructors or sorts of any domain until
     /// its applications are elaborated ([`set_kvar_domains`]).
     fn declare_kvar(&mut self, k: &syntax::KVarDecl) -> Result<()> {
+        self.record_sort_params(&k.sort_params);
         let params: Vec<ParamKind> = k.sort_params.iter().map(|p| param_kind(p.arity)).collect();
         let sorts = k
             .sorts
             .iter()
-            .map(|sort| self.lower_poly_sort(sort, &params));
+            .map(|sort| self.lower_poly_sort(sort, &k.sort_params));
         let sorts: Box<[Sort]> = sorts.collect::<Result<_>>()?;
         let name = k.name.name;
         let Entry::Vacant(entry) = self.kvar_names.entry(name) else {
@@ -245,12 +272,14 @@ impl Context {
         entry.insert(self.cstr.declare_kvar(kvar));
         let params = self.mk_params(&params);
         self.declare_kvar_sig(name, Binder::bind_with_vars(sorts, params));
+        self.record_kvar(k);
         Ok(())
     }
 
     /// Marks the kvar `k` as cut.
     fn cut(&mut self, k: Ident) -> Result<()> {
         let kvar = self.resolve_kvar(k)?;
+        self.record_use(DeclKey::KVar(k.name), k.span, None);
         self.cstr.set_cut(kvar);
         Ok(())
     }
@@ -295,7 +324,7 @@ impl ItemCx<'_> {
         let name = q.name.name;
         Ok(Qualifier {
             name,
-            sort_params: self.sort_params.iter().map(|p| p.domain()).collect(),
+            sort_params: self.sort_params.iter().map(|p| p.kind.domain()).collect(),
             params,
             body,
         })

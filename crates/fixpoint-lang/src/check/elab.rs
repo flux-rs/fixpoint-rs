@@ -161,6 +161,7 @@ impl ItemCx<'_> {
             }
         }
         self.node_args = node_args;
+        self.flush_records();
         Ok(())
     }
 

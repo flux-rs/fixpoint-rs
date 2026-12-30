@@ -2,6 +2,8 @@ import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
+import { reanalyze } from "./analysis";
+import { Analyzer } from "./analyzer";
 import { createEditor, goTo, mark, replaceText, setCloseParens, setDark, setVim } from "./editor";
 import { EXAMPLES } from "./examples";
 import { ResultPanel } from "./ResultPanel";
@@ -22,6 +24,7 @@ export interface Result {
 }
 
 const verifier = new Verifier();
+const analyzer = new Analyzer();
 
 export function App() {
   const { theme, dark, setTheme } = useTheme();
@@ -59,6 +62,7 @@ export function App() {
   }
 
   const onVerify = useEffectEvent(verify);
+  const onAnalyze = useEffectEvent((source: string) => analyzer.analyze({ source, compat }));
   const onLoadText = useEffectEvent(forgetResult);
   const initialOptions = useEffectEvent(() => ({ source: load("source") ?? EXAMPLES[0].source, vim, closeParens, dark }));
 
@@ -70,6 +74,7 @@ export function App() {
       ...initialOptions(),
       parent: parent.current,
       onVerify: () => onVerify(),
+      analyze: (source) => onAnalyze(source),
       onChange: () => {
         setChanged(true);
         // A shared text replaces the saved one only once it is edited.
@@ -130,6 +135,9 @@ export function App() {
   useEffect(() => {
     if (editor.current) setDark(editor.current, dark);
   }, [dark]);
+  useEffect(() => {
+    if (editor.current) reanalyze(editor.current);
+  }, [compat]);
 
   return (
     <div className="flex h-dvh flex-col bg-background text-text">

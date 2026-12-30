@@ -25,13 +25,7 @@ fn lower_body(cx: &mut Context, src: &str) -> Result<Sort, String> {
             .lower_sort(&sort, &[])
             .map_err(|e| e.display(src).to_string());
     };
-    let params: Vec<ParamKind> = (params.iter())
-        .map(|p| match p.arity {
-            0 => ParamKind::Sort(Domain::Any),
-            n => ParamKind::Ctor(n),
-        })
-        .collect();
-    cx.lower_sort(body, &params)
+    cx.lower_sort(body, params)
         .map_err(|e| e.display(src).to_string())
 }
 

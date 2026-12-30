@@ -10,12 +10,13 @@
 
 use std::{iter, slice};
 
+use super::decls::{DeclKey, Record};
 use super::elab::{NodeSort, Var};
 use super::scope::Lookup;
 use super::{ItemCx, sanitize};
 use crate::ir::{GlobalKind, Indexed, LocalVar, Sort, SortKind};
 use crate::symbol::Symbol;
-use crate::syntax::{self, BinOp, Error, Expr, ExprKind, NodeId, Result, Span};
+use crate::syntax::{self, BinOp, Error, Expr, ExprKind, Ident, NodeId, Result, Span};
 
 impl ItemCx<'_> {
     /// Checks `e` and the expressions in it, records their sorts, and returns the sort of `e`.
@@ -34,7 +35,13 @@ impl ItemCx<'_> {
     /// The sort of `e`, once the expressions in it are checked, where a polymorphic sort is expected if `whole`.
     fn check_kind(&mut self, e: &Expr, whole: bool) -> Result<Sort> {
         match &e.kind {
-            ExprKind::Var(x) => self.check_var(e.id, *x, e.span, whole),
+            ExprKind::Var(x) => {
+                let x = Ident {
+                    name: *x,
+                    span: e.span,
+                };
+                self.check_var(e.id, x, e.span, whole)
+            }
             ExprKind::Lit(lit) => self.check_lit(e.id, lit),
             ExprKind::Neg(a) => self.numbers(slice::from_ref(a)),
             ExprKind::Not(a) => self.all_of(slice::from_ref(a), Sort::BOOL),
@@ -47,7 +54,7 @@ impl ItemCx<'_> {
             ExprKind::App(f, args) => self.check_app(e.id, f, args, e.span),
             ExprKind::Quant(_, binders, body) => self.check_quant(e.id, binders, body),
             ExprKind::Lam(binder, body) => self.check_lam(e.id, binder, body),
-            ExprKind::Let(x, es) => self.check_let(x.name, &es[0], &es[1]),
+            ExprKind::Let(x, es) => self.check_let(*x, &es[0], &es[1]),
             ExprKind::As(x, sort) => self.check_as(e.id, *x, sort, e.span),
             ExprKind::Indexed(..) => Err(Error::new(
                 e.span,
@@ -100,26 +107,37 @@ impl ItemCx<'_> {
         }
     }
 
-    /// The variable `x`, the node `id`: bound if in scope, else global. A polymorphic one is instantiated with fresh
-    /// variables, unless a polymorphic sort is expected, `whole`, and it is a `forall`'s variable or a constant: then
-    /// it is passed whole, at its own sort.
-    fn check_var(&mut self, id: NodeId, x: Symbol, span: Span, whole: bool) -> Result<Sort> {
-        let (var, sort) = match self.scope.lookup(x) {
-            Some(Lookup::Local(index, sort)) => (Var::Local(index), sort),
-            Some(Lookup::Free(var, sort)) => (Var::Free(var), sort),
+    /// The variable `x`, the node `id`, written at `span`: bound if in scope, else global. A polymorphic one is
+    /// instantiated with fresh variables, unless a polymorphic sort is expected, `whole`, and it is a `forall`'s
+    /// variable or a constant: then it is passed whole, at its own sort.
+    fn check_var(&mut self, id: NodeId, x: Ident, span: Span, whole: bool) -> Result<Sort> {
+        let (var, sort, key) = match self.scope.lookup(x.name) {
+            Some(Lookup::Local(index, sort, at)) => (Var::Local(index), sort, DeclKey::At(at)),
+            Some(Lookup::Free(var, sort, at)) => (Var::Free(var), sort, DeclKey::At(at)),
             None => {
-                let Some(global) = self.global_id(x) else {
+                let Some(global) = self.global_id(x.name) else {
                     return Err(Error::new(span, format!("unbound variable `{x}`")));
                 };
-                (Var::Global(global), self.global(global).sort)
+                let sort = self.global(global).sort;
+                (Var::Global(global), sort, DeclKey::Global(global))
             }
         };
         self.node_vars.insert(id, var);
-        if whole && self.has_value(var) {
-            return Ok(sort);
-        }
-        let binder = self.as_binder(sort);
-        Ok(self.instantiate_binder_with_fresh_vars(id, span, binder))
+        let polymorphic = matches!(self.sort_kind(sort), SortKind::Forall(_));
+        let found = match whole && self.has_value(var) {
+            true => sort,
+            false => {
+                let binder = self.as_binder(sort);
+                self.instantiate_binder_with_fresh_vars(id, span, binder)
+            }
+        };
+        let instance = polymorphic && found != sort;
+        self.record(Record::Use {
+            key,
+            span: x.span,
+            sort: instance.then_some(found),
+        });
+        Ok(found)
     }
 
     /// Whether `var` is a `forall`'s variable or a constant, which the backend has a value of, to pass whole.
@@ -274,9 +292,9 @@ impl ItemCx<'_> {
     }
 
     /// `(let ((x value)) body)`.
-    fn check_let(&mut self, x: Symbol, value: &Expr, body: &Expr) -> Result<Sort> {
+    fn check_let(&mut self, x: Ident, value: &Expr, body: &Expr) -> Result<Sort> {
         let sort = self.check(value)?;
-        self.scope.push(LocalVar { name: x, sort });
+        self.bind_named(LocalVar { name: x.name, sort }, x.span);
         let sort = self.check(body)?;
         self.scope.pop(1);
         Ok(sort)
@@ -284,7 +302,7 @@ impl ItemCx<'_> {
 
     /// `(as x sort)`, the node `id`: the variable `x`, whose result, once applied to all the arguments its sort
     /// takes, must be of `sort`.
-    fn check_as(&mut self, id: NodeId, x: Symbol, sort: &syntax::Sort, span: Span) -> Result<Sort> {
+    fn check_as(&mut self, id: NodeId, x: Ident, sort: &syntax::Sort, span: Span) -> Result<Sort> {
         let found = self.check_var(id, x, span, false)?;
         let expected = self.lower_sort(sort)?;
         let mut ret = found;
@@ -304,11 +322,21 @@ impl ItemCx<'_> {
     /// Binds the variable of `binder` innermost, and returns it. Its sort is ground.
     pub(crate) fn bind_local(&mut self, binder: &syntax::Binder) -> Result<LocalVar> {
         let sort = self.lower_sort(&binder.sort)?;
-        let binder = LocalVar {
+        let local = LocalVar {
             name: binder.name.name,
             sort,
         };
-        self.scope.push(binder);
-        Ok(binder)
+        self.bind_named(local, binder.name.span);
+        Ok(local)
+    }
+
+    /// Binds the local `binder`, whose name is written at `span`, innermost, and records its declaration.
+    fn bind_named(&mut self, binder: LocalVar, span: Span) {
+        self.scope.push(binder, span);
+        self.record(Record::Local {
+            name: binder.name,
+            span,
+            sort: binder.sort,
+        });
     }
 }

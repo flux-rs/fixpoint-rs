@@ -19,7 +19,7 @@
 
 use ena::unify::{UnifyKey, UnifyValue};
 
-use super::{ItemCx, NodeArgs};
+use super::{ItemCx, ItemParam, NodeArgs};
 use crate::ir::{
     Binder, Domain, InferVar, ParamKind, Placeholder, Sort, SortKind, Substitute, UniverseIndex,
 };
@@ -302,7 +302,7 @@ impl ItemCx<'_> {
     /// since a variable of `domain` is bound to it. A sort constructor stays one: only a variable of `Any` stands for
     /// it.
     fn bound_param(&mut self, n: u32, domain: Domain) -> Result<(), Failure> {
-        let ParamKind::Sort(bound) = &mut self.sort_params[n as usize] else {
+        let ParamKind::Sort(bound) = &mut self.sort_params[n as usize].kind else {
             return Ok(());
         };
         *bound = bound
@@ -361,7 +361,7 @@ impl ItemCx<'_> {
         };
         let n = u32::try_from(self.sort_params.len()).expect("fewer than 2^32 sort parameters");
         let param = self.mk(SortKind::Param(n));
-        self.sort_params.push(kind);
+        self.sort_params.push(ItemParam { kind, name: None });
         self.vars
             .unify_var_value(var, VarValue::Known(param))
             .expect("an unbound class takes any sort");

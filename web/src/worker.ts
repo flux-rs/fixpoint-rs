@@ -1,17 +1,17 @@
-/** Solves tasks off the main thread, which `solve` would block. Gets sources, and answers each with a `Report`. */
+/** Solves tasks off the main thread, which `solve` would block. Gets tasks, and answers each with a `Report`. */
 
 import create, { type Span as WasmSpan } from "fixpoint-wasm";
-import type { Report, Span } from "./verifier";
+import type { Report, Span, Task } from "./verifier";
 
 const fixpoint = create();
 // A failure is reported by `verify`. This only keeps it from being an unhandled rejection until then.
 fixpoint.catch(() => {});
 
-self.onmessage = async (event: MessageEvent<string>) => {
+self.onmessage = async (event: MessageEvent<Task>) => {
   self.postMessage(await verify(event.data));
 };
 
-async function verify(source: string): Promise<Report> {
+async function verify({ source, compat }: Task): Promise<Report> {
   let instance;
   try {
     instance = await fixpoint;
@@ -21,7 +21,7 @@ async function verify(source: string): Promise<Report> {
 
   const start = performance.now();
   try {
-    const { safe, failed } = instance.solve(source);
+    const { safe, failed } = instance.solve(source, compat);
     const ms = performance.now() - start;
     if (safe) return { kind: "safe", ms };
     const failures = failed.map(({ tag, span }) => ({ tag, span: copy(span) }));

@@ -27,6 +27,7 @@ export function App() {
   const { theme, dark, setTheme } = useTheme();
   const [vim, setVimEnabled] = useState(() => load("vim") === "on");
   const [closeParens, setCloseParensEnabled] = useState(() => load("close-parens") !== "off");
+  const [compat, setCompat] = useState(() => load("compat") !== "off");
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   /** Whether the text changed since the last verification. */
@@ -43,7 +44,7 @@ export function App() {
     const { doc } = view.state;
     const source = doc.toString();
     setRunning(true);
-    const report = await verifier.verify(source);
+    const report = await verifier.verify({ source, compat });
     // The text can be edited while it is verified.
     const changed = !view.state.doc.eq(doc);
     if (!changed) mark(view, report);
@@ -162,6 +163,13 @@ export function App() {
             onCloseParensChange={(enabled) => {
               save("close-parens", enabled ? "on" : "off");
               setCloseParensEnabled(enabled);
+            }}
+            compat={compat}
+            onCompatChange={(enabled) => {
+              save("compat", enabled ? "on" : "off");
+              setCompat(enabled);
+              // The result may have been different in the other mode.
+              setChanged(true);
             }}
             theme={theme}
             onThemeChange={setTheme}

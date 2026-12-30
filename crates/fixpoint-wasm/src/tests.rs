@@ -10,7 +10,11 @@ fn slice(source: &str, span: Span) -> String {
 
 #[test]
 fn safe() {
-    let outcome = solve("(constraint (forall ((x Int)) (=> (> x 0) (>= x 0))))").unwrap();
+    let outcome = solve(
+        "(constraint (forall ((x Int)) (=> (> x 0) (>= x 0))))",
+        false,
+    )
+    .unwrap();
     assert!(outcome.safe);
     assert!(outcome.failed.is_empty());
 }
@@ -19,7 +23,7 @@ fn safe() {
 #[test]
 fn failures() {
     let source = "(constraint (and\n  (= 1 1)\n  (= 1 2)\n  (tag (and (= 3 4) (= 5 6)) \"t\")))";
-    let outcome = solve(source).unwrap();
+    let outcome = solve(source, false).unwrap();
     assert!(!outcome.safe);
     let failed = outcome.failed.iter().map(|f| {
         let piece = slice(source, f.span);
@@ -38,7 +42,7 @@ fn failures() {
 #[test]
 fn error_span() {
     let source = "(constraint\n  (= \"𝔸\" y))";
-    let err = solve(source).unwrap_err();
+    let err = solve(source, false).unwrap_err();
     let span = err.span.unwrap();
     assert_eq!(slice(source, span), "y");
 }

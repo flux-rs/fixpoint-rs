@@ -94,13 +94,14 @@ impl SolveError {
     }
 }
 
-/// Solves the task written in `source`, with the options it sets. Blocks until it is solved. Throws a [`SolveError`]
-/// if the source is wrong or the solver fails.
+/// Solves the task written in `source`, with the options it sets. With `compat`, `source` may be written in
+/// liquid-fixpoint's Horn syntax too. Blocks until it is solved. Throws a [`SolveError`] if the source is wrong or the
+/// solver fails.
 #[wasm_bindgen]
-pub fn solve(source: &str) -> Result<Outcome, SolveError> {
+pub fn solve(source: &str, compat: bool) -> Result<Outcome, SolveError> {
     let syntax_error = |err: syntax::Error| SolveError::new(source, err.msg, Some(err.span));
     let encode_error = |err: EncodeError| SolveError::new(source, err.to_string(), err.span());
-    let parsed = parse(source, false).map_err(syntax_error)?;
+    let parsed = parse(source, compat).map_err(syntax_error)?;
     let task = Context::new().elaborate(&parsed).map_err(syntax_error)?;
     let failed = Z3Cx::with(|cx| {
         let mut solver = Z3Solver::new(cx, task.options.random_seed)?;

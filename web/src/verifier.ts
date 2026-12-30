@@ -4,6 +4,12 @@ export interface Span {
   end: number;
 }
 
+/** What to verify: a source, and whether it may be written in liquid-fixpoint's Horn syntax too. */
+export interface Task {
+  source: string;
+  compat: boolean;
+}
+
 /** A head that doesn't hold. */
 export interface Failure {
   tag?: string;
@@ -34,12 +40,12 @@ export class Verifier {
     this.#start();
   }
 
-  /** Verifies `source`. No other verification may be running. */
-  verify(source: string): Promise<Report> {
+  /** Verifies `task`. No other verification may be running. */
+  verify(task: Task): Promise<Report> {
     return new Promise((resolve) => {
       this.#report = resolve;
       const worker = this.#worker ?? this.#start();
-      worker.postMessage(source);
+      worker.postMessage(task);
     });
   }
 

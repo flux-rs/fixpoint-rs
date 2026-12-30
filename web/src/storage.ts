@@ -1,5 +1,5 @@
 /** What the page remembers between visits. */
-type Key = "close-parens" | "source" | "theme" | "vim";
+type Key = "close-parens" | "compat" | "source" | "theme" | "vim";
 
 /** Returns what is saved under `key`, or `null` if there is nothing or the browser blocks storage. */
 export function load(key: Key): string | null {

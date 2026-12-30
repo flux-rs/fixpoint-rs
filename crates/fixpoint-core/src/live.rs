@@ -1,18 +1,13 @@
-//! The heads, kvars and nodes of a constraint that matter to its concrete heads, which [`Dep::prune`]
-//! keeps.
+//! The heads, kvars and nodes of a constraint that matter to its concrete heads.
 //!
-//! Some kvars can be solved without predicate abstraction or elimination, and their heads then hold:
+//! - **Bot kvars** are, intuitively, kvars that appear only in hypotheses: no head derives them, so they can be solved
+//!   to `false` making everything below them *dead* because heads hold trivially under a false assumption. More
+//!   generally, a kvar is bot if every head that derives it has a bot kvar in its hypotheses.
+//! - **Top kvars** are, intuitively, kvars that appear only in heads: nothing assumes them, so they can be solved to
+//!   `true`. More generally, a kvar is top if it only flows into heads that trivially hold, i.e., those of top kvars,
+//!    and trivially true concrete heads.
 //!
-//! - **Bot kvars** can be solved to `false`: those no fact derives. Propagation from the heads whose hypotheses
-//!   apply no kvar marks the others: a kvar is marked once a head whose hypotheses apply only marked kvars has it as
-//!   its kvar. Concrete guards count as satisfiable. A head whose hypotheses apply a bot kvar holds.
-//! - **Top kvars** can be solved to `true`: those that don't reach a concrete head that isn't trivially true
-//!   ([`Lang::is_true`]), through heads whose hypotheses apply no bot kvar. Their heads hold.
-//!
-//! The *live* kvars are the others, and the live heads those that remain: the concrete heads that aren't trivially
-//! true and the heads of live kvars, whose hypotheses apply no bot kvar. A node is live if a live head is under it;
-//! the others have no head to check. The hypotheses of a live head apply only live kvars, so no bot or top kvar is
-//! ever applied where it matters, and none needs to be encoded.
+//! Everything else is *live*: the kvars left to solve, the heads left to check, and the nodes above them.
 
 use fixpoint_data_structures::{BitSet, IndexVec};
 
@@ -27,7 +22,7 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    /// The live parts of `cstr`, whose dependencies are `dep`: what isn't bot or top.
+    /// The live parts of `cstr`, whose dependencies are `dep`
     pub(crate) fn new<L: Lang>(lang: &L, cstr: &Constraint<L>, dep: &Dep) -> Live {
         let bot = bot_kvars(cstr, dep);
         let mut live = Live::empty(cstr);

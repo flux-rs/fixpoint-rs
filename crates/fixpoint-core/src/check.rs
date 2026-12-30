@@ -15,14 +15,14 @@ use crate::{Assignment, ChcTree, HeadId, Lang, Quals};
 /// `solver` must be the one `chcs` was made in, with the axioms asserted and no scope open. `quals` is the one
 /// `solve` used, with what it instantiated.
 pub fn check<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
-    chcs: &ChcTree<'_, L, S::Cx>,
+    chcs: &ChcTree<L, S::Cx>,
     assignment: &Assignment<L>,
     solver: &mut S,
-    quals: &mut Quals<'_, L, S::Cx, T>,
+    quals: &mut Quals<L, S::Cx, T>,
 ) -> Result<Vec<HeadId>, T::Error> {
     let _t = timer("check");
     let mut failed = Vec::new();
-    let mut cursor = Cursor::<L, S>::new(chcs, solver, true);
+    let mut cursor = Cursor::new(chcs, solver, true);
     for query in chcs.queries() {
         cursor.move_to(Clause::Query(query), assignment, quals)?;
         let not_term = cursor.cx().not(query.term())?;

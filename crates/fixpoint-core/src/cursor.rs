@@ -7,10 +7,11 @@ use crate::encode::Encoder;
 use crate::lower::{BodyId, ChcTree, Clause};
 use crate::{Assignment, KVarId, Lang, Quals};
 
-/// A cursor that moves between clauses and tracks the hypotheses that weakening steps can share.
+/// A cursor that moves between clauses asserting the hypotheses in the body in a solver.
 ///
 /// When it jumps to a new clause, the cursor computes the *reusable point*: the longest prefix of shared hypotheses in
-/// the CHC tree whose kvars haven't changed their assignment. It then pops and pushes solver scopes to match.
+/// the CHC tree that are *current*, i.e., whose kvars haven't changed their assignment. It then pops and pushes solver
+/// scopes to match.
 pub(crate) struct Cursor<'a, L: Lang, S: Solver> {
     chcs: &'a ChcTree<'a, L, S::Cx>,
     /// The steps, outermost first.
@@ -41,8 +42,7 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         }
     }
 
-    /// Moves to the body of `clause`, or to no body if it has no hypotheses, so that the solver holds its hypotheses as
-    /// `assignment` solves the kvars.
+    /// Moves the cursor to `clause`, so that the solver holds all hypotheses in its body with `assignment` applied.
     pub(crate) fn move_to<T: Encoder<L, S::Cx>>(
         &mut self,
         clause: Clause<L, S::Cx>,
@@ -92,8 +92,8 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         self.climb_to(0)
     }
 
-    /// Returns the depth of the reusable point of a body, given it and those it extends, outermost first: how many steps
-    /// of the path, from the outermost, are among them and current.
+    /// Returns the depth of the *reusable point* of a body: the longest prefix with hypothesis whose kvars
+    /// are *current*.
     fn reusable_point(&self, bodies: &[BodyId], assignment: &Assignment<L>) -> usize {
         self.path
             .iter()

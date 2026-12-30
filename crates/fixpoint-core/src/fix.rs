@@ -123,8 +123,7 @@ impl<L: Lang> Assignment<L> {
 }
 
 /// Solves the kvars of `chcs` by predicate abstraction over the candidates made from its qualifiers, in `solver`.
-/// Returns the strongest assignment of them, of those made of candidates, under which every rule holds, as
-/// `config` says. A candidate that the solver can't decide is dropped.
+/// Returns the strongest assignment of them, of those made of candidates, under which every rule holds.
 ///
 /// `solver` must be the one `chcs` was made in, with the axioms asserted and no scope open. Give the
 /// same `quals` to [`check`](crate::check), which uses the same instantiations.
@@ -174,18 +173,17 @@ impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T>
         // The time at which rules are queued, if the order depends on it.
         let mut time = 0;
         for rule in rules {
-            let r = rule.id();
-            let rank = graph.rank[r];
-            worklist.push(r, Priority { rank, time });
+            let rank = graph.rank[rule.id()];
+            worklist.push(rule.id(), Priority { rank, time });
         }
         while let Some(r) = worklist.pop() {
-            let k = self.chcs.rule(r).kvar();
-            let drop = self.weaken(r, &mut cursor)?;
-            if self.assignment.weaken(k, &drop) {
+            let rule = self.chcs.rule(r);
+            let drop = self.weaken(rule, &mut cursor)?;
+            if self.assignment.weaken(rule.kvar(), &drop) {
                 if self.config.weaken_order == WeakenOrder::DepsQueue {
                     time += 1;
                 }
-                for &u in &graph.rules_assuming[k] {
+                for &u in &graph.rules_assuming[rule.kvar()] {
                     let rank = graph.rank[u];
                     worklist.push(u, Priority { rank, time });
                 }
@@ -196,9 +194,12 @@ impl<'a, 'q, L: Lang, S: Solver, T: Encoder<L, S::Cx>> Weakener<'a, 'q, L, S, T>
     }
 
     /// Returns the alive candidates of the kvar of the rule `r` that its body doesn't imply.
-    fn weaken(&mut self, r: RuleId, cursor: &mut Cursor<L, S>) -> Result<Vec<CandId>, T::Error> {
+    fn weaken(
+        &mut self,
+        rule: Rule<L, S::Cx>,
+        cursor: &mut Cursor<L, S>,
+    ) -> Result<Vec<CandId>, T::Error> {
         let _t = timer("weaken");
-        let rule = self.chcs.rule(r);
         cursor.move_to(Clause::Rule(rule), &self.assignment, self.quals)?;
 
         let mut cands = Vec::new();

@@ -2,7 +2,7 @@ import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
-import { reanalyze } from "./analysis";
+import { reanalyze, setErrorLens } from "./analysis";
 import { Analyzer } from "./analyzer";
 import { createEditor, goTo, mark, replaceText, setCloseParens, setDark, setVim } from "./editor";
 import { EXAMPLES } from "./examples";
@@ -31,6 +31,7 @@ export function App() {
   const [vim, setVimEnabled] = useState(() => load("vim") === "on");
   const [closeParens, setCloseParensEnabled] = useState(() => load("close-parens") !== "off");
   const [compat, setCompat] = useState(() => load("compat") !== "off");
+  const [errorLens, setErrorLensEnabled] = useState(() => load("error-lens") !== "off");
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   /** Whether the text changed since the last verification. */
@@ -64,7 +65,7 @@ export function App() {
   const onVerify = useEffectEvent(verify);
   const onAnalyze = useEffectEvent((source: string) => analyzer.analyze({ source, compat }));
   const onLoadText = useEffectEvent(forgetResult);
-  const initialOptions = useEffectEvent(() => ({ source: load("source") ?? EXAMPLES[0].source, vim, closeParens, dark }));
+  const initialOptions = useEffectEvent(() => ({ source: load("source") ?? EXAMPLES[0].source, vim, closeParens, errorLens, dark }));
 
   useEffect(() => {
     if (!parent.current) return;
@@ -133,6 +134,9 @@ export function App() {
     if (editor.current) setCloseParens(editor.current, closeParens);
   }, [closeParens]);
   useEffect(() => {
+    if (editor.current) setErrorLens(editor.current, errorLens);
+  }, [errorLens]);
+  useEffect(() => {
     if (editor.current) setDark(editor.current, dark);
   }, [dark]);
   useEffect(() => {
@@ -178,6 +182,11 @@ export function App() {
               setCompat(enabled);
               // The result may have been different in the other mode.
               setChanged(true);
+            }}
+            errorLens={errorLens}
+            onErrorLensChange={(enabled) => {
+              save("error-lens", enabled ? "on" : "off");
+              setErrorLensEnabled(enabled);
             }}
             theme={theme}
             onThemeChange={setTheme}

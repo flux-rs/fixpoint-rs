@@ -22,6 +22,8 @@ export interface EditorOptions {
   onVerify: () => void;
   /** Analyzes the text as it is written. */
   analyze: Analyze;
+  /** Whether the errors of the analysis are shown as Error Lens shows them, or only underlined. */
+  errorLens: boolean;
 }
 
 const vimMode = new Compartment();
@@ -65,7 +67,7 @@ export function createEditor(options: EditorOptions): EditorView {
     darkMode.of(EditorView.darkTheme.of(options.dark)),
     lineNumbers(),
     marks(),
-    analysis(options.analyze),
+    analysis(options.analyze, options.errorLens),
     history(),
     drawSelection(),
     highlightActiveLine(),

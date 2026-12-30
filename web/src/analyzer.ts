@@ -42,7 +42,10 @@ export interface Response {
   analysis: Analysis | null;
 }
 
-/** Analyzes tasks in a worker, in the order they are asked for. */
+/**
+ * Analyzes tasks in a worker, in the order they are asked for. Each request is timed, from when it is sent to when its
+ * answer arrives, as a User Timing measure named `analyze <id>`, which profilers show.
+ */
 export class Analyzer {
   #worker = new Worker(new URL("./analyzerWorker.ts", import.meta.url), { type: "module" });
   #next = 0;
@@ -53,10 +56,15 @@ export class Analyzer {
     this.#worker.onmessage = ({ data: { id, analysis } }: MessageEvent<Response>) => {
       this.#pending.get(id)?.(analysis);
       this.#pending.delete(id);
+      performance.measure(`analyze ${id}`, mark(id));
+      performance.clearMarks(mark(id));
     };
     this.#worker.onerror = () => {
       // The page works without analysis.
-      for (const answer of this.#pending.values()) answer(null);
+      for (const [id, answer] of this.#pending) {
+        answer(null);
+        performance.clearMarks(mark(id));
+      }
       this.#pending.clear();
     };
   }
@@ -66,8 +74,14 @@ export class Analyzer {
     return new Promise((resolve) => {
       const id = this.#next++;
       this.#pending.set(id, resolve);
+      performance.mark(mark(id));
       const request: Request = { id, task };
       this.#worker.postMessage(request);
     });
   }
+}
+
+/** The name of the mark of when the request `id` was sent. */
+function mark(id: number): string {
+  return `analyze-${id}`;
 }

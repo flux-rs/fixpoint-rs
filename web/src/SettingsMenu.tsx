@@ -14,6 +14,8 @@ interface Props {
   onCloseParensChange: (enabled: boolean) => void;
   compat: boolean;
   onCompatChange: (enabled: boolean) => void;
+  errorLens: boolean;
+  onErrorLensChange: (enabled: boolean) => void;
   theme: Theme;
   onThemeChange: (theme: Theme) => void;
 }
@@ -57,6 +59,9 @@ export function SettingsMenu(props: Props) {
         </Toggle>
         <Toggle enabled={props.closeParens} onChange={props.onCloseParensChange}>
           Close parentheses automatically
+        </Toggle>
+        <Toggle enabled={props.errorLens} onChange={props.onErrorLensChange}>
+          Show errors at the end of the line
         </Toggle>
         <Toggle enabled={props.compat} onChange={props.onCompatChange}>
           liquid-fixpoint compatibility mode

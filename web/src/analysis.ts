@@ -1,4 +1,4 @@
-import { type EditorState, StateEffect, StateField } from "@codemirror/state";
+import { Compartment, type EditorState, type Extension, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -19,14 +19,16 @@ const DELAY = 200;
 export type Analyze = (source: string) => Promise<Analysis | null>;
 
 /**
- * Analyzes the text as it is written, with `analyze`: underlines what is wrong, highlights the declaration and the uses
- * of the name at the cursor, shows what is wrong and what a name is on hover, and jumps to the declaration of the name
- * at the cursor with F12, or of the one clicked with Ctrl or ⌘.
+ * Analyzes the text as it is written, with `analyze`: underlines what is wrong, and with `errorLens` tints its line and
+ * shows the message after it, highlights the declaration and the uses of the name at the cursor, shows what is wrong and
+ * what a name is on hover, and jumps to the declaration of the name at the cursor with F12, or of the one clicked with
+ * Ctrl or ⌘.
  */
-export function analysis(analyze: Analyze) {
+export function analysis(analyze: Analyze, errorLens: boolean) {
   return [
     names,
     errors,
+    errorLensMode.of(errorLensExtension(errorLens)),
     ViewPlugin.define((view) => new Runner(view, analyze)),
     highlights,
     tooltips,
@@ -34,6 +36,11 @@ export function analysis(analyze: Analyze) {
     EditorView.domEventHandlers({ mousedown: goToClicked }),
     theme,
   ];
+}
+
+/** Shows the errors as Error Lens does, or only underlined. */
+export function setErrorLens(view: EditorView, enabled: boolean) {
+  view.dispatch({ effects: errorLensMode.reconfigure(errorLensExtension(enabled)) });
 }
 
 /** Analyzes the text again, as when an option of the analysis changes. */
@@ -90,9 +97,8 @@ function build({ errors, decls }: Analysis): Value {
 }
 
 /**
- * The errors of the latest analysis, as Error Lens shows them in VS Code: each underlined, with its message in its spec,
- * its line tinted, and the message after the end of the line. They follow the text as it is edited, until the next
- * analysis replaces them.
+ * The errors of the latest analysis, underlined, each with its message in its spec. They follow the text as it is
+ * edited, until the next analysis replaces them.
  */
 const errors = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -105,23 +111,42 @@ const errors = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
-const errorLine = Decoration.line({ class: "cm-errorLine" });
-
 function underline(state: EditorState, errors: Diagnostic[]): DecorationSet {
-  const { doc } = state;
-  const lines = new Set<number>();
+  const length = state.doc.length;
   const ranges = errors.flatMap(({ message, span }) => {
     // A mark can't be empty: an error between two characters underlines the one after it, or else the one before.
     let { start: from, end: to } = span;
-    if (from === to) [from, to] = to < doc.length ? [from, to + 1] : [Math.max(0, from - 1), to];
-    const line = doc.lineAt(from);
-    const decorations = [Decoration.widget({ widget: new Message(message), side: 1 }).range(line.to)];
-    if (!lines.has(line.from)) decorations.push(errorLine.range(line.from));
-    lines.add(line.from);
-    if (from < to) decorations.push(Decoration.mark({ class: "cm-analysisError", message }).range(from, to));
-    return decorations;
+    if (from === to) [from, to] = to < length ? [from, to + 1] : [Math.max(0, from - 1), to];
+    if (from === to) return [];
+    return [Decoration.mark({ class: "cm-analysisError", message }).range(from, to)];
   });
   return Decoration.set(ranges, true);
+}
+
+const errorLensMode = new Compartment();
+
+function errorLensExtension(enabled: boolean): Extension {
+  return enabled ? EditorView.decorations.compute([errors], (state) => lens(state)) : [];
+}
+
+const errorLine = Decoration.line({ class: "cm-errorLine" });
+
+/**
+ * The errors underlined, as Error Lens shows them in VS Code: each with its line tinted and its message after the end
+ * of the line. It follows the underlines, so it needs no state of its own.
+ */
+function lens(state: EditorState): DecorationSet {
+  const { doc } = state;
+  const lines = new Set<number>();
+  // The underlines come in order, so the lines and messages do too.
+  const builder = new RangeSetBuilder<Decoration>();
+  state.field(errors).between(0, doc.length, (from, _to, { spec }) => {
+    const line = doc.lineAt(from);
+    if (!lines.has(line.from)) builder.add(line.from, line.from, errorLine);
+    lines.add(line.from);
+    builder.add(line.to, line.to, Decoration.widget({ widget: new Message(spec.message), side: 1 }));
+  });
+  return builder.finish();
 }
 
 /** A piece of the text under the pointer. */
@@ -139,9 +164,7 @@ function under({ from, to }: Range, pos: number, side: -1 | 1): boolean {
 function errorsAt(state: EditorState, pos: number, side: -1 | 1): (Range & { message: string })[] {
   const found: (Range & { message: string })[] = [];
   state.field(errors).between(pos, pos, (from, to, decoration) => {
-    // Only the underlines have a message: the lines and the messages after them don't.
-    const { message } = decoration.spec;
-    if (message !== undefined && under({ from, to }, pos, side)) found.push({ from, to, message });
+    if (under({ from, to }, pos, side)) found.push({ from, to, message: decoration.spec.message });
   });
   return found;
 }

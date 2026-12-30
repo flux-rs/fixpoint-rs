@@ -91,11 +91,8 @@ impl<'a> Walker<'a> {
             (Walk::Expr, ..) => self.out.push((Pos::Expr, e)),
             (Walk::Top, ..) => self.top(head, items),
             (Walk::Constraint, Some("and"), [_, cs @ ..]) => self.all(Walk::Constraint, cs),
-            (Walk::Constraint, Some("forall"), [_, bind, c]) => {
-                let [var_sort] = file.items(bind) else {
-                    panic!("binder")
-                };
-                self.one(Walk::Binders, var_sort);
+            (Walk::Constraint, Some("forall"), [_, binds, c]) => {
+                self.all(Walk::Binders, file.items(binds));
                 self.one(Walk::Constraint, c);
             }
             (Walk::Constraint, Some("=>"), [_, p, c]) => {
@@ -107,7 +104,7 @@ impl<'a> Walker<'a> {
             (Walk::Constraint | Walk::Pred, Some(k), [_, args @ ..]) if k.starts_with('$') => {
                 self.all(Walk::Expr, args)
             }
-            (Walk::Constraint | Walk::Pred, _, [e]) => self.one(Walk::Expr, e),
+            (Walk::Constraint | Walk::Pred, ..) => self.out.push((Pos::Expr, e)),
             (Walk::Binders, _, [_, s]) => self.one(Walk::Sort, s),
             _ => panic!("unexpected `{}`", file.text(e)),
         }

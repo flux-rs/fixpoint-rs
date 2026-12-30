@@ -9,12 +9,12 @@
 (constraint
   (and
     (forall ((a T))
-      (forall ((b T)) (=> ((< a b))
+      (forall ((b T)) (=> (< a b)
         ($k b a))))
     (forall ((c T))
       (forall ((d T)) (=> ($k c d)
-        ((> c d)))))
+        (> c d))))
     (forall ((e T))
-      (forall ((f T)) (=> ((not (< e f)))
-        (=> ((not (< f e)))
-          ((= e f))))))))
+      (forall ((f T)) (=> (not (< e f))
+        (=> (not (< f e))
+          (= e f)))))))

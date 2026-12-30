@@ -9,14 +9,14 @@
 (constraint
   (and
     (forall ((a Int))
-      (forall ((b Int)) (=> ((<= b a))
-        (forall ((c Int)) (=> ((<= b c))
+      (forall ((b Int)) (=> (<= b a)
+        (forall ((c Int)) (=> (<= b c)
           ($k a b c))))))
     (forall ((a Int))
       (forall ((b Int))
         (forall ((c Int)) (=> ($k a b c)
           (and
-            (forall ((a1 Int)) (=> ((= a1 (+ a 1)))
-              (forall ((c1 Int)) (=> ((= c1 (+ c 1)))
+            (forall ((a1 Int)) (=> (= a1 (+ a 1))
+              (forall ((c1 Int)) (=> (= c1 (+ c 1))
                 ($k a1 b c1)))))
-            ((<= b c)))))))))
+            (<= b c))))))))

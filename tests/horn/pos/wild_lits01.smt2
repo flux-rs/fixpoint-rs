@@ -28,36 +28,36 @@
             (and
               (forall ((_$ Int))
                 (and
-                  ((= (fld0$0 a0) 99))
-                  ((= (select (fld0$1 a0) 1) "HELLO"))
-                  ((= (select (fld0$1 a0) 2) "PROFILE"))
-                  ((= (select (fld0$1 a0) 3) "WORLD"))
+                  (= (fld0$0 a0) 99)
+                  (= (select (fld0$1 a0) 1) "HELLO")
+                  (= (select (fld0$1 a0) 2) "PROFILE")
+                  (= (select (fld0$1 a0) 3) "WORLD")
                 )
 
                )
-              ((< 0 10))
-              ((= (< 0 10) (< 0 10)))))))
+              (< 0 10)
+              (= (< 0 10) (< 0 10))))))
         (forall ((a0 Adt0))
           (and
-            ((= a0 a0))
-            ((= 99 99))
-            ((= 99 (fld0$0 ((mkadt0$0 99) (fld0$1 a0)))))
-            ((= (fld0$1 a0) (fld0$1 ((mkadt0$0 99) (fld0$1 a0)))))
-            ((= 1 1))
-            ((= "HELLO" "HELLO"))
-            ((=
+            (= a0 a0)
+            (= 99 99)
+            (= 99 (fld0$0 ((mkadt0$0 99) (fld0$1 a0))))
+            (= (fld0$1 a0) (fld0$1 ((mkadt0$0 99) (fld0$1 a0))))
+            (= 1 1)
+            (= "HELLO" "HELLO")
+            (=
               (fld0$0 ((mkadt0$0 99) (fld0$1 a0)))
               (fld0$0
                ((mkadt0$0 (fld0$0 ((mkadt0$0 99) (fld0$1 a0))))
-                (store (fld0$1 ((mkadt0$0 99) (fld0$1 a0))) 1 "HELLO")))))
-            ((=
+                (store (fld0$1 ((mkadt0$0 99) (fld0$1 a0))) 1 "HELLO"))))
+            (=
               (store (fld0$1 ((mkadt0$0 99) (fld0$1 a0))) 1 "HELLO")
               (fld0$1
                ((mkadt0$0 (fld0$0 ((mkadt0$0 99) (fld0$1 a0))))
-                (store (fld0$1 ((mkadt0$0 99) (fld0$1 a0))) 1 "HELLO")))))
-            ((= 2 2))
-            ((= "PROFILE" "PROFILE"))
-            ((=
+                (store (fld0$1 ((mkadt0$0 99) (fld0$1 a0))) 1 "HELLO"))))
+            (= 2 2)
+            (= "PROFILE" "PROFILE")
+            (=
               (fld0$0
                ((mkadt0$0 (fld0$0 ((mkadt0$0 99) (fld0$1 a0))))
                 (store (fld0$1 ((mkadt0$0 99) (fld0$1 a0))) 1 "HELLO")))
@@ -71,8 +71,8 @@
                     ((mkadt0$0 (fld0$0 ((mkadt0$0 99) (fld0$1 a0))))
                      (store (fld0$1 ((mkadt0$0 99) (fld0$1 a0))) 1 "HELLO")))
                   2
-                 "PROFILE")))))
-            ((=
+                 "PROFILE"))))
+            (=
               (store
                  (fld0$1
                   ((mkadt0$0 (fld0$0 ((mkadt0$0 99) (fld0$1 a0))))
@@ -89,11 +89,11 @@
                     ((mkadt0$0 (fld0$0 ((mkadt0$0 99) (fld0$1 a0))))
                      (store (fld0$1 ((mkadt0$0 99) (fld0$1 a0))) 1 "HELLO")))
                   2
-                 "PROFILE")))))
-            ((= 3 3))
-            ((= "WORLD" "WORLD"))
-            (forall ((_$ Int)) (=> (false)
-              (true)))
+                 "PROFILE"))))
+            (= 3 3)
+            (= "WORLD" "WORLD")
+            (forall ((_$ Int)) (=> false
+              true))
             ($k0
              ((mkadt0$0
                (fld0$0
@@ -121,7 +121,7 @@
                     "PROFILE")))
                 3
                "WORLD")))
-            ((=
+            (=
               (fld0$0
                ((mkadt0$0
                  (fld0$0
@@ -159,8 +159,8 @@
                        2
                       "PROFILE")))
                   3
-                 "WORLD")))))
-            ((=
+                 "WORLD"))))
+            (=
               (store
                  (fld0$1
                   ((mkadt0$0
@@ -201,5 +201,5 @@
                        2
                       "PROFILE")))
                   3
-                 "WORLD")))))
+                 "WORLD"))))
             ($k3 (fld0$0 a0) (fld0$1 a0))))))))

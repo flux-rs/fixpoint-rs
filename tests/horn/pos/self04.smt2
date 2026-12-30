@@ -6,8 +6,8 @@
 
 (constraint
   (and
-    (forall ((x Int)) (=> ((= x 0))
-      (forall ((y Int)) (=> ((= x 1))
+    (forall ((x Int)) (=> (= x 0)
+      (forall ((y Int)) (=> (= x 1)
         ($k)))))
     (forall ((z Int)) (=> ($k)
-      ((> z 0))))))
+      (> z 0)))))

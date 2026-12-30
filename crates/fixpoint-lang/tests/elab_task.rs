@@ -199,7 +199,7 @@ fn check_candidates(task: &Task) {
 /// The variable of a `forall` may be polymorphic: each use is at an instance of its sort, inferred as a global's is.
 #[test]
 fn polymorphic_binder() {
-    let src = "(constraint (forall ((f (par (A) (func (A) A)))) ((= (f 1) (if (f true) 1 0)))))";
+    let src = "(constraint (forall ((f (par (A) (func (A) A)))) (= (f 1) (if (f true) 1 0))))";
     let task = elaborate(src).unwrap();
     let c = &task.constraint;
     let printed = c.display(c.root(), &task.arena).to_string();
@@ -217,8 +217,8 @@ fn polymorphic_local() {
         "a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter";
     let src = "(axiom (forall ((g (par (A) (func (A) A)))) (= (g 1) 1)))";
     assert_eq!(error(src), format!("1:20: {msg}"));
-    let src = "(constraint (forall ((x Int)) ((exists ((g (par (A) (func (A) A)))) (= (g x) x)))))";
-    assert_eq!(error(src), format!("1:44: {msg}"));
+    let src = "(constraint (forall ((x Int)) (exists ((g (par (A) (func (A) A)))) (= (g x) x))))";
+    assert_eq!(error(src), format!("1:43: {msg}"));
 }
 
 /// A kvar's parameter may be polymorphic: its argument is a `forall`'s variable or a constant of the same sort,
@@ -230,7 +230,7 @@ fn polymorphic_kvar_param() {
                  (qualif Q ((v ?a)) (= v v))";
     let src = format!(
         "{decls}
-         (constraint (forall ((f (par (A) (func (A) A)))) (and ((= (f 1) 1)) ($k f 1) ($k id (f 2)))))"
+         (constraint (forall ((f (par (A) (func (A) A)))) (and (= (f 1) 1) ($k f 1) ($k id (f 2)))))"
     );
     let task = elaborate(&src).unwrap();
     let c = &task.constraint;
@@ -377,7 +377,7 @@ fn kvar_sort_param_domains() {
 #[test]
 fn constraint_tree() {
     let src = "(var $k (Int))
-               (constraint (forall ((x Int)) (=> ($k x) (tag (and ((> x 0)) ($k x)) \"t\"))))
+               (constraint (forall ((x Int)) (=> ($k x) (tag (and (> x 0) ($k x)) \"t\"))))
                (constraint ($k 1))";
     let task = elaborate(src).unwrap();
     let c = &task.constraint;
@@ -399,10 +399,10 @@ fn constraint_tree() {
 fn corpus_errors() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/horn/neg");
     let errors = [
-        ("T523", "17:21: unbound variable `a1`"),
+        ("T523", "17:20: unbound variable `a1`"),
         (
             "test04",
-            "8:31: cannot unify `(func (Int) Bool)` with `Bool`",
+            "8:30: cannot unify `(func (Int) Bool)` with `Bool`",
         ),
         (
             "irregular_adt_00",
@@ -420,9 +420,9 @@ fn corpus_errors() {
 /// indices count only the binders local to an expression.
 #[test]
 fn constraint_binders() {
-    let src = "(constraint (forall ((x Int)) (=> ((> x 0))
-        (and (forall ((y Int)) (=> ((= y x)) ((exists ((z Int)) (< (+ x y) z)))))
-             ((> x 1))))))";
+    let src = "(constraint (forall ((x Int)) (=> (> x 0)
+        (and (forall ((y Int)) (=> (= y x) (exists ((z Int)) (< (+ x y) z))))
+             (> x 1)))))";
     let printed = [
         "(> x 0)",
         "(= y x)",
@@ -430,8 +430,8 @@ fn constraint_binders() {
         "(> x 1)",
     ];
     assert_eq!(preds(src), printed);
-    let src = "(constraint (and (forall ((x Int)) ((> x 0))) ((> x 1))))";
-    assert_eq!(error(src), "1:51: unbound variable `x`");
+    let src = "(constraint (and (forall ((x Int)) (> x 0)) (> x 1)))";
+    assert_eq!(error(src), "1:48: unbound variable `x`");
 }
 
 /// Each `forall` has a variable of its own, even when its name shadows another. An argument that is just a variable
@@ -470,8 +470,8 @@ fn constraint_preds() {
     assert_eq!(preds(src), ["($k x 1)", "($k 1 1.5)"]);
     let src = "(var $k (Int Real))\n(constraint (forall ((x Int)) ($k 1 x)))";
     assert_eq!(error(src), "2:37: cannot unify `Int` with `Real`");
-    let src = "(constraint (forall ((x Int)) (=> (x) ((> x 0)))))";
-    assert_eq!(error(src), "1:36: cannot unify `Int` with `Bool`");
+    let src = "(constraint (forall ((x Int)) (=> x (> x 0))))";
+    assert_eq!(error(src), "1:35: cannot unify `Int` with `Bool`");
     let src = "(var $k (Int Bool))\n(constraint ($k 1 2))";
     assert_eq!(error(src), "2:19: expected a number, found `Bool`");
 }
@@ -599,7 +599,7 @@ fn holes() {
         .map(|b| task.arena.display_sort(b.sort).to_string())
         .collect();
     assert_eq!(sorts, ["Real", "Real"]);
-    let task = elaborate("(constraint (forall ((x ?a)) ((= x 1))))").unwrap();
+    let task = elaborate("(constraint (forall ((x ?a)) (= x 1)))").unwrap();
     let var = task.arena.var(VarId::new(0));
     assert_eq!(task.arena.display_sort(var.sort).to_string(), "Int");
     let src = "(axiom (forall ((x ?a)) (= x x)))";
@@ -695,21 +695,18 @@ fn declared_sorts() {
     let decls = "(declare-ord-sort T 0)\n(declare-ord-sort M 1)\n(declare-sort U 0)\n\
                  (declare-const a T)\n(declare-const b T)\n(declare-const m (M Int))\n(declare-const u U)\n";
     elaborate(&format!(
-        "{decls}(constraint ((< a b)))\n(constraint ((>= m m)))"
+        "{decls}(constraint (< a b))\n(constraint (>= m m))"
     ))
     .unwrap();
     let cases = [
         (
-            "(constraint ((< u u)))",
-            "8:17: expected a number or an ordered sort, found `U`",
+            "(constraint (< u u))",
+            "8:16: expected a number or an ordered sort, found `U`",
         ),
+        ("(constraint (< a 1))", "8:18: expected a number, found `T`"),
         (
-            "(constraint ((< a 1)))",
-            "8:19: expected a number, found `T`",
-        ),
-        (
-            "(constraint ((< a m)))",
-            "8:19: cannot unify `(M Int)` with `T`",
+            "(constraint (< a m))",
+            "8:18: cannot unify `(M Int)` with `T`",
         ),
         ("(declare-const v V)", "8:18: unknown sort `V`"),
         (
@@ -790,7 +787,7 @@ fn distinct() {
 /// A function defined by `define-fun` is a global, whose body is at its result sort.
 #[test]
 fn defines() {
-    let src = "(define-fun f ((x Real) (y Real)) Real (+ x y))\n(constraint ((> (f 1 2) 0)))";
+    let src = "(define-fun f ((x Real) (y Real)) Real (+ x y))\n(constraint (> (f 1 2) 0))";
     let task = elaborate(src).unwrap();
     let (&global, f) = task.defines.first().unwrap();
     assert_eq!(task.arena.global(global).name.as_str(), "f");
@@ -821,9 +818,9 @@ fn axioms() {
 fn item_order() {
     let src = "(declare-const c (List Int))
         (declare-datatype List (par (A) ((nil) (cons (head A) (tail (List A))))))
-        (constraint ((and (= (head c) 1) (is$nil (tail c)))))";
-    let printed = "(and (= (head[Int] c) 1) (is$nil[Int] (tail[Int] c)))";
-    assert_eq!(preds(src), [printed]);
+        (constraint (and (= (head c) 1) (is$nil (tail c))))";
+    let printed = ["(= (head[Int] c) 1)", "(is$nil[Int] (tail[Int] c))"];
+    assert_eq!(preds(src), printed);
 }
 
 /// A name is defined once among the globals (constants, definitions, constructors, selectors and testers), and
@@ -923,8 +920,12 @@ fn irregular_datatypes() {
 fn distinct_binders() {
     let cases = [
         (
-            "(constraint ((forall ((x Int) (x Bool)) true)))",
-            "1:32: `x` is bound twice",
+            "(constraint (forall ((x Int) (x Bool)) true))",
+            "1:31: `x` is bound twice",
+        ),
+        (
+            "(constraint (=> (forall ((x Int) (x Bool)) true) false))",
+            "1:35: `x` is bound twice",
         ),
         (
             "(define-fun f ((x Int) (x Int)) Int x)",
@@ -942,7 +943,8 @@ fn distinct_binders() {
     for (src, expected) in cases {
         assert_eq!(error(src), expected, "{src}");
     }
-    preds("(constraint ((forall ((x Int)) (forall ((x Int)) (> x 0)))))");
+    preds("(constraint (forall ((x Int)) (forall ((x Int)) (> x 0))))");
+    preds("(constraint (=> (forall ((x Int)) (forall ((x Int)) (> x 0))) false))");
 }
 
 /// A cut kvar is declared, before or after the cut.

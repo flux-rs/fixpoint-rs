@@ -5,7 +5,7 @@
 (declare-datatype list (par (A) ((nil) (cons (head A) (tail (list A))))))
 (declare-sort T 0)
 (declare-const size (par ((B 1) A) (func ((B A)) Int)))
-(qualif Size ((v Int) (xs ?a)) ((= v (size xs))))
+(qualif Size ((v Int) (xs ?a)) (= v (size xs)))
 (var $k (Int (list T)))
 (cut $k)
 
@@ -13,5 +13,5 @@
  (forall ((x (list T)))
   (forall ((n Int))
    (and
-    (=> ((= n (size x))) ($k n x))
-    (=> ($k n x) ((= n (+ (size x) 1))))))))
+    (=> (= n (size x)) ($k n x))
+    (=> ($k n x) (= n (+ (size x) 1)))))))

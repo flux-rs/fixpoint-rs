@@ -20,7 +20,7 @@
     (forall ((_$ int))
      (and
       (forall ((a1 int))
-       (forall ((_$ int)) (=> (((= (f$get_mode$0 reftgen$modes$0 a1) (mkadt0$0 ))))
+       (forall ((_$ int)) (=> (= (f$get_mode$0 reftgen$modes$0 a1) mkadt0$0 )
          ($k0 a1 reftgen$modes$0 a0))))
       (forall ((a4 int))
        (forall ((_$ int)) (=> ($k0 a4 reftgen$modes$0 a0)
@@ -46,7 +46,7 @@
                  (forall ((a19 int))
                   (forall ((_$ int)) (=> ($k5 a17 reftgen$modes$0 a0 a7 a18 a19)
                     (and
-                     (tag ((= (f$get_mode$0 reftgen$modes$0 a17) (mkadt0$0 ))) "1")
+                     (tag (= (f$get_mode$0 reftgen$modes$0 a17) mkadt0$0 ) "1")
                      (forall ((a20 bool))
                        (and
                         (forall ((a21 int))

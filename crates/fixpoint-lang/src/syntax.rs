@@ -62,7 +62,6 @@
 //!          | 'true' | 'false' | numeral | decimal | string
 //!          | '#x' hexdigit+ | '#b' bindigit+         a bitvector of 4 bits a hexadecimal digit, 1 a binary one
 //!          | '(' '_' 'bv' digit+ numeral ')'        the bitvector of the digits' value, of numeral bits
-//!          | '(' expr ')'
 //!          | '(' '-' expr ')' | '(' 'not' expr ')'
 //!          | '(' binop expr expr ')'
 //!          | '(' 'and' expr* ')' | '(' 'or' expr* ')'
@@ -80,8 +79,8 @@
 //! ```
 //!
 //! A list is parsed by its head, with no backtracking: a keyword or operator makes it that form, and with the wrong
-//! number of arguments it is an error, never an application. `(- e)` is negation and `(- e1 e2)` subtraction. A
-//! list of one item is that item in parentheses: `(f)` is `f`.
+//! number of arguments it is an error, never an application. `(- e)` is negation and `(- e1 e2)` subtraction. There
+//! are no parentheses around an expression: `(f)` and `((f x))` are errors.
 //!
 //! # Tasks
 //!
@@ -119,18 +118,21 @@
 //!              | expr
 //!
 //! constraint ::= '(' 'and' constraint* ')'
-//!              | '(' 'forall' '(' binder ')' constraint ')'
+//!              | '(' 'forall' '(' binder+ ')' constraint ')'
 //!              | '(' '=>' pred constraint ')'                     a constraint under a hypothesis
 //!              | '(' 'tag' pred string ')'                        a head with a tag
 //!              | pred                                             a head
-//! pred       ::= '(' expr ')'
-//!              | '(' kvar expr* ')'
+//! pred       ::= '(' kvar expr* ')'                               a kvar's application
 //!              | '(' 'and' pred* ')'
+//!              | expr
 //! ```
 //!
 //! The constraint of a task is the conjunction of its `constraint` items. `:self n` says that the first `n`
-//! arguments of the kvar are its self arguments; by default, `min(1, arity)`. Kvars occur only in predicates, never
-//! inside expressions, and a predicate `(and p..)` is flattened into its conjuncts.
+//! arguments of the kvar are its self arguments; by default, `min(1, arity)`. Kvars occur only as conjuncts of
+//! predicates, never inside expressions, and a predicate `(and p..)` is flattened into its conjuncts, never read as
+//! the expression `and`. A head is read as a constraint where it can be: `(and ..)`, `(forall ..)` and `(=> ..)` are
+//! the constraints, not the expressions, which mean the same. `(forall ((x s) (y t)) c)` is
+//! `(forall ((x s)) (forall ((y t)) c))`.
 //!
 //! `declare-const`, `define-fun` and `declare-datatype` are SMT-LIB's commands, over the sorts and expressions
 //! above, and `(distinct x y..)` is SMT-LIB's `(assert (distinct x y..))` over constants that `declare-const`

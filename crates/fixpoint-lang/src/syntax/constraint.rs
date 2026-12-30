@@ -1,12 +1,12 @@
 //! Constraints: their syntax tree, parser (`Parser::constraint`) and printer (`Display`). The grammar is in the docs
 //! of [`super`].
 //!
-//! Kvars occur only here, in predicates, never inside expressions. A predicate `(and p..)` is flattened
+//! Kvars occur only here, as conjuncts of predicates, never inside expressions. A predicate `(and p..)` is flattened
 //! into the list of its conjuncts.
 
 use std::fmt;
 
-use super::expr::{Binder, Expr, NodeId};
+use super::expr::{Binder, Expr, List, NodeId};
 use super::lexer::{AtomKind, escape};
 use super::parser::{Ident, Parser};
 use super::sexp::SExpr;
@@ -35,10 +35,10 @@ pub enum ConstraintKind {
     },
     /// `(and c..)`
     And(Vec<Constraint>),
-    /// `(forall ((x sort)) c)`: `body` holds for every `x`.
+    /// `(forall ((x sort)..) c)`: `body` holds for every `x..`.
     Forall {
-        /// The variable.
-        binder: Binder,
+        /// The variables, in order: at least one.
+        binders: Vec<Binder>,
         /// The constraint under the binder.
         body: Box<Constraint>,
     },
@@ -54,7 +54,7 @@ pub enum ConstraintKind {
 /// A predicate of a constraint, other than a conjunction.
 #[derive(Debug)]
 pub enum Pred {
-    /// `(e)`
+    /// `e`
     Expr(Expr),
     /// `($k e..)`
     KVar(KVarApp),
@@ -86,7 +86,10 @@ pub struct KVarApp {
 impl<'a> Parser<'a> {
     /// Parses a constraint.
     pub fn constraint(&self, e: &'a SExpr) -> Result<Constraint> {
-        let Some([head, args @ ..]) = self.list(e) else {
+        let Some(items) = self.list(e) else {
+            return self.head(e.span, e, None);
+        };
+        let [head, args @ ..] = items else {
             return Err(self.expected("a constraint", e));
         };
         let usage = match (self.symbol(head), args) {
@@ -103,7 +106,7 @@ impl<'a> Parser<'a> {
             (Some(sym::forall), [bind, body]) => return self.forall(e.span, bind, body),
             (Some(sym::imp), [p, body]) => return self.implies(e.span, p, body),
             (Some(sym::tag), [p, tag]) => return self.head(e.span, p, Some(tag)),
-            (Some(sym::forall), _) => "(forall ((x sort)) c)",
+            (Some(sym::forall), _) => "(forall ((x sort)..) c)",
             (Some(sym::imp), _) => "(=> p c)",
             (Some(sym::tag), _) => "(tag p \"tag\")",
             _ => return self.head(e.span, e, None),
@@ -120,14 +123,17 @@ impl<'a> Parser<'a> {
         Ok(Constraint { kind, span })
     }
 
-    /// `(forall bind body)`, at `span`.
-    fn forall(&self, span: Span, bind: &'a SExpr, body: &'a SExpr) -> Result<Constraint> {
-        let Some([binder]) = self.list(bind) else {
-            return Err(self.expected("a binder `((x sort))`", bind));
+    /// `(forall binds body)`, at `span`.
+    fn forall(&self, span: Span, binds: &'a SExpr, body: &'a SExpr) -> Result<Constraint> {
+        let binders = match self.list(binds) {
+            Some(binds @ [_, ..]) => binds
+                .iter()
+                .map(|b| self.binder(b))
+                .collect::<Result<_>>()?,
+            _ => return Err(self.expected("binders `((x sort)..)`", binds)),
         };
-        let binder = self.binder(binder)?;
         let body = Box::new(self.constraint(body)?);
-        let kind = ConstraintKind::Forall { binder, body };
+        let kind = ConstraintKind::Forall { binders, body };
         Ok(Constraint { kind, span })
     }
 
@@ -146,12 +152,10 @@ impl<'a> Parser<'a> {
         Ok(preds)
     }
 
-    /// Pushes the conjuncts of the predicate `e` to `preds`.
+    /// Pushes the conjuncts of the predicate `e` to `preds`: a kvar's application, the conjuncts of each predicate of
+    /// an `(and p..)`, or an expression.
     fn push_preds(&self, e: &'a SExpr, preds: &mut Vec<Pred>) -> Result<()> {
         match self.list(e) {
-            Some([head, ps @ ..]) if self.symbol(head) == Some(sym::and) => {
-                return ps.iter().try_for_each(|p| self.push_preds(p, preds));
-            }
             Some([head, args @ ..]) if matches!(self.atom(head), Some((AtomKind::KVar, _))) => {
                 let args = args.iter().map(|a| self.expr(a)).collect::<Result<_>>()?;
                 let kvar = self.kvar(head)?;
@@ -164,8 +168,10 @@ impl<'a> Parser<'a> {
                     span,
                 }));
             }
-            Some([p]) => preds.push(Pred::Expr(self.expr(p)?)),
-            _ => return Err(self.expected("a predicate `(e)`, `($k e..)` or `(and p..)`", e)),
+            Some([head, ps @ ..]) if self.symbol(head) == Some(sym::and) => {
+                return ps.iter().try_for_each(|p| self.push_preds(p, preds));
+            }
+            _ => preds.push(Pred::Expr(self.expr(e)?)),
         }
         Ok(())
     }
@@ -186,7 +192,9 @@ impl fmt::Display for Constraint {
                 cs.iter().try_for_each(|c| write!(f, " {c}"))?;
                 f.write_str(")")
             }
-            ConstraintKind::Forall { binder, body } => write!(f, "(forall ({binder}) {body})"),
+            ConstraintKind::Forall { binders, body } => {
+                write!(f, "(forall {} {body})", List(binders))
+            }
             ConstraintKind::Implies { guards, body } => write!(f, "(=> {} {body})", Preds(guards)),
         }
     }
@@ -217,7 +225,7 @@ impl fmt::Display for Preds<'_> {
 impl fmt::Display for Pred {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Pred::Expr(e) => write!(f, "({e})"),
+            Pred::Expr(e) => write!(f, "{e}"),
             Pred::KVar(app) => write!(f, "{app}"),
         }
     }

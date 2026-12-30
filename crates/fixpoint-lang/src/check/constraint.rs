@@ -1,7 +1,8 @@
 //! Elaborating constraints. A constraint item is one item (see [`super::elab`]): it is checked whole, resolved, and
-//! built whole, by two walks that mirror each other. A `forall` binds its variable while its body is checked, so the
-//! binders of constraints scope down the tree like those of expressions; the variable is a free variable of the
-//! arena, which the check step makes and the build step takes in the same order.
+//! built whole, by two walks that mirror each other. A `forall` binds its variables, in order, while its body is
+//! checked, so the binders of constraints scope down the tree like those of expressions; each variable is a free
+//! variable of the arena, which the check step makes and the build step takes in the same order. A `forall` of
+//! several variables is built as nested `forall`s, one per variable.
 //!
 //! A kvar with sort parameters is instantiated at each application, with fresh inference variables, which its
 //! arguments bind: they are at the sorts of the kvar's parameters at that instance. An argument of a kvar at a
@@ -9,7 +10,7 @@
 
 use std::iter;
 
-use super::{Context, ItemCx};
+use super::{Context, ItemCx, sanitize};
 use fixpoint_core as core;
 
 use crate::ir::{Arena, FreeVar, HeadTag, Sort};
@@ -29,16 +30,13 @@ impl ItemCx<'_> {
         match &c.kind {
             ConstraintKind::Head { preds, .. } => self.check_preds(preds),
             ConstraintKind::And(cs) => cs.iter().try_for_each(|c| self.check_constraint(c)),
-            ConstraintKind::Forall { binder, body } => {
-                let free = FreeVar {
-                    name: binder.name.name,
-                    sort: self.lower_binder_sort(&binder.sort)?,
-                };
-                let var = self.cx.arena.push_var(free);
-                self.scope.push_free(free, var);
-                self.forall_vars.push_back(var);
+            ConstraintKind::Forall { binders, body } => {
+                sanitize::check_distinct(binders.iter().map(|b| b.name))?;
+                for binder in binders {
+                    self.check_forall_binder(binder)?;
+                }
                 self.check_constraint(body)?;
-                self.scope.pop(1);
+                self.scope.pop(binders.len());
                 Ok(())
             }
             ConstraintKind::Implies { guards, body } => {
@@ -72,23 +70,43 @@ impl ItemCx<'_> {
                 let cs = cs.collect::<Result<_>>()?;
                 self.cstr.and(cs).map_err(err)
             }
-            ConstraintKind::Forall { body, .. } => {
-                let var = self
-                    .forall_vars
-                    .pop_front()
-                    .expect("the check step binds each forall");
-                let binder = core::Binder {
-                    var,
-                    sort: self.var(var).sort,
-                };
-                let body = self.build_constraint(body)?;
-                self.cstr.forall(binder, body).map_err(err)
+            ConstraintKind::Forall { binders, body } => {
+                let binders: Vec<_> = binders.iter().map(|_| self.build_forall_binder()).collect();
+                let mut c = self.build_constraint(body)?;
+                for binder in binders.into_iter().rev() {
+                    c = self.cstr.forall(binder, c).map_err(err)?;
+                }
+                Ok(c)
             }
             ConstraintKind::Implies { guards, body } => {
                 let guards = self.build_preds(guards)?;
                 let body = self.build_constraint(body)?;
                 self.cstr.implies(guards, body).map_err(err)
             }
+        }
+    }
+
+    /// The check step for a variable of a `forall`: brings it into scope.
+    fn check_forall_binder(&mut self, binder: &syntax::Binder) -> Result<()> {
+        let free = FreeVar {
+            name: binder.name.name,
+            sort: self.lower_binder_sort(&binder.sort)?,
+        };
+        let var = self.cx.arena.push_var(free);
+        self.scope.push_free(free, var);
+        self.forall_vars.push_back(var);
+        Ok(())
+    }
+
+    /// The build step for a variable of a `forall`: the next one the check step made.
+    fn build_forall_binder(&mut self) -> core::Binder<Arena> {
+        let var = self
+            .forall_vars
+            .pop_front()
+            .expect("the check step binds each variable of a forall");
+        core::Binder {
+            var,
+            sort: self.var(var).sort,
         }
     }
 

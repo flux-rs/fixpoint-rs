@@ -8,4 +8,4 @@
   (and
     (forall ((x Int)) ($k x x))
     (forall ((b Bool)) ($k b (not b)))
-    (forall ((x Int)) (forall ((y Int)) (=> ($k x y) ((= x y)))))))
+    (forall ((x Int)) (forall ((y Int)) (=> ($k x y) (= x y))))))

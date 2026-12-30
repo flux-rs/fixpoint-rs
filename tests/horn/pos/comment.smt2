@@ -1,17 +1,17 @@
 ;@ safe
 ;; Tag 0: Ret at 16:5: 16:11
 
-(qualif EqZero ((v int)) ((= v 0)))
-(qualif GtZero ((v int)) ((> v 0)))
-(qualif GeZero ((v int)) ((>= v 0)))
-(qualif LtZero ((v int)) ((< v 0)))
-(qualif LeZero ((v int)) ((<= v 0)))
-(qualif Eq ((a int) (b int)) ((= a b)))
-(qualif Gt ((a int) (b int)) ((> a b)))
-(qualif Ge ((a int) (b int)) ((>= a b)))
-(qualif Lt ((a int) (b int)) ((< a b)))
-(qualif Le ((a int) (b int)) ((<= a b)))
-(qualif Le1 ((a int) (b int)) ((<= a ((- b 1)))))
+(qualif EqZero ((v int)) (= v 0))
+(qualif GtZero ((v int)) (> v 0))
+(qualif GeZero ((v int)) (>= v 0))
+(qualif LtZero ((v int)) (< v 0))
+(qualif LeZero ((v int)) (<= v 0))
+(qualif Eq ((a int) (b int)) (= a b))
+(qualif Gt ((a int) (b int)) (> a b))
+(qualif Ge ((a int) (b int)) (>= a b))
+(qualif Lt ((a int) (b int)) (< a b))
+(qualif Le ((a int) (b int)) (<= a b))
+(qualif Le1 ((a int) (b int)) (<= a (- b 1)))
 (declare-const gt (par (A) (func (A A ) bool)))
 (declare-const ge (par (A) (func (A A ) bool)))
 (declare-const lt (par (A) (func (A A ) bool)))
@@ -27,9 +27,9 @@
   (forall ((a0 int))
     (forall ((a1 int))
       (forall ((a2 bool))
-        (forall ((_$ int)) (=> ((< a0 a1))
+        (forall ((_$ int)) (=> (< a0 a1)
           (and
-            (forall ((_$ int)) (=> ((not a2))
+            (forall ((_$ int)) (=> (not a2)
               (and
                 ($k0 a1 a0 a1 a2)
                 ($k1 a0 a1 a2)
@@ -51,7 +51,7 @@
                 )
               ))
             )
-            (forall ((_$ int)) (=> (a2)
+            (forall ((_$ int)) (=> a2
               (and
                 ($k5 a0 a0 a1 a2)
                 ($k1 a0 a1 a2)
@@ -77,7 +77,7 @@
               (forall ((a9 int))
                 (forall ((_$ int)) (=> ($k4 a9 a0 a1 a2)
                   (and
-                    (forall ((a10 int)) (=> ((= a10 ((+ a9 1))))
+                    (forall ((a10 int)) (=> (= a10 (+ a9 1))
                       ($k4 a10 a0 a1 a2))
                     )
                     (forall ((a11 int))
@@ -86,7 +86,7 @@
                           (forall ((_$ int)) (=> ($k2 a12 a0 a1 a2)
                             (forall ((a13 int))
                               (forall ((_$ int)) (=> ($k3 a13 a0 a1 a2)
-                                (tag ((<= 0 ((- a11 a0)))) "0"))
+                                (tag (<= 0 (- a11 a0)) "0"))
                               )
                             ))
                           )

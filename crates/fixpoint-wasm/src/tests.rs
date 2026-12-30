@@ -10,7 +10,7 @@ fn slice(source: &str, span: Span) -> String {
 
 #[test]
 fn safe() {
-    let outcome = solve("(constraint (forall ((x Int)) (=> ((> x 0)) ((>= x 0)))))").unwrap();
+    let outcome = solve("(constraint (forall ((x Int)) (=> (> x 0) (>= x 0))))").unwrap();
     assert!(outcome.safe);
     assert!(outcome.failed.is_empty());
 }
@@ -18,8 +18,7 @@ fn safe() {
 /// Each conjunct of a head is reported apart, with the tag of the head.
 #[test]
 fn failures() {
-    let source =
-        "(constraint (and\n  ((= 1 1))\n  ((= 1 2))\n  (tag (and ((= 3 4)) ((= 5 6))) \"t\")))";
+    let source = "(constraint (and\n  (= 1 1)\n  (= 1 2)\n  (tag (and (= 3 4) (= 5 6)) \"t\")))";
     let outcome = solve(source).unwrap();
     assert!(!outcome.safe);
     let failed = outcome.failed.iter().map(|f| {
@@ -38,7 +37,7 @@ fn failures() {
 /// The indices count UTF-16 code units, not bytes: `𝔸` has 4 bytes and 2 code units.
 #[test]
 fn error_span() {
-    let source = "(constraint\n  ((= \"𝔸\" y)))";
+    let source = "(constraint\n  (= \"𝔸\" y))";
     let err = solve(source).unwrap_err();
     let span = err.span.unwrap();
     assert_eq!(slice(source, span), "y");

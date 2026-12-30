@@ -130,11 +130,11 @@ fn optimizations() {
 /// With `--opt-keep-hyps=off`, weakening a head takes a single scope for all its hypotheses.
 #[test]
 fn one_scope() {
-    let task = b"(qualif Pos ((v Int)) ((> v 0)))
+    let task = b"(qualif Pos ((v Int)) (> v 0))
         (var $k (Int))
         (constraint (forall ((x Int)) (and
-            (=> ((> x 0)) (=> ((> x 1)) (and ($k x) ($k (+ x 1)) ((> x 0)) ((> x 1)))))
-            (=> ($k x) (and ($k (+ x 1)) ((> x 0)))))))";
+            (=> (> x 0) (=> (> x 1) (and ($k x) ($k (+ x 1)) (> x 0) (> x 1))))
+            (=> ($k x) (and ($k (+ x 1)) (> x 0))))))";
     let scopes = |keep: &str| {
         let transcript = format!("{}/one_scope-{keep}.smt2", env!("CARGO_TARGET_TMPDIR"));
         let keep = format!("--opt-keep-hyps={keep}");
@@ -247,23 +247,19 @@ fn polymorphic_kvar_param() {
                (and
                  (forall ((f (par (A) (func (A) A))))
                    (forall ((d (par (A) (Array Int A))))
-                     (=> (and ((= (f 1) 1)) ((= (f true) true)) ((select d 0)))
+                     (=> (and (= (f 1) 1) (= (f true) true) (select d 0))
                        ($k f d))))
                  (forall ((g (par (A) (func (A) A))))
                    (forall ((e (par (A) (Array Int A))))
                      (=> ($k g e) {head})))))"
         )
     };
-    let safe = task("(and ((= (g true) true)) ((select e 0)))");
+    let safe = task("(and (= (g true) true) (select e 0))");
     assert_eq!(
         fixpoint_stdin(&["--api"], safe.as_bytes()),
         (0, "safe\n".into())
     );
-    for head in [
-        "((= (g false) false))",
-        "((select e 1))",
-        "((= (select e 0) 1))",
-    ] {
+    for head in ["(= (g false) false)", "(select e 1)", "(= (select e 0) 1)"] {
         let (code, out) = fixpoint_stdin(&["--api"], task(head).as_bytes());
         assert_eq!(code, 1, "{head}: {out}");
         assert!(out.starts_with("unsafe\n"), "{head}: {out}");

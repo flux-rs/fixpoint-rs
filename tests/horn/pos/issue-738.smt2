@@ -3,5 +3,5 @@
 
 (constraint
  (forall ((x (Data int int)))
-   (forall ((y (Array int int))) (=> ((= y (acc x)))
-     ((> 2 1))))))
+   (forall ((y (Array int int))) (=> (= y (acc x))
+     (> 2 1)))))

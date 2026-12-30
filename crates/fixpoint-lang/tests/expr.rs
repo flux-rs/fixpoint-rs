@@ -24,9 +24,9 @@ fn reprint(src: &str) -> String {
 fn parses_and_prints() {
     let cases = [
         ("x", "x"),
-        ("((x))", "x"),
-        ("(mkadt0$1 )", "mkadt0$1"),
-        ("((= a0 ((+ a9 1))))", "(= a0 (+ a9 1))"),
+        ("mkadt0$1", "mkadt0$1"),
+        ("(= a0 (+ a9 1))", "(= a0 (+ a9 1))"),
+        ("(or)", "(or)"),
         ("(f a b)", "(f a b)"),
         ("(- x-1 (set-option +.))", "(- x-1 (set-option +.))"),
         ("((bvand size_) mask_)", "((bvand size_) mask_)"),
@@ -41,7 +41,7 @@ fn parses_and_prints() {
         ("(=> (<=> p q) (!= a b))", "(=> (<=> p q) (!= a b))"),
         ("(and)", "(and)"),
         ("(or p (not q) r)", "(or p (not q) r)"),
-        ("(if (true) 1 0)", "(if true 1 0)"),
+        ("(if true 1 0)", "(if true 1 0)"),
         (
             "(forall ((x int) (y (Set_Set int))) (= x y))",
             "(forall ((x Int) (y (Set_Set Int))) (= x y))",
@@ -86,14 +86,12 @@ fn spans() {
         panic!()
     };
     assert_eq!((text(f.span), text(args[0].span)), ("(f x)", "(- 1)"));
-    // Parentheses around an expression aren't part of it.
-    assert_eq!(parse("( (x) )").unwrap().span, Span { lo: 3, hi: 4 });
 }
 
-/// Expressions are numbered from 0, each after its subexpressions; parentheses make no expression.
+/// Expressions are numbered from 0, each after its subexpressions.
 #[test]
 fn node_ids() {
-    let e = parse("(f ((x)) (- y))").unwrap();
+    let e = parse("(f x (- y))").unwrap();
     let ExprKind::App(f, args) = &e.kind else {
         panic!()
     };
@@ -106,7 +104,16 @@ fn errors() {
     let cases = [
         ("()", "1:1: expected an expression, found `()`"),
         ("(f ())", "1:4: expected an expression, found `()`"),
-        ("(f\n  $k0)", "2:3: expected an expression, found `$k0`"),
+        (
+            "(f\n  $k0)",
+            "2:3: a kvar may occur only as a conjunct of a predicate",
+        ),
+        ("(f)", "1:1: expected an expression, found a list"),
+        ("((x))", "1:1: expected an expression, found a list"),
+        (
+            "(f (g x) (h))",
+            "1:10: expected an expression, found a list",
+        ),
         (
             "(! x :pattern)",
             "1:2: expected an identifier, found the keyword `!`",

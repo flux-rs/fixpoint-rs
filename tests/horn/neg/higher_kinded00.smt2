@@ -6,4 +6,4 @@
 
 (constraint
  (forall ((x (list int)))
-  (=> ((= x (return 1))) ((= x (return 2))))))
+  (=> (= x (return 1)) (= x (return 2)))))

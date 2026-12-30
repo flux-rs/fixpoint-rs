@@ -8,8 +8,8 @@
 (var $j (Int))
 (constraint
   (and
-    (forall ((a Int)) (=> ((> a 0)) ($c a)))
-    (forall ((b Int)) (=> ((> b 0)) ($k b)))
+    (forall ((a Int)) (=> (> a 0) ($c a)))
+    (forall ((b Int)) (=> (> b 0) ($k b)))
     (forall ((d Int)) (=> ($c d) ($j d)))
-    (forall ((x Int)) (=> ($k x) (forall ((y Int)) (=> ($k y) ((= x y))))))
-    (forall ((z Int)) (=> ($j z) (forall ((w Int)) (=> ($j w) ((= z w))))))))
+    (forall ((x Int)) (=> ($k x) (forall ((y Int)) (=> ($k y) (= x y)))))
+    (forall ((z Int)) (=> ($j z) (forall ((w Int)) (=> ($j w) (= z w)))))))

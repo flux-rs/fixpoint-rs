@@ -2,8 +2,8 @@
 
 (constraint
   (and
-    (forall ((x String)) (=> ((= x "cat"))
-      (forall ((y String)) (=> ((= y "dog"))
+    (forall ((x String)) (=> (= x "cat")
+      (forall ((y String)) (=> (= y "dog")
         (and
-          ((= x "cat"))
-          ((= y "dog")))))))))
+          (= x "cat")
+          (= y "dog"))))))))

@@ -8,6 +8,6 @@
 
 (constraint
   (and
-    (forall ((x Int)) (=> ((= x 5))
-      (forall ((y Int)) (=> ((= y 6))
-        ((= ((mmmax x) y) 62))))))))
+    (forall ((x Int)) (=> (= x 5)
+      (forall ((y Int)) (=> (= y 6)
+        (= ((mmmax x) y) 62)))))))

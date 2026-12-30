@@ -11,14 +11,14 @@
   (forall ((n Int))
     (and
       ; The base case returns 0.
-      (=> ((<= n 0))
+      (=> (<= n 0)
         ($sum 0 n))
       ; The recursive case returns n + r, where r is sum(n - 1).
-      (=> ((> n 0))
+      (=> (> n 0)
         (forall ((r Int))
           (=> ($sum r (- n 1))
             ($sum (+ n r) n))))
       ; Any result is at least n.
       (forall ((v Int))
         (=> ($sum v n)
-          (tag ((>= v n)) "at least n"))))))
+          (tag (>= v n) "at least n"))))))

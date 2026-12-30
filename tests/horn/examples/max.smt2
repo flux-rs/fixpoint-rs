@@ -4,7 +4,7 @@
   (forall ((x Int))
     (forall ((y Int))
       (forall ((max Int))
-        (=> ((= max (if (< x y) y x)))
+        (=> (= max (if (< x y) y x))
           (and
-            ((>= max x))
-            ((>= max y))))))))
+            (>= max x)
+            (>= max y)))))))

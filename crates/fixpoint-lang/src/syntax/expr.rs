@@ -19,7 +19,7 @@ use crate::symbol::{Symbol, sym};
 pub struct Expr {
     /// What it is.
     pub kind: ExprKind,
-    /// Where it is written. Parentheses around an expression, as in `((f x))`, aren't part of it.
+    /// Where it is written.
     pub span: Span,
     /// Its id.
     pub id: NodeId,

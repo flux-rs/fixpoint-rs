@@ -6,7 +6,7 @@
 (declare-sort Either 2)
 (declare-sort T 0)
 (declare-const size (par ((B 1) A) (func ((B A)) Int)))
-(qualif Size ((v Int) (xs ?a)) ((= v (size xs))))
+(qualif Size ((v Int) (xs ?a)) (= v (size xs)))
 (var $k (Int (list T)))
 (var $j (Int (Either Int Bool)))
 (cut $k)
@@ -17,10 +17,10 @@
   (forall ((x (list T)))
    (forall ((n Int))
     (and
-     (=> ((= n (size x))) ($k n x))
-     (=> ($k n x) ((= n (size x)))))))
+     (=> (= n (size x)) ($k n x))
+     (=> ($k n x) (= n (size x))))))
   (forall ((y (Either Int Bool)))
    (forall ((n Int))
     (and
-     (=> ((= n (size y))) ($j n y))
-     (=> ($j n y) ((= n (size y)))))))))
+     (=> (= n (size y)) ($j n y))
+     (=> ($j n y) (= n (size y))))))))

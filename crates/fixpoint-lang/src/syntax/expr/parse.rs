@@ -1,7 +1,7 @@
 //! The parser of expressions.
 //!
-//! A list is parsed by its head: a keyword or operator with the right number of arguments is that form, anything
-//! else is an application, and a list of one item is that item in parentheses.
+//! A list is parsed by its head: a keyword or operator with the right number of arguments is that form, and anything
+//! else is an application, to one argument or more.
 
 use super::{BinOp, Binder, Expr, ExprKind, Lit, Quantifier};
 use crate::symbol::{Symbol, sym};
@@ -38,8 +38,7 @@ impl<'a> Parser<'a> {
         };
         let kind = match (form, args) {
             (Some(kind), _) => kind,
-            // A list of one item is that item in parentheses.
-            (None, []) => return self.expr(head),
+            (None, []) => return Err(self.expected("an expression", e)),
             (None, _) => ExprKind::App(self.boxed(head)?, self.exprs(args)?),
         };
         Ok(Expr {
@@ -72,6 +71,10 @@ impl<'a> Parser<'a> {
             Some((AtomKind::Numeral, text)) => lit(Lit::Int(text.into())),
             Some((AtomKind::Decimal, text)) => lit(Lit::Real(text.into())),
             Some((AtomKind::Str, text)) => lit(Lit::Str(unescape(text).into())),
+            Some((AtomKind::KVar, _)) => {
+                let msg = "a kvar may occur only as a conjunct of a predicate";
+                return Err(Error::new(e.span, msg));
+            }
             _ => return Err(self.expected("an expression", e)),
         };
         Ok(Expr {

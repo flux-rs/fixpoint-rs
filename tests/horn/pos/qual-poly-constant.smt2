@@ -6,8 +6,8 @@
 
 (set-option :higher-order-qualifiers true)
 
-(qualif Q (par (T0) ((a int) (b T0) (f (func (T0) int)))) ((= a (f b))))
-(qualif GeZero ((v int)) ((>= v 0)))
+(qualif Q (par (T0) ((a int) (b T0) (f (func (T0) int)))) (= a (f b)))
+(qualif GeZero ((v int)) (>= v 0))
 
 (declare-const gt (par (A) (func (A A) bool)))
 
@@ -19,4 +19,4 @@
     (forall ((x int)) (=> ($k x)
       (and
         ($k (+ x 1))
-        ((>= x 0)))))))
+        (>= x 0))))))

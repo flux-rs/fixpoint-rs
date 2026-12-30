@@ -28,7 +28,7 @@ half-converted. The rewrites:
 * Names. LH's constants for a datatype's constructors, selectors and testers are left out. A variable named `_` is
   `_$`.
 * Constraints. `(forall ((x Int) p) c)` is `(forall ((x Int)) (=> p c))`, or `(forall ((x Int)) c)` when `p` is
-  `(true)`.
+  `(true)`. A predicate's expressions are written bare, `(> x 0)`, without LF's parentheses around them, `((> x 0))`.
 -}
 module Lf2Smt (Item (..), isFunctionSort, itemsToSmt, lf2smt) where
 
@@ -381,9 +381,9 @@ kvarsOf p = case p of
   H.PAnd ps -> H.PAnd (kvarsOf <$> ps)
   H.Reft _  -> H.Reft F.PTrue
 
--- | A predicate of a binder or head: an expression in parentheses, a kvar's application, or a conjunction of them.
+-- | A predicate of a binder or head: an expression, a kvar's application, or a conjunction of them.
 pred' :: H.Pred -> Conv SExpr
-pred' (H.Reft e)   = (\e' -> List [e']) <$> expr e
+pred' (H.Reft e)   = expr e
 pred' (H.Var k es) = List . (Atom ('$' : F.symbolString k) :) <$> mapM expr es
 pred' (H.PAnd ps)  = List . (Atom "and" :) <$> mapM pred' ps
 
@@ -1086,6 +1086,7 @@ expr e = case e of
   F.PImp a b -> list [pure (Atom "=>"), expr a, expr b]
   F.PIff a b -> list [pure (Atom "<=>"), expr a, expr b]
   F.PAtom r a b -> (\r' -> list [pure (Atom r'), expr a, expr b]) =<< brel r
+  F.PAll [] b -> expr b
   F.PAll xts b -> list [pure (Atom "forall"), binders xts, expr b]
   F.PExist xts b -> list [pure (Atom "exists"), binders xts, expr b]
   F.ECoerc {} -> unsupported "`coerce`"

@@ -115,7 +115,7 @@ fn underivable_kvar() {
     let src = "(var $k (Int))
 (constraint (forall ((x Int)) (and
   (=> ($k x) ($k (+ x 1)))
-  (=> ($k x) ((> x 0))))))";
+  (=> ($k x) (> x 0)))))";
     let mut task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
     for dialect in [Dialect::Z3, Dialect::Cvc5] {
         assert_eq!(verdict(&task, dialect), Ok(true));
@@ -131,7 +131,7 @@ fn bot_kvar() {
     let src = "(var $k (Int))
 (constraint (forall ((x Int)) (and
   (=> ($k x) ($k (+ x 1)))
-  (=> ($k x) ((> x 0))))))";
+  (=> ($k x) (> x 0)))))";
     let mut task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
     for dialect in [Dialect::Z3, Dialect::Cvc5] {
         assert_eq!(verdict(&task, dialect), Ok(true));
@@ -147,9 +147,9 @@ fn distinct() {
     let decls = "(declare-const a Int)\n(declare-const b Int)\n(declare-const p Bool)\n(declare-const q Bool)
 (distinct a b)\n(distinct p q)\n";
     let cases = [
-        ("((not (= a b)))", true),
-        ("((not (= p q)))", true),
-        ("((not (= a 0)))", false),
+        ("(not (= a b))", true),
+        ("(not (= p q))", true),
+        ("(not (= a 0))", false),
     ];
     for (head, safe) in cases {
         let src = format!("{decls}(constraint {head})");
@@ -163,8 +163,7 @@ fn distinct() {
 /// A definition applied in its own body is an error, not a loop.
 #[test]
 fn recursive_define() {
-    let src =
-        "(define-fun f ((x Int)) Int (f x))\n(constraint (forall ((y Int)) ((= (f y) (f y)))))";
+    let src = "(define-fun f ((x Int)) Int (f x))\n(constraint (forall ((y Int)) (= (f y) (f y))))";
     let task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
     let err = verdict(&task, Dialect::Z3).unwrap_err();
     assert_eq!(err, "definition `f` is applied in its own body");
@@ -175,7 +174,7 @@ fn recursive_define() {
 fn define_out_of_order() {
     let src = "(define-fun f ((x Int)) Int (+ (g x) 1))
 (define-fun g ((x Int)) Int (* 2 x))
-(constraint (forall ((y Int)) ((= (f y) (+ (+ y y) 1)))))";
+(constraint (forall ((y Int)) (= (f y) (+ (+ y y) 1))))";
     let task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
     for dialect in [Dialect::Z3, Dialect::Cvc5] {
         assert_eq!(verdict(&task, dialect), Ok(true), "{dialect:?}");
@@ -192,9 +191,9 @@ fn eliminated_in_cube() {
 (var $k (Int))
 (var $k2 (Int))
 (constraint (forall ((b Int)) (and
-  (=> ((= b 0)) ($k b))
+  (=> (= b 0) ($k b))
   (=> ($k b) ($k2 0))
-  (forall ((x Int)) (=> ((= b 1)) (=> ($k2 x) ((false))))))))";
+  (forall ((x Int)) (=> (= b 1) (=> ($k2 x) false))))))";
     let task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
     for dialect in [Dialect::Z3, Dialect::Cvc5] {
         assert_eq!(verdict(&task, dialect), Ok(false));

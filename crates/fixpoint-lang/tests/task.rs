@@ -118,7 +118,11 @@ fn items() {
             "(set-option :prune-dead false)",
         ),
         ("(set-option :random-seed 3)", "(set-option :random-seed 3)"),
-        ("(constraint ((> x 0)))", "(constraint ((> x 0)))"),
+        ("(constraint (> x 0))", "(constraint (> x 0))"),
+        (
+            "(constraint (forall ((x Int) (y Int)) (> x y)))",
+            "(constraint (forall ((x Int) (y Int)) (> x y)))",
+        ),
     ];
     for (src, printed) in cases {
         assert_eq!(reprint(src), format!("{printed}\n"), "{src}");
@@ -138,24 +142,33 @@ fn wildcards_drop_their_mark() {
 #[test]
 fn constraints() {
     let cases = [
-        ("((x))", "(x)"),
-        ("(true)", "(true)"),
+        ("x", "x"),
+        ("true", "true"),
+        ("(> x 0)", "(> x 0)"),
         ("($k x (+ y 1))", "($k x (+ y 1))"),
         ("($k)", "($k)"),
         ("(and)", "(and)"),
-        ("(and ($k x) ((> x 0)))", "(and ($k x) ((> x 0)))"),
-        ("(tag ((> x 0)) \"7\")", "(tag ((> x 0)) \"7\")"),
+        ("(and ($k x) (> x 0))", "(and ($k x) (> x 0))"),
+        ("(tag (> x 0) \"7\")", "(tag (> x 0) \"7\")"),
         (
-            "(tag (and ($k x) (and (p))) \"a\\\"b\")",
-            "(tag (and ($k x) (p)) \"a\\\"b\")",
+            "(tag (and ($k x) (and p)) \"a\\\"b\")",
+            "(tag (and ($k x) p) \"a\\\"b\")",
         ),
         (
-            "(forall ((x Int)) (=> (and ($k x) ((> x 0))) (forall ((y Int)) ((= x y)))))",
-            "(forall ((x Int)) (=> (and ($k x) ((> x 0))) (forall ((y Int)) ((= x y)))))",
+            "(tag (and ($k x) (> x 0) (and (< x 9) (or b c))) \"t\")",
+            "(tag (and ($k x) (> x 0) (< x 9) (or b c)) \"t\")",
         ),
         (
-            "(=> (and ($k x) (and (p))) (and))",
-            "(=> (and ($k x) (p)) (and))",
+            "(forall ((x Int)) (=> (and ($k x) (> x 0)) (forall ((y Int)) (= x y))))",
+            "(forall ((x Int)) (=> (and ($k x) (> x 0)) (forall ((y Int)) (= x y))))",
+        ),
+        (
+            "(forall ((x Int) (y Int)) (=> (> x y) ($k x y)))",
+            "(forall ((x Int) (y Int)) (=> (> x y) ($k x y)))",
+        ),
+        (
+            "(=> (and ($k x) (and p)) (and))",
+            "(=> (and ($k x) p) (and))",
         ),
         ("(=> (and) (and))", "(=> (and) (and))"),
     ];
@@ -167,21 +180,21 @@ fn constraints() {
 
 #[test]
 fn spans() {
-    let src = "(constraint\n  (forall ((x Int)) (=> ($k x)\n    (tag ((> x 0)) \"t\"))))";
+    let src = "(constraint\n  (forall ((x Int)) (=> ($k x)\n    (tag (> x 0) \"t\"))))";
     let task = parse_task(src).unwrap();
     let text = |span: Span| &src[span.lo as usize..span.hi as usize];
     let ItemKind::Constraint(c) = &task.items[0].kind else {
         panic!()
     };
     assert_eq!(text(task.items[0].span), src);
-    let fixpoint_lang::syntax::ConstraintKind::Forall { binder, body } = &c.kind else {
+    let fixpoint_lang::syntax::ConstraintKind::Forall { binders, body } = &c.kind else {
         panic!()
     };
     let fixpoint_lang::syntax::ConstraintKind::Implies { guards, body } = &body.kind else {
         panic!()
     };
     assert_eq!(text(c.span), &src[14..src.len() - 1]);
-    assert_eq!(text(binder.name.span), "x");
+    assert_eq!(text(binders[0].name.span), "x");
     let fixpoint_lang::syntax::Pred::KVar(app) = &guards[0] else {
         panic!()
     };
@@ -189,7 +202,7 @@ fn spans() {
         (text(app.span), text(app.kvar.span), app.kvar.name.as_str()),
         ("($k x)", "$k", "k")
     );
-    assert_eq!(text(body.span), "(tag ((> x 0)) \"t\")");
+    assert_eq!(text(body.span), "(tag (> x 0) \"t\")");
 }
 
 #[test]
@@ -364,45 +377,60 @@ fn errors() {
             "1:15: expected an identifier, found a list",
         ),
         ("(constraint)", "1:1: expected `(constraint c)`"),
-        ("(constraint x)", "1:13: expected a constraint, found `x`"),
         ("(constraint ())", "1:13: expected a constraint, found `()`"),
         (
-            "(constraint (f x))",
-            "1:13: expected a predicate `(e)`, `($k e..)` or `(and p..)`, found a list",
+            "(constraint (f))",
+            "1:13: expected an expression, found a list",
         ),
         (
-            "(constraint (and (x) y))",
-            "1:22: expected a constraint, found `y`",
+            "(constraint ((> x 0)))",
+            "1:13: expected an expression, found a list",
         ),
         (
-            "(constraint (forall ((x Int) (y)) (x)))",
-            "1:21: expected a binder `((x sort))`, found a list",
+            "(constraint (and x ()))",
+            "1:20: expected a constraint, found `()`",
         ),
         (
-            "(constraint (forall ((x Int)) (x) (y)))",
-            "1:13: expected `(forall ((x sort)) c)`",
+            "(constraint (forall ((x Int) (y)) x))",
+            "1:30: expected a binder `(x sort)`, found a list",
         ),
-        ("(constraint (=> (p)))", "1:13: expected `(=> p c)`"),
         (
-            "(constraint (=> (and (p) q) (x)))",
-            "1:26: expected a predicate `(e)`, `($k e..)` or `(and p..)`, found `q`",
+            "(constraint (forall () x))",
+            "1:21: expected binders `((x sort)..)`, found `()`",
         ),
-        ("(constraint (tag (p)))", "1:13: expected `(tag p \"tag\")`"),
         (
-            "(constraint (tag (p) t))",
-            "1:22: expected a string, found `t`",
+            "(constraint (forall ((x Int)) x y))",
+            "1:13: expected `(forall ((x sort)..) c)`",
+        ),
+        ("(constraint (=> p))", "1:13: expected `(=> p c)`"),
+        (
+            "(constraint (=> (and p (q)) x))",
+            "1:24: expected an expression, found a list",
+        ),
+        ("(constraint (tag p))", "1:13: expected `(tag p \"tag\")`"),
+        (
+            "(constraint (tag p t))",
+            "1:20: expected a string, found `t`",
         ),
         (
             "(constraint ($k $j))",
-            "1:17: expected an expression, found `$j`",
+            "1:17: a kvar may occur only as a conjunct of a predicate",
         ),
         (
-            "(constraint ((f $j)))",
-            "1:17: expected an expression, found `$j`",
+            "(constraint (f $j))",
+            "1:16: a kvar may occur only as a conjunct of a predicate",
         ),
         (
-            "(constraint\n  (and (x)\n    (forall ((y Int)) ((+ y)))))",
-            "3:24: expected `(+ e e)`",
+            "(constraint (not ($k x)))",
+            "1:19: a kvar may occur only as a conjunct of a predicate",
+        ),
+        (
+            "(constraint (=> (or ($k x) b) c))",
+            "1:22: a kvar may occur only as a conjunct of a predicate",
+        ),
+        (
+            "(constraint\n  (and x\n    (forall ((y Int)) (+ y))))",
+            "3:23: expected `(+ e e)`",
         ),
     ];
     for (src, expected) in cases {

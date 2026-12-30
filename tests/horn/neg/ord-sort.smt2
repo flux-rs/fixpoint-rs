@@ -5,4 +5,4 @@
 (constraint
   (forall ((a T))
     (forall ((b T))
-      ((<= a b)))))
+      (<= a b))))

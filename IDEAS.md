@@ -33,7 +33,7 @@ This example must stay unsafe, because sharing the two uses of `$k` would make i
 ```
 (var $k (Int))
 (constraint (and ($k 1) ($k 2)
-  (forall ((x Int)) (=> ($k x) (forall ((y Int)) (=> ($k y) ((= x y))))))))
+  (forall ((x Int)) (=> ($k x) (forall ((y Int)) (=> ($k y) (= x y)))))))
 ```
 
 Measured on the chain (`experiments/03-elim-encoding`, z3 4.15.3, cvc5 1.2.1, 60 s limit):

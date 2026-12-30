@@ -7,7 +7,7 @@
 (declare-const p (par (A) (func (A A) bool)))
 
 (constraint
-  (forall ((u (func (int) int))) (=> ((= u (f 0)))
-    (forall ((w (func (bool) bool))) (=> ((= w (f 0)))
-      (forall ((z int)) (=> ((p u u))
-        ((p w w)))))))))
+  (forall ((u (func (int) int))) (=> (= u (f 0))
+    (forall ((w (func (bool) bool))) (=> (= w (f 0))
+      (forall ((z int)) (=> (p u u)
+        (p w w))))))))

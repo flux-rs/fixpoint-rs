@@ -14,4 +14,4 @@
       (=> ($reached r)
         (and
           ($reached (range (- (lo r) 1) (+ (hi r) 1)))
-          (tag ((<= (lo r) (hi r))) "valid"))))))
+          (tag (<= (lo r) (hi r)) "valid"))))))

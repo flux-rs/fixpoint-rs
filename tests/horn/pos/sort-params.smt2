@@ -6,6 +6,6 @@
 (constraint
   (forall ((m (Map Int Int)))
     (forall ((n (Map Int Int)))
-      (forall ((b (Box Int))) (=> ((= (unbox b) m))
-        (=> ((= b (box n)))
-          ((= m n))))))))
+      (forall ((b (Box Int))) (=> (= (unbox b) m)
+        (=> (= b (box n))
+          (= m n)))))))

@@ -27,6 +27,6 @@
 (constraint
   (and
     (forall ((x (FingerTree Int)))
-      (forall ((y (FingerTree Int))) (=> ((= y x))
-        (forall ((z (FingerTree Int))) (=> ((= z y))
-          ((= (len z) (len x))))))))))
+      (forall ((y (FingerTree Int))) (=> (= y x)
+        (forall ((z (FingerTree Int))) (=> (= z y)
+          (= (len z) (len x)))))))))

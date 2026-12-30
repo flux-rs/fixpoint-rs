@@ -11,4 +11,4 @@
   (and
     (forall ((x Int)) ($j x 1))
     (forall ((o Obj)) ($j o o))
-    (forall ((x Int)) (forall ((y Int)) (=> ($j x y) ((=> (= x 1) (= y 1))))))))
+    (forall ((x Int)) (forall ((y Int)) (=> ($j x y) (=> (= x 1) (= y 1)))))))

@@ -10,6 +10,7 @@ import {
 } from "@codemirror/view";
 import type { Analysis, Decl, Diagnostic } from "./analyzer";
 import { appendHighlighted } from "./language";
+import { Message } from "./marks";
 
 /** How long after the last change the text is analyzed, in milliseconds. */
 const DELAY = 200;
@@ -89,8 +90,9 @@ function build({ errors, decls }: Analysis): Value {
 }
 
 /**
- * The errors of the latest analysis, underlined, each with its message in its spec. They follow the text as it is
- * edited, until the next analysis replaces them.
+ * The errors of the latest analysis, as Error Lens shows them in VS Code: each underlined, with its message in its spec,
+ * its line tinted, and the message after the end of the line. They follow the text as it is edited, until the next
+ * analysis replaces them.
  */
 const errors = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -103,14 +105,21 @@ const errors = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
+const errorLine = Decoration.line({ class: "cm-errorLine" });
+
 function underline(state: EditorState, errors: Diagnostic[]): DecorationSet {
-  const length = state.doc.length;
+  const { doc } = state;
+  const lines = new Set<number>();
   const ranges = errors.flatMap(({ message, span }) => {
     // A mark can't be empty: an error between two characters underlines the one after it, or else the one before.
     let { start: from, end: to } = span;
-    if (from === to) [from, to] = to < length ? [from, to + 1] : [Math.max(0, from - 1), to];
-    if (from === to) return [];
-    return [Decoration.mark({ class: "cm-analysisError", message }).range(from, to)];
+    if (from === to) [from, to] = to < doc.length ? [from, to + 1] : [Math.max(0, from - 1), to];
+    const line = doc.lineAt(from);
+    const decorations = [Decoration.widget({ widget: new Message(message), side: 1 }).range(line.to)];
+    if (!lines.has(line.from)) decorations.push(errorLine.range(line.from));
+    lines.add(line.from);
+    if (from < to) decorations.push(Decoration.mark({ class: "cm-analysisError", message }).range(from, to));
+    return decorations;
   });
   return Decoration.set(ranges, true);
 }
@@ -130,7 +139,9 @@ function under({ from, to }: Range, pos: number, side: -1 | 1): boolean {
 function errorsAt(state: EditorState, pos: number, side: -1 | 1): (Range & { message: string })[] {
   const found: (Range & { message: string })[] = [];
   state.field(errors).between(pos, pos, (from, to, decoration) => {
-    if (under({ from, to }, pos, side)) found.push({ from, to, message: decoration.spec.message });
+    // Only the underlines have a message: the lines and the messages after them don't.
+    const { message } = decoration.spec;
+    if (message !== undefined && under({ from, to }, pos, side)) found.push({ from, to, message });
   });
   return found;
 }
@@ -296,6 +307,11 @@ function goToClicked(event: MouseEvent, view: EditorView): boolean {
 const theme = EditorView.theme({
   ".cm-declaration": { backgroundColor: "color-mix(in srgb, var(--accent) 24%, transparent)", borderRadius: "2px" },
   ".cm-use": { backgroundColor: "color-mix(in srgb, var(--accent) 12%, transparent)", borderRadius: "2px" },
+  // An image, which is drawn over the background color of the active line.
+  ".cm-errorLine": {
+    backgroundImage:
+      "linear-gradient(color-mix(in srgb, var(--unsafe) 10%, transparent), color-mix(in srgb, var(--unsafe) 10%, transparent))",
+  },
   ".cm-analysisError": {
     textDecoration: "underline wavy var(--unsafe)",
     textDecorationSkipInk: "none",

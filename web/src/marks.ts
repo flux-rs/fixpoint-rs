@@ -44,7 +44,8 @@ const wrongLine = new (class extends GutterMarker {
   elementClass = "cm-wrongLine";
 })();
 
-class Message extends WidgetType {
+/** A message about what is wrong, shown after the end of a line. The theme of `marks` styles it. */
+export class Message extends WidgetType {
   constructor(readonly message: string) {
     super();
   }

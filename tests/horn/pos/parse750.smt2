@@ -3,22 +3,22 @@
 ; does not make parsing fail.
 
 (define-fun fmod_a
-    ((x int) (y int))
-    bool
+    ((x Int) (y Int))
+    Bool
     (= x y))
 
 (define-fun blob
-    ((a int))
-    bool
+    ((a Int))
+    Bool
     (fmod_a (+ 1 a) (+ 2 a)))
 
 
 (define-fun moda
-    ((x int) (y int))
-    bool
+    ((x Int) (y Int))
+    Bool
     (= x y))
 
 (define-fun clob
-    ((a int))
-    bool
+    ((a Int))
+    Bool
     (moda (+ 1 a) (+ 2 a)))

@@ -802,7 +802,7 @@ fn defines() {
 /// An axiom is a Boolean under its binders, with patterns.
 #[test]
 fn axioms() {
-    let src = "(declare-const f (func (int) int))
+    let src = "(declare-const f (func (Int) Int))
         (axiom (forall ((x Int)) (! (> (f x) x) :pattern ((f x)))))";
     let task = elaborate(src).unwrap();
     let axiom = &task.axioms[0];
@@ -829,11 +829,11 @@ fn item_order() {
 fn defined_twice() {
     let cases = [
         (
-            "(declare-const c int)\n(declare-const c Int)",
+            "(declare-const c Int)\n(declare-const c Int)",
             "2:16: `c` is defined twice",
         ),
         (
-            "(declare-const c int)\n(define-fun c () int 0)",
+            "(declare-const c Int)\n(define-fun c () Int 0)",
             "2:13: `c` is defined twice",
         ),
         (
@@ -841,11 +841,11 @@ fn defined_twice() {
             "2:19: `D` is defined twice",
         ),
         (
-            "(declare-datatype D ((c)))\n(declare-const c int)",
+            "(declare-datatype D ((c)))\n(declare-const c Int)",
             "2:16: `c` is defined twice",
         ),
         (
-            "(declare-datatype D ((c (f int)) (d (f int))))",
+            "(declare-datatype D ((c (f Int)) (d (f Int))))",
             "1:38: `f` is defined twice",
         ),
     ];

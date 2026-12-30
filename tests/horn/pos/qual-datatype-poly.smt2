@@ -1,16 +1,16 @@
 ;@ safe
 (declare-datatype B (par (T) ((mkB (bval T)))))
 
-(qualif Q ((v (B int))) (>= (bval v) 0))
+(qualif Q ((v (B Int))) (>= (bval v) 0))
 
-(var $k0 ((B int)))
+(var $k0 ((B Int)))
 
 (constraint
  (and
-  (forall ((x (B int))) (=> (>= (bval x) 5)
+  (forall ((x (B Int))) (=> (>= (bval x) 5)
    ($k0 x)))
-  (forall ((y (B int))) (=> ($k0 y)
-   (forall ((z (B int))) (=> (= (bval z) (+ (bval y) 1))
+  (forall ((y (B Int))) (=> ($k0 y)
+   (forall ((z (B Int))) (=> (= (bval z) (+ (bval y) 1))
     ($k0 z)))))
-  (forall ((y (B int))) (=> ($k0 y)
+  (forall ((y (B Int))) (=> ($k0 y)
    (>= (bval y) 0)))))

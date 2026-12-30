@@ -32,7 +32,7 @@ fn parse_constraint(src: &str) -> Result<Constraint, String> {
 fn items() {
     let cases = [
         (
-            "(qualif Pos ((v int)) (> v 0))",
+            "(qualif Pos ((v Int)) (> v 0))",
             "(qualif Pos ((v Int)) (> v 0))",
         ),
         (
@@ -48,7 +48,7 @@ fn items() {
             "(qualif Q (par (A B) ((v A) (y (Pair ?c B)))) (= v y))",
         ),
         ("(var $k ())", "(var $k () :self 0)"),
-        ("(var $k (Int bool))", "(var $k (Int Bool) :self 1)"),
+        ("(var $k (Int Bool))", "(var $k (Int Bool) :self 1)"),
         (
             "(var $k (Int Int Int) :self 3)",
             "(var $k (Int Int Int) :self 3)",

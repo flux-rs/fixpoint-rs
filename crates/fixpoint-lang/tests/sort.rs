@@ -22,15 +22,16 @@ fn reprint(src: &str) -> String {
 #[test]
 fn parses_and_prints() {
     let cases = [
-        ("int", "Int"),
+        ("Int", "Int"),
         ("(Int)", "Int"),
-        ("bool", "Bool"),
-        ("real", "Real"),
+        ("Bool", "Bool"),
+        ("Real", "Real"),
+        ("int", "int"),
         ("Str", "Str"),
         ("(Adt0)", "Adt0"),
         ("(list a##a29r)", "(list a##a29r)"),
         ("(_ BitVec 32)", "(_ BitVec 32)"),
-        ("(Map_t a (Set_Set int))", "(Map_t a (Set_Set Int))"),
+        ("(Map_t a (Set_Set Int))", "(Map_t a (Set_Set Int))"),
         (
             "(par (a) (func (a (list a)) (list a)))",
             "(par (a) (func (a (list a)) (list a)))",
@@ -41,7 +42,7 @@ fn parses_and_prints() {
             "(par (A B) (func (A) (par (A) (func (A) B))))",
         ),
         (
-            "(func ((_ BitVec 32) int ) (Adt0))",
+            "(func ((_ BitVec 32) Int ) (Adt0))",
             "(func ((_ BitVec 32) Int) Adt0)",
         ),
         (
@@ -61,7 +62,7 @@ fn parses_and_prints() {
 
 #[test]
 fn spans() {
-    let src = "(func (int (Set_Set a)) bool)";
+    let src = "(func (Int (Set_Set a)) Bool)";
     let sort = parse(src).unwrap();
     let text = |span: Span| &src[span.lo as usize..span.hi as usize];
     assert_eq!(text(sort.span), src);
@@ -73,7 +74,7 @@ fn spans() {
         panic!()
     };
     assert_eq!((text(ctor.span), text(set_args[0].span)), ("Set_Set", "a"));
-    assert_eq!(text(ret.span), "bool");
+    assert_eq!(text(ret.span), "Bool");
 }
 
 #[test]
@@ -86,19 +87,19 @@ fn errors() {
         ("42", "1:1: expected a sort, found `42`"),
         ("(Set_Set\n  :k)", "2:3: expected a sort, found `:k`"),
         (
-            "((Set_Set int) int)",
+            "((Set_Set Int) Int)",
             "1:2: expected an identifier, found a list",
         ),
-        ("(Int int)", "1:6: `Int` takes no arguments"),
+        ("(Int Int)", "1:6: `Int` takes no arguments"),
         (
             "forall",
             "1:1: expected an identifier, found the keyword `forall`",
         ),
-        ("(func (int))", "1:1: expected `(func (sorts..) sort)`"),
-        ("(func 1 () int)", "1:1: expected `(func (sorts..) sort)`"),
+        ("(func (Int))", "1:1: expected `(func (sorts..) sort)`"),
+        ("(func 1 () Int)", "1:1: expected `(func (sorts..) sort)`"),
         (
-            "(func int int)",
-            "1:7: expected a list of sorts, found `int`",
+            "(func Int Int)",
+            "1:7: expected a list of sorts, found `Int`",
         ),
         ("(par (A))", "1:1: expected `(par (T..) sort)`"),
         (

@@ -3,14 +3,14 @@
 ;; than when its guard `($k x)` was asserted: kept, that guard would still say `x = 0`, the second weakening would
 ;; keep `y <= 1`, and the last head would hold.
 
-(qualif EqZero ((v int)) (= v 0))
-(qualif LeOne ((v int)) (<= v 1))
-(qualif GeZero ((v int)) (>= v 0))
-(var $k (int))
+(qualif EqZero ((v Int)) (= v 0))
+(qualif LeOne ((v Int)) (<= v 1))
+(qualif GeZero ((v Int)) (>= v 0))
+(var $k (Int))
 
 (constraint
   (and
-    (forall ((x int)) (=> (= x 0) ($k x)))
-    (forall ((x int)) (=> ($k x)
-      (forall ((y int)) (=> (= y (+ x 1)) ($k y)))))
-    (forall ((x int)) (=> ($k x) (<= x 1)))))
+    (forall ((x Int)) (=> (= x 0) ($k x)))
+    (forall ((x Int)) (=> ($k x)
+      (forall ((y Int)) (=> (= y (+ x 1)) ($k y)))))
+    (forall ((x Int)) (=> ($k x) (<= x 1)))))

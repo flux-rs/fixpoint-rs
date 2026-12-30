@@ -6,17 +6,17 @@
 
 (set-option :higher-order-qualifiers true)
 
-(qualif Q (par (T0) ((a int) (b T0) (f (func (T0) int)))) (= a (f b)))
-(qualif GeZero ((v int)) (>= v 0))
+(qualif Q (par (T0) ((a Int) (b T0) (f (func (T0) Int)))) (= a (f b)))
+(qualif GeZero ((v Int)) (>= v 0))
 
-(declare-const gt (par (A) (func (A A) bool)))
+(declare-const gt (par (A) (func (A A) Bool)))
 
-(var $k (int))
+(var $k (Int))
 
 (constraint
   (and
     ($k 0)
-    (forall ((x int)) (=> ($k x)
+    (forall ((x Int)) (=> ($k x)
       (and
         ($k (+ x 1))
         (> x 0))))))

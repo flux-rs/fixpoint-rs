@@ -1022,9 +1022,12 @@ sort kinds env t = case t of
     _ -> unsupported ("sort " ++ F.showpp t)
   where
     named s = if lfOnly s then unsupported ("sort `" ++ s ++ "`") else pure (Atom s)
-    tycon c
-      | tyconName c == "Str" = pure (Atom "String")
-      | otherwise = named (tyconText c)
+    tycon c = case tyconName c of
+      "Str"  -> pure (Atom "String")
+      "int"  -> pure (Atom "Int")
+      "bool" -> pure (Atom "Bool")
+      "real" -> pure (Atom "Real")
+      _      -> named (tyconText c)
 
 -- | A sort parameter `x` of arity `n`: `x` if it is a sort, `(x n)` if a sort constructor.
 sortParam :: String -> Int -> SExpr

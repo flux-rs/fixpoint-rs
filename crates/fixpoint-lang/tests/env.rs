@@ -108,16 +108,16 @@ fn opaque(cx: &Context, arity: u32) -> SortCtorKind {
 fn lowers_sorts() {
     let mut cx = context();
     let cases = [
-        ("int", "Int"),
+        ("Int", "Int"),
         ("(Bool)", "Bool"),
-        ("real", "Real"),
+        ("Real", "Real"),
         ("(par (A B) B)", "B"),
         ("(par (A) (Array Int (Vec A)))", "(Array Int (Vec A))"),
         (
-            "(func (int (Vec bool)) Real)",
+            "(func (Int (Vec Bool)) Real)",
             "(func (Int (Vec Bool)) Real)",
         ),
-        ("(func (int) (func (int) int))", "(func (Int Int) Int)"),
+        ("(func (Int) (func (Int) Int))", "(func (Int Int) Int)"),
         ("(func () Int)", "Int"),
         ("(list a##a29r)", "(list a##a29r)"),
         ("(Main.List Int)", "(Main.List Int)"),
@@ -131,8 +131,9 @@ fn lowers_sorts() {
 fn lowering_errors() {
     let mut cx = context();
     let cases = [
+        ("int", "1:1: unknown sort `int`"),
         ("(Vec)", "1:2: `Vec` takes 1 sort argument, found 0"),
-        ("(Vec int int)", "1:2: `Vec` takes 1 sort argument, found 2"),
+        ("(Vec Int Int)", "1:2: `Vec` takes 1 sort argument, found 2"),
         ("(Array)", "1:2: `Array` takes 2 sort arguments, found 0"),
         (
             "(Main.List Int Bool)",
@@ -145,7 +146,7 @@ fn lowering_errors() {
             "1:7: `Array` takes 2 sort arguments, found 1",
         ),
         (
-            "(func ((par (A) A)) int)",
+            "(func ((par (A) A)) Int)",
             "1:8: a polymorphic sort is only for a constant, a `forall`'s variable or a kvar's parameter",
         ),
         (
@@ -259,7 +260,7 @@ fn lowers_poly_sorts() {
     assert_eq!(cx.param_count(b.bound_vars()), 1);
     assert_eq!(cx.display_sort(b.skip_binder()).to_string(), "(Vec A)");
     assert_eq!(cx.display_sort(s).to_string(), "(par (A) (Vec A))");
-    let s = poly_sort(&mut cx, "(Vec int)");
+    let s = poly_sort(&mut cx, "(Vec Int)");
     assert!(!cx.is_polymorphic(s));
 }
 
@@ -267,7 +268,7 @@ fn lowers_poly_sorts() {
 fn constants() {
     let mut cx = context();
     let name = Symbol::intern("gt");
-    let sort = poly_sort(&mut cx, "(par (A) (func (A A) bool))");
+    let sort = poly_sort(&mut cx, "(par (A) (func (A A) Bool))");
     let gt = Global {
         name,
         sort,
@@ -404,7 +405,7 @@ fn qual_datatype_poly() {
     cx.define_datatype(b, ctors).unwrap();
     let mut cx = cx.item_cx();
     let bval = instance(&mut cx, "bval");
-    let v = cx.lower_sort(&parse("(B int)"), &[]).unwrap();
+    let v = cx.lower_sort(&parse("(B Int)"), &[]).unwrap();
     let ret = cx.fresh_var();
     let expected = cx.func(&[v], ret);
     cx.unify(bval, expected, Span::default()).unwrap();

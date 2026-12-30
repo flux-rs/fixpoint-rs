@@ -13,12 +13,12 @@
   (and
     (and
       (forall ((x Int))
-        (forall ((pos bool)) (=> (<=> pos (>= x 0))
+        (forall ((pos Bool)) (=> (<=> pos (>= x 0))
           (and
-            (forall ((lq_tmp$grd##3 bool)) (=> pos
+            (forall ((lq_tmp$grd##3 Bool)) (=> pos
               (forall ((VV Int)) (=> (= VV x)
                 ($k_##1 VV x)))))
-            (forall ((lq_tmp$grd##3 bool)) (=> (not pos)
+            (forall ((lq_tmp$grd##3 Bool)) (=> (not pos)
               (forall ((v Int)) (=> (= v (- 0 x))
                 ($k_##1 v x)))))))))
       (forall ((z Int))
@@ -31,6 +31,6 @@
               (forall ((VV##0 Int)) (=> ($k_##1 VV##0 _t1)
                 (>= VV##0 0)))))
             (forall ((res Int)) (=> ($k_##3 res z)
-              (forall ((ok bool)) (=> (<=> ok (<= 6660 res))
-                (forall ((v bool)) (=> (and (<=> v (<= 6660 res)) (= v ok))
+              (forall ((ok Bool)) (=> (<=> ok (<= 6660 res))
+                (forall ((v Bool)) (=> (and (<=> v (<= 6660 res)) (= v ok))
                   v))))))))))))

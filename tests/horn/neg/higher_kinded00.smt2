@@ -5,5 +5,5 @@
 (declare-const return (par ((M 1) A) (func (A) (M A))))
 
 (constraint
- (forall ((x (list int)))
+ (forall ((x (list Int)))
   (=> (= x (return 1)) (= x (return 2)))))

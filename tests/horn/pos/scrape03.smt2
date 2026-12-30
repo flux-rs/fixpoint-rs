@@ -4,13 +4,13 @@
 
 (declare-datatype Adt0 ((mkadt0$0) (mkadt0$1)))
 
-(var $k0 (bool)) ;; orig: $k0
+(var $k0 (Bool)) ;; orig: $k0
 
 (constraint
- (forall ((a0 bool))
+ (forall ((a0 Bool))
   (and
    ($k0 a0)
-   (forall ((_$ int)) (=> ($k0 a0)
+   (forall ((_$ Int)) (=> ($k0 a0)
     (forall ((a1 (_ BitVec 32)))
      (forall ((a2 (_ BitVec 32)))
       (forall ((a3 (_ BitVec 32)))

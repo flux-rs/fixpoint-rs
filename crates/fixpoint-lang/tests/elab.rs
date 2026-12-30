@@ -12,12 +12,12 @@ use fixpoint_lang::symbol::Symbol;
 
 /// The globals of the tests, and their sorts.
 const GLOBALS: &[(&str, &str)] = &[
-    ("b", "bool"),
-    ("i", "int"),
-    ("x", "real"),
-    ("f", "(func (int) int)"),
-    ("g", "(func (int int) int)"),
-    ("r", "(func (real) real)"),
+    ("b", "Bool"),
+    ("i", "Int"),
+    ("x", "Real"),
+    ("f", "(func (Int) Int)"),
+    ("g", "(func (Int Int) Int)"),
+    ("r", "(func (Real) Real)"),
     ("id", "(par (A) (func (A) A))"),
     ("zero", "(par (A) A)"),
 ];
@@ -199,7 +199,7 @@ fn applications() {
         ("(r 1)", "(r 1)"),
         ("(id f 1)", "(apply (id[(func (Int) Int)] f) 1)"),
         (
-            "(forall ((h (func (int) int))) (= (h 1) 2))",
+            "(forall ((h (func (Int) Int))) (= (h 1) 2))",
             "(forall ((h (func (Int) Int))) (= (apply ^0 1) 2))",
         ),
     ];

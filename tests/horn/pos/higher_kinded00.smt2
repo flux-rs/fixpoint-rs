@@ -7,17 +7,17 @@
 (declare-datatype Maybe (par (A) ((Nothing) (Just (fromJust A)))))
 (declare-const return (par ((M 1) A) (func (A) (M A))))
 (qualif Eq ((v ?a) (w ?a)) (= v w))
-(var $k (par ((M 1)) ((M int) (M int))))
+(var $k (par ((M 1)) ((M Int) (M Int))))
 (cut $k)
 
 (constraint
  (and
-  (forall ((x (list int)))
+  (forall ((x (list Int)))
    (=> (= x (return 1)) ($k x (return 1))))
-  (forall ((y (list int)))
+  (forall ((y (list Int)))
    (=> ($k y (return 1)) (= y (return 1))))
-  (forall ((m (Maybe int)))
+  (forall ((m (Maybe Int)))
    (=> (= m (return 2)) (= m (return 2))))
   (forall ((ret (par ((M 1) A) (func (A) (M A)))))
-   (forall ((n (Maybe int)))
+   (forall ((n (Maybe Int)))
     (=> (= n (ret 3)) (= n (ret 3)))))))

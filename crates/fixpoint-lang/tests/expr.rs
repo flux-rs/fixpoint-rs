@@ -43,14 +43,14 @@ fn parses_and_prints() {
         ("(or p (not q) r)", "(or p (not q) r)"),
         ("(if true 1 0)", "(if true 1 0)"),
         (
-            "(forall ((x int) (y (Set_Set int))) (= x y))",
+            "(forall ((x Int) (y (Set_Set Int))) (= x y))",
             "(forall ((x Int) (y (Set_Set Int))) (= x y))",
         ),
         ("(exists () false)", "(exists () false)"),
-        ("(lam (x int) (+ x 1))", "(lam (x Int) (+ x 1))"),
+        ("(lam (x Int) (+ x 1))", "(lam (x Int) (+ x 1))"),
         ("(let ((y 2)) (+ y 1))", "(let ((y 2)) (+ y 1))"),
         (
-            "((as const (Array int bool)) true)",
+            "((as const (Array Int Bool)) true)",
             "((as const (Array Int Bool)) true)",
         ),
         (
@@ -70,7 +70,7 @@ fn parses_and_prints() {
 
 #[test]
 fn spans() {
-    let src = "(forall ((x int))\n  ((f x) (- 1)))";
+    let src = "(forall ((x Int))\n  ((f x) (- 1)))";
     let e = parse(src).unwrap();
     let text = |span: Span| &src[span.lo as usize..span.hi as usize];
     assert_eq!(text(e.span), src);
@@ -79,7 +79,7 @@ fn spans() {
     };
     assert_eq!(
         (text(binders[0].name.span), text(binders[0].sort.span)),
-        ("x", "int")
+        ("x", "Int")
     );
     assert_eq!(text(body.span), "((f x) (- 1))");
     let ExprKind::App(f, args) = &body.kind else {
@@ -137,7 +137,7 @@ fn errors() {
         ("(not a b)", "1:1: expected `(not e)`"),
         ("(if a b)", "1:1: expected `(if e e e)`"),
         (
-            "(forall (x int) p)",
+            "(forall (x Int) p)",
             "1:10: expected a binder `(x sort)`, found `x`",
         ),
         (
@@ -145,15 +145,15 @@ fn errors() {
             "1:9: expected a list of binders `(x sort)`, found `x`",
         ),
         (
-            "(exists ((and int)) p)",
+            "(exists ((and Int)) p)",
             "1:11: expected an identifier, found the keyword `and`",
         ),
         (
-            "(forall ((x (int))) p q)",
+            "(forall ((x (Int))) p q)",
             "1:1: expected `(forall ((x sort)..) e)`",
         ),
         (
-            "(lam ((x int)) x)",
+            "(lam ((x Int)) x)",
             "1:6: expected a binder `(x sort)`, found a list",
         ),
         (

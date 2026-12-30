@@ -14,18 +14,18 @@
   (and
     (and
       (forall ((n Apple))
-        (forall ((cond bool)) (=> (<=> cond (<= n 0))
+        (forall ((cond Bool)) (=> (<=> cond (<= n 0))
           (and
-            (forall ((grd bool)) (=> cond
+            (forall ((grd Bool)) (=> cond
               (forall ((VV Apple)) (=> (= VV 0)
                 ($k1 VV)))))
-            (forall ((grd bool)) (=> (not cond)
+            (forall ((grd Bool)) (=> (not cond)
               (forall ((n1 Apple)) (=> (= n1 (- n 1))
                 (forall ((t1 Apple)) (=> ($k1 t1)
                   (forall ((v Apple)) (=> (= v (+ n t1))
                     ($k1 v)))))))))))))
       (forall ((y Apple))
         (forall ((r Apple)) (=> ($k1 r)
-          (forall ((ok1 bool)) (=> (<=> ok1 (<= 0 r))
-            (forall ((v bool)) (=> (and (<=> v (<= 0 r)) (= v ok1))
+          (forall ((ok1 Bool)) (=> (<=> ok1 (<= 0 r))
+            (forall ((v Bool)) (=> (and (<=> v (<= 0 r)) (= v ok1))
               v))))))))))

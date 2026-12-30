@@ -21,11 +21,11 @@ pub struct Sort {
 
 /// The kinds of sorts.
 pub enum SortKind {
-    /// `Int` or `int`.
+    /// `Int`.
     Int,
-    /// `Bool` or `bool`.
+    /// `Bool`.
     Bool,
-    /// `Real` or `real`.
+    /// `Real`.
     Real,
     /// `String`.
     String,
@@ -80,9 +80,9 @@ impl fmt::Display for SortParam {
 /// The built-in sorts named by a symbol.
 pub(super) fn builtin(name: Symbol) -> Option<SortKind> {
     match name {
-        sym::Int | sym::int => Some(SortKind::Int),
-        sym::Bool | sym::bool => Some(SortKind::Bool),
-        sym::Real | sym::real => Some(SortKind::Real),
+        sym::Int => Some(SortKind::Int),
+        sym::Bool => Some(SortKind::Bool),
+        sym::Real => Some(SortKind::Real),
         sym::String => Some(SortKind::String),
         _ => None,
     }

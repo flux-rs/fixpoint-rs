@@ -1,5 +1,5 @@
 ;@ safe
-(declare-datatype P ((mkP (pfst int))))
+(declare-datatype P ((mkP (pfst Int))))
 
 (qualif Q ((v P)) (>= (pfst v) 0))
 

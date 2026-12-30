@@ -1,6 +1,6 @@
 //! Moving a solver between the bodies of a system of CHCs ([`Cursor`]).
 
-use fixpoint_profile::time_it;
+use fixpoint_profile::{time_it, timer};
 use fixpoint_smt::{SatResult, Solver, Term};
 
 use crate::encode::Encoder;
@@ -74,7 +74,8 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         &mut self,
         assumptions: &[Term<S>],
     ) -> fixpoint_smt::Result<SatResult> {
-        time_it("check-sat", || self.solver.check_assuming(assumptions))
+        let _t = timer("check-sat");
+        self.solver.check_assuming(assumptions)
     }
 
     /// Does the same as [`check_assuming`](Self::check_assuming) for each of `assumptions` alone.
@@ -82,9 +83,8 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         &mut self,
         assumptions: &[Term<S>],
     ) -> fixpoint_smt::Result<Vec<SatResult>> {
-        time_it("check-sat", || {
-            self.solver.check_assuming_batch(assumptions)
-        })
+        let _t = timer("check-sat");
+        self.solver.check_assuming_batch(assumptions)
     }
 
     /// Moves to no body, closing every scope.
@@ -105,7 +105,7 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
     /// Climbs up until the path has `depth` steps, closing the scopes of the others.
     fn climb_to(&mut self, depth: usize) -> fixpoint_smt::Result<()> {
         for _ in depth..self.path.len() {
-            self.solver.pop()?;
+            time_it("pop", || self.solver.pop())?;
         }
         self.path.truncate(depth);
         Ok(())
@@ -123,12 +123,12 @@ impl<'a, L: Lang, S: Solver> Cursor<'a, L, S> {
         let Some(&body) = bodies.last() else {
             return Ok(());
         };
-        self.solver.push()?;
+        time_it("push", || self.solver.push())?;
         let mut kvar_versions = Vec::new();
         for &b in bodies {
             for hyp in self.chcs.body_hyps(b) {
                 let t = hyp.fill(assignment, quals, self.solver.cx())?;
-                self.solver.assert(t)?;
+                time_it("assert", || self.solver.assert(t))?;
             }
             let kvars = self.chcs.body_kvars(b);
             kvar_versions.extend(kvars.iter().map(|&k| (k, assignment.version(k))));

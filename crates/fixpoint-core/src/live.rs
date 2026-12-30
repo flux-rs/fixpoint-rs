@@ -5,7 +5,7 @@
 //!   generally, a kvar is bot if every head that derives it has a bot kvar in its hypotheses.
 //! - **Top kvars** are, intuitively, kvars that appear only in heads: nothing assumes them, so they can be solved to
 //!   `true`. More generally, a kvar is top if it only flows into heads that trivially hold, i.e., those of top kvars,
-//!    and trivially true concrete heads.
+//!   and trivially true concrete heads.
 //!
 //! Everything else is *live*: the kvars left to solve, the heads left to check, and the nodes above them.
 

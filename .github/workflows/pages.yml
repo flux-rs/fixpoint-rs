@@ -1,0 +1,91 @@
+name: Web page
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  EMSCRIPTEN_VERSION: 7.0.5
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-emscripten
+      # The dependencies of the bindings and of xtask.
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      # Emscripten, and z3's source and build directories. They are cached together because ninja compiles again what is
+      # older than its sources and headers, some of which are Emscripten's, and a cache keeps the times of its files.
+      # xtask has z3's version and flags. When it changes, the build starts from the last cache, and ninja compiles only
+      # what is out of date.
+      - name: Restore Emscripten and z3
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/emsdk
+            external
+          key: wasm-${{ runner.os }}-${{ env.EMSCRIPTEN_VERSION }}-${{ hashFiles('xtask/src/main.rs', 'Cargo.lock') }}
+          restore-keys: wasm-${{ runner.os }}-${{ env.EMSCRIPTEN_VERSION }}-
+      - name: Install Emscripten
+        if: steps.cache.outputs.cache-matched-key == ''
+        run: |
+          git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git ~/emsdk
+          ~/emsdk/emsdk install "$EMSCRIPTEN_VERSION"
+          ~/emsdk/emsdk activate "$EMSCRIPTEN_VERSION"
+      - run: echo "$HOME/emsdk/upstream/emscripten" >> "$GITHUB_PATH"
+
+      - name: Compile z3
+        id: z3
+        run: cargo x build-z3-wasm
+      - run: cargo x build-web
+      # It comes after linking, which adds system libraries to Emscripten's directory. It runs even if the build failed
+      # after z3 was compiled, so that the next run doesn't compile it again.
+      - name: Save Emscripten and z3
+        if: ${{ !cancelled() && steps.z3.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/emsdk
+            external
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: target/web
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    # A deployment that has started finishes, and of those waiting only the last one runs.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment

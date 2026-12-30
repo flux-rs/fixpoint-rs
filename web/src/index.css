@@ -8,6 +8,7 @@
   --muted: #63636e;
   --border: #d9d9de;
   --hover: #ececef;
+  --switch-off: #8b8b95;
   --active-line: #f4f4f580;
   --accent: #4f46e5;
   --accent-hover: #4338ca;
@@ -29,6 +30,7 @@
   --muted: #a1a1aa;
   --border: #3f3f46;
   --hover: #34343a;
+  --switch-off: #71717a;
   --active-line: #ffffff0a;
   --accent: #5b54ea;
   --accent-hover: #6d67f0;
@@ -49,6 +51,7 @@
   --color-muted: var(--muted);
   --color-border: var(--border);
   --color-hover: var(--hover);
+  --color-switch-off: var(--switch-off);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
   --color-kill: var(--kill);

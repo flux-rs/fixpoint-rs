@@ -5,9 +5,11 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import { createEditor, goTo, mark, replaceText, setCloseParens, setDark, setVim } from "./editor";
 import { EXAMPLES } from "./examples";
 import { ResultPanel } from "./ResultPanel";
+import { SettingsMenu } from "./SettingsMenu";
+import { clearLink, sharedSource } from "./share";
 import { load, save } from "./storage";
 import { useTheme } from "./theme";
-import { ExampleMenu, Status, ThemeToggle, Toggle } from "./Toolbar";
+import { ExampleMenu, ShareButton, Status } from "./Toolbar";
 import { type Report, Verifier } from "./verifier";
 
 /** How long after the last change the text is saved, in milliseconds. */
@@ -30,6 +32,8 @@ export function App() {
   /** Whether the text changed since the last verification. */
   const [changed, setChanged] = useState(false);
   const outdated = changed && result !== null;
+  /** Whether the page was opened with a link whose text can't be read. */
+  const [badLink, setBadLink] = useState(false);
   const parent = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>(null);
 
@@ -38,7 +42,6 @@ export function App() {
     if (!view || running) return;
     const { doc } = view.state;
     const source = doc.toString();
-    save("source", source);
     setRunning(true);
     const report = await verifier.verify(source);
     // The text can be edited while it is verified.
@@ -49,18 +52,28 @@ export function App() {
     setChanged(changed);
   }
 
+  /** Forgets the result, which is about the text before the one just loaded. */
+  function forgetResult() {
+    if (!running) setResult(null);
+  }
+
   const onVerify = useEffectEvent(verify);
+  const onLoadText = useEffectEvent(forgetResult);
   const initialOptions = useEffectEvent(() => ({ source: load("source") ?? EXAMPLES[0].source, vim, closeParens, dark }));
 
   useEffect(() => {
     if (!parent.current) return;
     let timer: number | undefined;
+    let loadingShared = false;
     const view = createEditor({
       ...initialOptions(),
       parent: parent.current,
       onVerify: () => onVerify(),
       onChange: () => {
         setChanged(true);
+        // A shared text replaces the saved one only once it is edited.
+        if (loadingShared) return;
+        clearLink();
         clearTimeout(timer);
         timer = window.setTimeout(saveNow, SAVE_DELAY);
       },
@@ -76,8 +89,31 @@ export function App() {
     function flush() {
       if (timer !== undefined) saveNow();
     }
+    async function loadShared() {
+      let source: string | null = null;
+      let bad = false;
+      try {
+        source = await sharedSource();
+      } catch {
+        bad = true;
+      }
+      if (destroyed) return;
+      setBadLink(bad);
+      if (source === null || source === view.state.doc.toString()) return;
+      flush();
+      loadingShared = true;
+      replaceText(view, source);
+      loadingShared = false;
+      onLoadText();
+    }
+    let destroyed = false;
+    loadShared();
+    // Opening another link in the same tab changes only the fragment.
+    window.addEventListener("hashchange", loadShared);
     window.addEventListener("pagehide", flush);
     return () => {
+      destroyed = true;
+      window.removeEventListener("hashchange", loadShared);
       window.removeEventListener("pagehide", flush);
       flush();
       view.destroy();
@@ -107,37 +143,39 @@ export function App() {
           {running ? "Kill" : "Verify"}
         </button>
         <Status running={running} report={result?.report ?? null} outdated={outdated} />
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="ml-auto flex min-w-0 items-center gap-2">
           <ExampleMenu
             onLoad={(source) => {
               if (!editor.current) return;
               replaceText(editor.current, source);
-              if (!running) setResult(null);
+              forgetResult();
             }}
           />
-          <Toggle
-            label="Vim"
-            title="Vim keybindings"
-            enabled={vim}
-            onChange={(enabled) => {
+          <ShareButton getSource={() => editor.current?.state.doc.toString() ?? ""} />
+          <SettingsMenu
+            vim={vim}
+            onVimChange={(enabled) => {
               save("vim", enabled ? "on" : "off");
               setVimEnabled(enabled);
-              editor.current?.focus();
             }}
-          />
-          <Toggle
-            label="Close ( )"
-            title="Close parentheses automatically"
-            enabled={closeParens}
-            onChange={(enabled) => {
+            closeParens={closeParens}
+            onCloseParensChange={(enabled) => {
               save("close-parens", enabled ? "on" : "off");
               setCloseParensEnabled(enabled);
-              editor.current?.focus();
             }}
+            theme={theme}
+            onThemeChange={setTheme}
           />
-          <ThemeToggle theme={theme} onChange={setTheme} />
         </div>
       </header>
+      {badLink && (
+        <p role="alert" className="flex items-center gap-4 border-b border-border px-4 py-1.5 text-sm text-unsafe">
+          The text in this link can't be read. The link may have been cut off.
+          <button type="button" onClick={() => setBadLink(false)} className="cursor-pointer text-muted underline">
+            Dismiss
+          </button>
+        </p>
+      )}
       <Group orientation="vertical" className="min-h-0 flex-1">
         <Panel defaultSize="72%" minSize="20%">
           <div ref={parent} className="h-full" />

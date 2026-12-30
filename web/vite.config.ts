@@ -13,7 +13,7 @@ export default defineConfig({
   resolve: {
     alias: {
       // What `cargo x build-wasm` writes. It loads the wasm next to it.
-      "fixpoint-wasm": resolve(target, "wasm32-unknown-emscripten/release/fixpoint-wasm.js"),
+      "fixpoint-verify": resolve(target, "wasm32-unknown-emscripten/release/fixpoint-verify.js"),
     },
   },
   worker: { format: "es" },

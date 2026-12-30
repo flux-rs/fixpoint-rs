@@ -28,8 +28,6 @@ rustflags = [
     "-Clink-arg=-sEXPORT_ES6",
     # Link the C++ runtime, which z3 needs.
     "-Clink-arg=-sDEFAULT_TO_CXX",
-    # Keep the object file that registers z3's tactics, which nothing else refers to.
-    "-Clink-arg=-Wl,--undefined=z3_register_builtins",
     # The defaults are too small for z3: 16 MB of memory, which can't grow, and a stack of 64 KB.
     "-Clink-arg=-sALLOW_MEMORY_GROWTH",
     "-Clink-arg=-sMAXIMUM_MEMORY=4GB",

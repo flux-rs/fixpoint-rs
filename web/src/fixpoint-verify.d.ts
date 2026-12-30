@@ -1,5 +1,5 @@
-/** The bindings that the crate `fixpoint-wasm` exports. Its docs describe them. */
-declare module "fixpoint-wasm" {
+/** The bindings that solve tasks: the binary `fixpoint-verify` of the crate `fixpoint-wasm`. Its docs describe them. */
+declare module "fixpoint-verify" {
   export interface Span {
     readonly start: number;
     readonly end: number;

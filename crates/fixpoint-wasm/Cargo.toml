@@ -6,9 +6,19 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
+autobins = false
 
 [lints]
 workspace = true
+
+# Two modules, which share no exports: one that solves tasks, with z3, and one that only checks them, without it.
+[[bin]]
+name = "fixpoint-verify"
+path = "src/verify/main.rs"
+
+[[bin]]
+name = "fixpoint-analyze"
+path = "src/analyze/main.rs"
 
 [dependencies]
 fixpoint-lang.workspace = true

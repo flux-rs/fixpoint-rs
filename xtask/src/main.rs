@@ -10,8 +10,9 @@
 //! `cargo x build-wasm [-- args..]` compiles the JavaScript bindings, the crate `fixpoint-wasm`, to wasm, with the link
 //! flags in `.cargo/config.toml`. It compiles z3 first, as `cargo x build-z3-wasm` does, and downloads into
 //! `external/wasm-bindgen` the `wasm-bindgen` tool of the version in `Cargo.lock`, unless it is already there. It
-//! writes `fixpoint-wasm.js`, and the wasm that it loads, to `target/wasm32-unknown-emscripten/release`. `--debug`
-//! makes a debug build, in `debug` instead. Arguments for cargo go after `--`.
+//! writes its two modules, `fixpoint-verify.js` and `fixpoint-analyze.js`, each with the wasm that it loads, to
+//! `target/wasm32-unknown-emscripten/release`. `--debug` makes a debug build, in `debug` instead. Arguments for cargo
+//! go after `--`.
 //!
 //! `cargo x build-web` does the same, then builds the web page in `web/`, which uses the bindings, into `target/web`. It
 //! needs `npm` on `PATH`.
@@ -240,9 +241,10 @@ fn build_wasm(root: &Path, debug: bool, args: &[String]) -> Result<()> {
 
     let out = target_dir()
         .join(WASM_TARGET)
-        .join(if debug { "debug" } else { "release" })
-        .join("fixpoint-wasm.js");
-    println!("The bindings are in {}", out.display());
+        .join(if debug { "debug" } else { "release" });
+    for module in ["fixpoint-verify.js", "fixpoint-analyze.js"] {
+        println!("The bindings are in {}", out.join(module).display());
+    }
     Ok(())
 }
 

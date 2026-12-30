@@ -1,6 +1,6 @@
 /** Solves tasks off the main thread, which `solve` would block. Gets tasks, and answers each with a `Report`. */
 
-import create, { type Span as WasmSpan } from "fixpoint-wasm";
+import create, { type Span as WasmSpan } from "fixpoint-verify";
 import type { Report, Span, Task } from "./verifier";
 
 const fixpoint = create();

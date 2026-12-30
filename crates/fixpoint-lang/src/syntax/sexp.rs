@@ -57,8 +57,8 @@ impl<'src> SExprs<'src> {
     }
 }
 
-/// Reads all s-expressions of `src`.
-pub fn read(src: &str) -> Result<SExprs<'_>> {
+/// Reads all s-expressions of `src`; in `compat` mode, LF's sort variables `@(i)` are atoms ([`super::compat`]).
+pub fn read(src: &str, compat: bool) -> Result<SExprs<'_>> {
     if u32::try_from(src.len()).is_err() {
         return Err(Error::new(
             Span::default(),
@@ -66,7 +66,7 @@ pub fn read(src: &str) -> Result<SExprs<'_>> {
         ));
     }
     let mut reader = Reader {
-        lexer: Lexer::new(src),
+        lexer: Lexer::new(src, compat),
         nodes: Vec::new(),
         pending: Vec::new(),
     };

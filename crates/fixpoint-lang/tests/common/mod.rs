@@ -171,11 +171,11 @@ pub fn parse_one<T>(
     src: &str,
     parse: impl for<'a> FnOnce(Parser<'a>, &'a SExpr) -> fixpoint_lang::syntax::Result<T>,
 ) -> Result<T, String> {
-    let file = read(src).map_err(|e| e.display(src).to_string())?;
+    let file = read(src, false).map_err(|e| e.display(src).to_string())?;
     let [e] = file.roots() else {
         panic!("not one s-expression: {src}")
     };
-    parse(Parser::new(&file), e).map_err(|e| e.display(src).to_string())
+    parse(Parser::new(&file, false), e).map_err(|e| e.display(src).to_string())
 }
 
 fn mk_sort(kind: SortKind) -> Sort {

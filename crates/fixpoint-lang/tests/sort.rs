@@ -145,10 +145,10 @@ fn errors() {
 fn corpus_sorts() {
     let mut count = 0;
     for (path, src) in corpus() {
-        let file = read(&src).unwrap();
+        let file = read(&src, false).unwrap();
         for (pos, e) in sorts_and_exprs(&file) {
             if pos == Pos::Sort {
-                let sort = Parser::new(&file)
+                let sort = Parser::new(&file, false)
                     .sort(e)
                     .unwrap_or_else(|err| panic!("{}:{}", path.display(), err.display(&src)));
                 assert_eq!(reprint(&sort.to_string()), sort.to_string());

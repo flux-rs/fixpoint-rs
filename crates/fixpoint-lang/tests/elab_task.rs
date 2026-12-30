@@ -15,7 +15,7 @@ use fixpoint_lang::syntax::{Scrape, parse};
 
 /// Elaborates the task `src`, giving errors as `line:col: message`.
 fn elaborate(src: &str) -> Result<Task, String> {
-    let task = parse(src).map_err(|err| err.display(src).to_string())?;
+    let task = parse(src, false).map_err(|err| err.display(src).to_string())?;
     Context::new()
         .elaborate(&task)
         .map_err(|err| err.display(src).to_string())

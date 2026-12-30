@@ -43,6 +43,8 @@ pub struct Token {
 pub struct Lexer<'src> {
     src: &'src str,
     pos: usize,
+    /// Whether it reads LF's sort variables `@(i)` as atoms ([`super::compat`]).
+    compat: bool,
 }
 
 /// What [`Lexer::scan`] found in the rest of an atom.
@@ -95,9 +97,14 @@ fn has(c: u8, class: u8) -> bool {
 }
 
 impl<'src> Lexer<'src> {
-    /// A lexer at the start of `src`.
-    pub fn new(src: &'src str) -> Lexer<'src> {
-        Lexer { src, pos: 0 }
+    /// A lexer at the start of `src`; in `compat` mode, it reads LF's sort variables `@(i)` as atoms
+    /// ([`super::compat`]).
+    pub fn new(src: &'src str, compat: bool) -> Lexer<'src> {
+        Lexer {
+            src,
+            pos: 0,
+            compat,
+        }
     }
 
     /// The next token, or `None` at the end of the input.
@@ -117,11 +124,23 @@ impl<'src> Lexer<'src> {
                 TokenKind::Close
             }
             b'"' => TokenKind::Atom(self.string()?),
+            b'@' if let Some(len) = self.compat_sort_var() => {
+                self.pos += len;
+                TokenKind::Atom(AtomKind::Symbol)
+            }
             c if has(c, ATOM) => TokenKind::Atom(self.word()?),
             _ => return Err(self.unexpected_char(start, "")),
         };
         let span = Span::new(start, self.pos);
         Ok(Some(Token { kind, span }))
+    }
+
+    /// In compat mode, the length of the sort variable `@(i)` at the position, if there is one.
+    fn compat_sort_var(&self) -> Option<usize> {
+        let rest = &self.src[self.pos..];
+        self.compat
+            .then(|| super::compat::sort_var_len(rest))
+            .flatten()
     }
 
     fn peek(&self) -> Option<u8> {

@@ -211,10 +211,10 @@ fn check_round_trip(e: &Expr) -> Result<(), String> {
 fn corpus_exprs() {
     let mut count = 0;
     for (path, src) in corpus() {
-        let file = read(&src).unwrap();
+        let file = read(&src, false).unwrap();
         for (pos, e) in sorts_and_exprs(&file) {
             if pos == Pos::Expr {
-                let expr = Parser::new(&file)
+                let expr = Parser::new(&file, false)
                     .expr(e)
                     .unwrap_or_else(|err| panic!("{}:{}", path.display(), err.display(&src)));
                 check_round_trip(&expr).unwrap();

@@ -91,6 +91,11 @@ pub(super) fn builtin(name: Symbol) -> Option<SortKind> {
 impl<'a> Parser<'a> {
     /// Parses a sort.
     pub fn sort(&self, e: &'a SExpr) -> Result<Sort> {
+        if self.compat
+            && let Some(kind) = self.compat_sort(e)?
+        {
+            return Ok(Sort { kind, span: e.span });
+        }
         let kind = match self.list(e) {
             None => self.sort_atom(e)?,
             Some(items) => self.sort_list(e, items)?,
@@ -217,7 +222,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses sorts, in order.
-    fn sorts(&self, es: &'a [SExpr]) -> Result<Vec<Sort>> {
+    pub(super) fn sorts(&self, es: &'a [SExpr]) -> Result<Vec<Sort>> {
         es.iter().map(|e| self.sort(e)).collect()
     }
 }

@@ -55,7 +55,9 @@ fn corpus() {
     let mut wrong = Vec::new();
     for (path, src) in common::corpus() {
         let Some(safe) = expected(&src) else { continue };
-        let task = Context::new().elaborate(&parse(&src).unwrap()).unwrap();
+        let task = Context::new()
+            .elaborate(&parse(&src, false).unwrap())
+            .unwrap();
         let name = path
             .strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/horn"))
             .unwrap();
@@ -92,7 +94,9 @@ fn prune_dead_loses_no_proof() {
         if expected(&src).is_none() {
             continue;
         }
-        let mut task = Context::new().elaborate(&parse(&src).unwrap()).unwrap();
+        let mut task = Context::new()
+            .elaborate(&parse(&src, false).unwrap())
+            .unwrap();
         task.options.prune_dead = true;
         let pruned = verdict(&task, Dialect::Z3);
         task.options.prune_dead = false;
@@ -116,7 +120,9 @@ fn underivable_kvar() {
 (constraint (forall ((x Int)) (and
   (=> ($k x) ($k (+ x 1)))
   (=> ($k x) (> x 0)))))";
-    let mut task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
+    let mut task = Context::new()
+        .elaborate(&parse(src, false).unwrap())
+        .unwrap();
     for dialect in [Dialect::Z3, Dialect::Cvc5] {
         assert_eq!(verdict(&task, dialect), Ok(true));
     }
@@ -132,7 +138,9 @@ fn bot_kvar() {
 (constraint (forall ((x Int)) (and
   (=> ($k x) ($k (+ x 1)))
   (=> ($k x) (> x 0)))))";
-    let mut task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
+    let mut task = Context::new()
+        .elaborate(&parse(src, false).unwrap())
+        .unwrap();
     for dialect in [Dialect::Z3, Dialect::Cvc5] {
         assert_eq!(verdict(&task, dialect), Ok(true));
     }
@@ -153,7 +161,9 @@ fn distinct() {
     ];
     for (head, safe) in cases {
         let src = format!("{decls}(constraint {head})");
-        let task = Context::new().elaborate(&parse(&src).unwrap()).unwrap();
+        let task = Context::new()
+            .elaborate(&parse(&src, false).unwrap())
+            .unwrap();
         for dialect in [Dialect::Z3, Dialect::Cvc5] {
             assert_eq!(verdict(&task, dialect), Ok(safe), "{head}, {dialect:?}");
         }
@@ -164,7 +174,9 @@ fn distinct() {
 #[test]
 fn recursive_define() {
     let src = "(define-fun f ((x Int)) Int (f x))\n(constraint (forall ((y Int)) (= (f y) (f y))))";
-    let task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
+    let task = Context::new()
+        .elaborate(&parse(src, false).unwrap())
+        .unwrap();
     let err = verdict(&task, Dialect::Z3).unwrap_err();
     assert_eq!(err, "definition `f` is applied in its own body");
 }
@@ -175,7 +187,9 @@ fn define_out_of_order() {
     let src = "(define-fun f ((x Int)) Int (+ (g x) 1))
 (define-fun g ((x Int)) Int (* 2 x))
 (constraint (forall ((y Int)) (= (f y) (+ (+ y y) 1))))";
-    let task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
+    let task = Context::new()
+        .elaborate(&parse(src, false).unwrap())
+        .unwrap();
     for dialect in [Dialect::Z3, Dialect::Cvc5] {
         assert_eq!(verdict(&task, dialect), Ok(true), "{dialect:?}");
     }
@@ -194,7 +208,9 @@ fn eliminated_in_cube() {
   (=> (= b 0) ($k b))
   (=> ($k b) ($k2 0))
   (forall ((x Int)) (=> (= b 1) (=> ($k2 x) false))))))";
-    let task = Context::new().elaborate(&parse(src).unwrap()).unwrap();
+    let task = Context::new()
+        .elaborate(&parse(src, false).unwrap())
+        .unwrap();
     for dialect in [Dialect::Z3, Dialect::Cvc5] {
         assert_eq!(verdict(&task, dialect), Ok(false));
     }

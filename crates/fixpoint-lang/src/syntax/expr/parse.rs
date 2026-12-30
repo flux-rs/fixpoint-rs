@@ -36,6 +36,12 @@ impl<'a> Parser<'a> {
             Some(word) => self.keyword_form(e, word, args)?,
             None => None,
         };
+        if self.compat
+            && form.is_none()
+            && let Some(e) = self.compat_list(e, head, args)?
+        {
+            return Ok(e);
+        }
         let kind = match (form, args) {
             (Some(kind), _) => kind,
             (None, []) => return Err(self.expected("an expression", e)),
@@ -208,7 +214,7 @@ impl<'a> Parser<'a> {
 
     /// The bitvector literal `text`, `#x` and hexadecimal digits, or `#b` and binary digits, of 4 bits a hexadecimal
     /// digit and 1 bit a binary one.
-    fn bitvec(&self, e: &SExpr, text: &str) -> Result<Lit> {
+    pub(in crate::syntax) fn bitvec(&self, e: &SExpr, text: &str) -> Result<Lit> {
         let error = |msg: &str| Error::new(e.span, format!("`{text}` {msg}"));
         let (radix, bits, digits) = match text.split_at_checked(2) {
             Some(("#x", digits)) => (16, 4, digits),

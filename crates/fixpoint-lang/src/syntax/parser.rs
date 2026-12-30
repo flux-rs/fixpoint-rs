@@ -17,6 +17,8 @@ pub struct Parser<'a> {
     file: &'a SExprs<'a>,
     /// The number of nodes parsed so far: expressions and kvar applications.
     nodes: Cell<usize>,
+    /// Whether it reads LF's syntax too ([`super::compat`]).
+    pub(super) compat: bool,
 }
 
 /// A name and where it occurs.
@@ -41,11 +43,12 @@ impl fmt::Debug for Ident {
 }
 
 impl<'a> Parser<'a> {
-    /// A parser of the s-expressions in `file`.
-    pub fn new(file: &'a SExprs<'a>) -> Parser<'a> {
+    /// A parser of the s-expressions in `file`; in `compat` mode, it reads LF's syntax too ([`super::compat`]).
+    pub fn new(file: &'a SExprs<'a>, compat: bool) -> Parser<'a> {
         Parser {
             file,
             nodes: Cell::new(0),
+            compat,
         }
     }
 

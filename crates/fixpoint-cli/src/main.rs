@@ -39,6 +39,12 @@ const ON_OFF: &str = "on|off";
 struct Args {
     /// The task file [default: stdin]
     file: Option<PathBuf>,
+    /// Read the task in liquid-fixpoint's Horn syntax too
+    ///
+    /// It reads liquid-fixpoint's forms where they differ from ours, with its names for theory functions and sorts,
+    /// and ignores the `fixpoint` flags that set no option of ours.
+    #[arg(long)]
+    compat: bool,
 
     /// The solver to run
     #[arg(long, value_enum, default_value_t = SolverName::Z3)]
@@ -230,7 +236,7 @@ fn run(args: Args) -> Result<bool> {
     let (name, src) = read_task(args.file.as_deref())?;
     let at = |err: syntax::Error| anyhow!("{name}:{}", err.display(&src));
     let mut task = Context::new()
-        .elaborate(&parse(&src).map_err(at)?)
+        .elaborate(&parse(&src, args.compat).map_err(at)?)
         .map_err(at)?;
     let overrides = [
         args.eliminate_non_cut.map(TaskOption::EliminateNonCut),

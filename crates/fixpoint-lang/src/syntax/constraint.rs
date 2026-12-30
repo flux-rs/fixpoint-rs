@@ -125,6 +125,11 @@ impl<'a> Parser<'a> {
 
     /// `(forall binds body)`, at `span`.
     fn forall(&self, span: Span, binds: &'a SExpr, body: &'a SExpr) -> Result<Constraint> {
+        if self.compat
+            && let Some(c) = self.compat_forall(span, binds, body)?
+        {
+            return Ok(c);
+        }
         let binders = match self.list(binds) {
             Some(binds @ [_, ..]) => binds
                 .iter()

@@ -20,12 +20,12 @@ fn show(file: &SExprs<'_>, e: &SExpr) -> String {
 }
 
 fn read_ok(src: &str) -> Vec<String> {
-    let file = read(src).unwrap_or_else(|e| panic!("{}", e.display(src)));
+    let file = read(src, false).unwrap_or_else(|e| panic!("{}", e.display(src)));
     file.roots().iter().map(|e| show(&file, e)).collect()
 }
 
 fn read_err(src: &str) -> String {
-    match read(src) {
+    match read(src, false) {
         Ok(_) => panic!("read `{src}`"),
         Err(e) => e.display(src).to_string(),
     }
@@ -44,7 +44,7 @@ fn reads_lists_atoms_and_comments() {
 fn atom_kinds() {
     let src = r#"x a1# Main.List mkadt0$1 a##a29r x-1 set-option != *. + -x @x $k_##1 :self
         :higher-order-qualifiers 007 1.50 "a\"b\\""#;
-    let file = read(src).unwrap();
+    let file = read(src, false).unwrap();
     let kinds: Vec<_> = file.roots().iter().map(|e| e.kind).collect();
     use AtomKind::*;
     let expected = [
@@ -57,7 +57,7 @@ fn atom_kinds() {
 #[test]
 fn spans() {
     let src = "(f\n  (g x))";
-    let file = read(src).unwrap();
+    let file = read(src, false).unwrap();
     let f = &file.roots()[0];
     assert_eq!(file.text(f), src);
     let g = &file.items(f)[1];
@@ -107,7 +107,7 @@ fn reads_the_corpus() {
     let files = corpus();
     assert!(files.len() > 50);
     for (path, src) in files {
-        if let Err(e) = read(&src) {
+        if let Err(e) = read(&src, false) {
             panic!("{}:{}", path.display(), e.display(&src));
         }
     }

@@ -100,7 +100,7 @@ impl SolveError {
 pub fn solve(source: &str) -> Result<Outcome, SolveError> {
     let syntax_error = |err: syntax::Error| SolveError::new(source, err.msg, Some(err.span));
     let encode_error = |err: EncodeError| SolveError::new(source, err.to_string(), err.span());
-    let parsed = parse(source).map_err(syntax_error)?;
+    let parsed = parse(source, false).map_err(syntax_error)?;
     let task = Context::new().elaborate(&parsed).map_err(syntax_error)?;
     let failed = Z3Cx::with(|cx| {
         let mut solver = Z3Solver::new(cx, task.options.random_seed)?;

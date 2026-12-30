@@ -185,6 +185,7 @@
 //! forall exists lam mod func`, and the operators `+ - * / = != < <= > >= => <=>`. Nor can `!`, which marks the
 //! patterns of an axiom. The words that start items, and `tag`, can.
 
+pub mod compat;
 pub mod constraint;
 pub mod expr;
 pub mod lexer;

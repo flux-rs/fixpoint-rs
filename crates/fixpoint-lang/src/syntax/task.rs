@@ -316,10 +316,10 @@ const USAGE: &[(Symbol, &str)] = &[
     (sym::set_option, "(set-option :name value)"),
 ];
 
-/// Reads and parses a task.
-pub fn parse(src: &str) -> Result<Task> {
+/// Reads and parses a task; in `compat` mode, written in liquid-fixpoint's Horn syntax too ([`super::compat`]).
+pub fn parse(src: &str, compat: bool) -> Result<Task> {
     let _t = timer("parse");
-    Parser::new(&read(src)?).task()
+    Parser::new(&read(src, compat)?, compat).task()
 }
 
 impl<'a> Parser<'a> {
@@ -328,6 +328,9 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         let mut options = Vec::new();
         for e in self.file().roots() {
+            if self.compat && self.compat_ignored(e) {
+                continue;
+            }
             let item = self.item(e)?;
             if let ItemKind::Option(option) = item.kind {
                 if options.contains(&option.name()) {
@@ -389,6 +392,7 @@ impl<'a> Parser<'a> {
             (sym::cut, [k]) => ItemKind::Cut(self.kvar(k)?),
             (sym::axiom, [a]) => ItemKind::Axiom(self.axiom(a)?),
             (sym::set_option, [name, value]) => ItemKind::Option(self.option(name, value)?),
+            _ if self.compat => return self.compat_item(word, args),
             _ => return Ok(None),
         };
         Ok(Some(kind))
@@ -497,7 +501,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The parts of `(declare-const x sort)`.
-    fn const_decl(&self, x: &SExpr, sort: &'a SExpr) -> Result<ConstDecl> {
+    pub(super) fn const_decl(&self, x: &SExpr, sort: &'a SExpr) -> Result<ConstDecl> {
         Ok(ConstDecl {
             name: self.ident(x)?,
             sort: self.sort(sort)?,

@@ -9,7 +9,7 @@ use fixpoint_lang::syntax::{Constraint, ItemKind, Span, Task, parse};
 
 /// Parses a task, giving errors as `line:col: message`.
 fn parse_task(src: &str) -> Result<Task, String> {
-    parse(src).map_err(|e| e.display(src).to_string())
+    parse(src, false).map_err(|e| e.display(src).to_string())
 }
 
 /// Parses and prints `src`, and checks that the printed task prints the same after parsing it again.
@@ -434,7 +434,7 @@ fn errors() {
         ),
     ];
     for (src, expected) in cases {
-        let err = parse(src).unwrap_err();
+        let err = parse(src, false).unwrap_err();
         assert_eq!(err.display(src).to_string(), expected, "{src}");
     }
 }
@@ -446,7 +446,7 @@ fn corpus() {
     for (path, src) in common::corpus() {
         let name = path.display();
         // The `error` files have errors that elaboration finds; they parse.
-        let task = parse(&src).unwrap_or_else(|err| panic!("{name}: {}", err.display(&src)));
+        let task = parse(&src, false).unwrap_or_else(|err| panic!("{name}: {}", err.display(&src)));
         let printed = task.to_string();
         assert_eq!(reprint(&printed), printed, "{name}");
         count += 1;

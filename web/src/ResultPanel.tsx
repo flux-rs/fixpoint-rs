@@ -1,4 +1,5 @@
 import type { Text } from "@codemirror/state";
+import { X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Result } from "./App";
 import type { Failure, Span } from "./verifier";
@@ -7,22 +8,38 @@ interface Props {
   result: Result | null;
   /** Whether the text changed since it was verified. */
   outdated: boolean;
+  /** Whether vim mode is on, where Escape doesn't dismiss the result. */
+  vim: boolean;
   onGoTo: (span: Span) => void;
+  onDismiss: () => void;
 }
 
-/** The details of the last verification. */
-export function ResultPanel({ result, outdated, onGoTo }: Props) {
+/** The details of the last verification, with a button that dismisses them. */
+export function ResultPanel({ result, outdated, vim, onGoTo, onDismiss }: Props) {
   return (
-    <section aria-label="Results" className="h-full overflow-auto bg-surface text-sm">
-      {outdated && <p className="px-4 pt-3 text-muted">The text has changed since this result.</p>}
-      <div className={outdated ? "opacity-60" : undefined}>
-        <Details result={result} outdated={outdated} onGoTo={onGoTo} />
+    <section aria-label="Results" className="relative h-full bg-surface text-sm">
+      <div className="h-full overflow-auto">
+        {outdated && <p className="px-4 pt-3 pr-12 text-muted">The text has changed since this result.</p>}
+        <div className={outdated ? "opacity-60" : undefined}>
+          <Details result={result} outdated={outdated} onGoTo={onGoTo} />
+        </div>
       </div>
+      {result && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss the result"
+          title={vim ? "Dismiss the result" : "Dismiss the result (Esc)"}
+          className="absolute top-2 right-3 flex size-7 cursor-pointer items-center justify-center rounded-md text-muted hover:bg-hover hover:text-text"
+        >
+          <X className="size-4" />
+        </button>
+      )}
     </section>
   );
 }
 
-function Details({ result, outdated, onGoTo }: Props) {
+function Details({ result, outdated, onGoTo }: Pick<Props, "result" | "outdated" | "onGoTo">) {
   if (!result) return <Message>Press Verify to check whether the constraint holds.</Message>;
   const { report, doc } = result;
   switch (report.kind) {
@@ -46,7 +63,8 @@ function Details({ result, outdated, onGoTo }: Props) {
     case "error":
       if (!report.span) return <Message>{report.message}</Message>;
       return (
-        <div className="py-2">
+        // Room on the right for the button that dismisses the result.
+        <div className="py-2 pr-8">
           <Row doc={doc} span={report.span} disabled={outdated} onGoTo={onGoTo}>
             <span className="whitespace-pre-wrap">{report.message}</span>
           </Row>
@@ -115,7 +133,8 @@ function Head({ doc, failure: { span, tag } }: { doc: Text; failure: Failure }) 
 }
 
 function Message({ children }: { children: ReactNode }) {
-  return <div className="max-w-prose px-4 py-3">{children}</div>;
+  // Room on the right for the button that dismisses the result.
+  return <div className="max-w-prose py-3 pr-12 pl-4">{children}</div>;
 }
 
 function Detail({ children }: { children: ReactNode }) {

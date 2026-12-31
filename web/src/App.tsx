@@ -4,7 +4,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { reanalyze, setErrorLens } from "./analysis";
 import { Analyzer } from "./analyzer";
-import { createEditor, goTo, mark, replaceText, setCloseParens, setDark, setVim } from "./editor";
+import { createEditor, goTo, mark, replaceText, setCloseParens, setDark, setVim, unmark } from "./editor";
 import { EXAMPLES } from "./examples";
 import { ResultPanel } from "./ResultPanel";
 import { SettingsMenu } from "./SettingsMenu";
@@ -62,7 +62,16 @@ export function App() {
     if (!running) setResult(null);
   }
 
+  /** Dismisses the result, as if there had been no verification, and returns whether there was one. */
+  function dismiss(): boolean {
+    if (!result) return false;
+    setResult(null);
+    if (editor.current) unmark(editor.current);
+    return true;
+  }
+
   const onVerify = useEffectEvent(verify);
+  const onDismiss = useEffectEvent(dismiss);
   const onAnalyze = useEffectEvent((source: string) => analyzer.analyze({ source, compat }));
   const onLoadText = useEffectEvent(forgetResult);
   const initialOptions = useEffectEvent(() => ({ source: load("source") ?? EXAMPLES[0].source, vim, closeParens, errorLens, dark }));
@@ -75,6 +84,7 @@ export function App() {
       ...initialOptions(),
       parent: parent.current,
       onVerify: () => onVerify(),
+      onDismiss: () => onDismiss(),
       analyze: (source) => onAnalyze(source),
       onChange: () => {
         setChanged(true);
@@ -213,7 +223,9 @@ export function App() {
           <ResultPanel
             result={result}
             outdated={outdated}
+            vim={vim}
             onGoTo={(span) => editor.current && goTo(editor.current, span)}
+            onDismiss={dismiss}
           />
         </Panel>
       </Group>

@@ -20,6 +20,11 @@ export interface EditorOptions {
   onChange: () => void;
   /** Called by Ctrl/Cmd+Enter, and by `:w` in vim mode. */
   onVerify: () => void;
+  /**
+   * Called by Escape, unless something else in the editor takes it or vim mode is on: dismisses the result of the
+   * verification, and returns whether there was one, which Escape then does nothing else for.
+   */
+  onDismiss: () => boolean;
   /** Analyzes the text as it is written. */
   analyze: Analyze;
   /** Whether the errors of the analysis are shown as Error Lens shows them, or only underlined. */
@@ -40,6 +45,16 @@ function runVerifyCommand(view: EditorView): boolean {
 
 Vim.defineEx("write", "w", (cm: { cm6: EditorView }) => runVerifyCommand(cm.cm6));
 
+/** The `onDismiss` of an editor. */
+const dismissCommand = Facet.define<() => boolean>();
+
+function runDismissCommand(view: EditorView): boolean {
+  return view.state.facet(dismissCommand).some((dismiss) => dismiss());
+}
+
+/** Escape dismisses the result, after everything else that takes it, such as the search panel and autocompletion. */
+const dismissKey = Prec.low(keymap.of([{ key: "Escape", run: runDismissCommand }]));
+
 const appearance = EditorView.theme({
   "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--surface)", fontSize: "14px" },
   "&.cm-focused": { outline: "none" },
@@ -57,9 +72,10 @@ const appearance = EditorView.theme({
 
 /** Creates an editor in `parent`. */
 export function createEditor(options: EditorOptions): EditorView {
-  const { parent, source, onChange, onVerify } = options;
+  const { parent, source, onChange, onVerify, onDismiss } = options;
   const extensions = [
     verifyCommand.of(onVerify),
+    dismissCommand.of(onDismiss),
     Prec.highest(keymap.of([{ key: "Mod-Enter", run: runVerifyCommand }])),
     // It must come before the other key bindings.
     vimMode.of(vimExtension(options.vim)),
@@ -92,8 +108,9 @@ export function createEditor(options: EditorOptions): EditorView {
   return new EditorView({ parent, state: EditorState.create({ doc: source, extensions }) });
 }
 
+/** In vim mode, Escape is vim's, and doesn't dismiss the result. */
 function vimExtension(enabled: boolean): Extension {
-  return enabled ? vim({ status: true }) : [];
+  return enabled ? vim({ status: true }) : dismissKey;
 }
 
 export function setVim(view: EditorView, enabled: boolean) {
@@ -130,6 +147,11 @@ export function replaceText(view: EditorView, source: string) {
  */
 export function mark(view: EditorView, report: Report) {
   view.dispatch({ effects: setMarks.of(wrongPieces(view, report)) });
+}
+
+/** Removes the marks of the last verification. */
+export function unmark(view: EditorView) {
+  view.dispatch({ effects: setMarks.of([]) });
 }
 
 function wrongPieces(view: EditorView, report: Report): Mark[] {

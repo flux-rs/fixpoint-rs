@@ -20,5 +20,18 @@ export default defineConfig({
   worker: { format: "es" },
   // The bindings and the examples are outside this directory.
   server: { fs: { allow: [root, target] } },
-  build: { outDir: resolve(target, "web"), emptyOutDir: true },
+  build: {
+    outDir: resolve(target, "web"),
+    emptyOutDir: true,
+    rolldownOptions: {
+      // The bindings can also run in Node, where they import `node:module`. That code never runs in the page, so
+      // Vite's warning that the module is left out of it isn't worth showing.
+      onLog(level, log, handler) {
+        if (log.plugin === "rolldown:vite-resolve" && log.message.includes('Module "node:module" has been externalized')) {
+          return;
+        }
+        handler(level, log);
+      },
+    },
+  },
 });

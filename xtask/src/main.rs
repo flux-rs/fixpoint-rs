@@ -15,7 +15,7 @@
 //! go after `--`.
 //!
 //! `cargo x build-web` does the same, then builds the web page in `web/`, which uses the bindings, into `target/web`. It
-//! needs `npm` on `PATH`.
+//! needs `npm` on `PATH`. `--serve` then serves the page with `python3 -m http.server`, at <http://localhost:8000>.
 //!
 //! `cargo x <build|check|test|clippy> [-- args..]` downloads both libraries, then runs `cargo <command> [args..]` from
 //! the workspace root, with both bindings. `check` and `clippy` also cover this crate. Arguments for cargo go after
@@ -64,7 +64,10 @@ mod flags {
                 repeated args: String
             }
             /// Build the web page, compiling the JavaScript bindings first.
-            cmd build-web {}
+            cmd build-web {
+                /// Serve the page with `python3 -m http.server` once it is built.
+                optional --serve
+            }
             /// Run `cargo build`.
             cmd build {
                 /// Arguments for cargo, after `--`.
@@ -119,7 +122,7 @@ fn main() -> Result<()> {
         }
         flags::XtaskCmd::BuildZ3Wasm(_) => return build_z3_wasm(root),
         flags::XtaskCmd::BuildWasm(c) => return build_wasm(root, c.debug, &c.args),
-        flags::XtaskCmd::BuildWeb(_) => return build_web(root),
+        flags::XtaskCmd::BuildWeb(c) => return build_web(root, c.serve),
         flags::XtaskCmd::Build(c) => ("build", c.args),
         flags::XtaskCmd::Check(c) => ("check", c.args),
         flags::XtaskCmd::Test(c) => ("test", c.args),
@@ -261,13 +264,19 @@ fn build_wasm(root: &Path, debug: bool, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Builds the web page into `target/web`, compiling the bindings first.
-fn build_web(root: &Path) -> Result<()> {
+/// Builds the web page into `target/web`, compiling the bindings first. If `serve` is set, then serves it.
+fn build_web(root: &Path, serve: bool) -> Result<()> {
     build_wasm(root, false, &[])?;
     let web = root.join("web");
     run(&web, Command::new("npm").arg("ci")).context("installing the packages of the web page")?;
     run(&web, Command::new("npm").args(["run", "build"])).context("building the web page")?;
-    println!("The web page is in {}", target_dir().join("web").display());
+    let out = target_dir().join("web");
+    println!("The web page is in {}", out.display());
+    if serve {
+        let mut server = Command::new("python3");
+        server.args(["-m", "http.server", "-d"]).arg(&out);
+        run(root, &mut server).context("serving the web page (is python3 on `PATH`?)")?;
+    }
     Ok(())
 }
 

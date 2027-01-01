@@ -280,3 +280,20 @@ proptest! {
         }
     }
 }
+
+/// A pruned kvar is bot if no head derives it from facts. `k0` has no heads, and `k1` only one that assumes `k0`. `k2` is
+/// only in heads, so it is pruned without being bot. `k3` is live. Nothing is bot without pruning.
+#[test]
+fn bot() {
+    let heads = [
+        (vec![0], Head::KVar(1)),
+        (vec![], Head::KVar(2)),
+        (vec![], Head::KVar(3)),
+        (vec![3], Head::Conc("p")),
+        (vec![1], Head::Conc("q")),
+    ];
+    let (c, _) = constraint(4, &heads);
+    let bot = |dep: &Dep| -> Vec<bool> { c.kvars().map(|k| dep.is_bot_kvar(k)).collect() };
+    assert_eq!(bot(&pruned(&c)), [true, true, false, false]);
+    assert_eq!(bot(&Dep::new(&c)), [false; 4]);
+}

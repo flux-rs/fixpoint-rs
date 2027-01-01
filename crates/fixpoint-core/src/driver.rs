@@ -6,8 +6,8 @@ use fixpoint_smt::Solver;
 
 use crate::encode::Encoder;
 use crate::{
-    Assignment, ChcTree, Constraint, Dep, HeadId, Lang, Padding, Partition, Quals, Scope,
-    WeakenOrder, check, solve,
+    AcyclicSolution, Assignment, Candidate, ChcTree, Constraint, Dep, HeadId, KVarId, Lang,
+    Padding, Partition, Quals, Scope, WeakenOrder, acyclic_solution, check, solve,
 };
 
 /// How to solve a constraint.
@@ -52,12 +52,41 @@ pub struct Outcome<L: Lang> {
     pub assignment: Assignment<L>,
     /// The concrete heads that don't hold, in tree order.
     pub failed: Vec<HeadId>,
+    /// The dependencies of the kvars, pruned if the configuration says so.
+    pub dep: Dep,
+    /// Which kvars were cut, and which eliminated.
+    pub partition: Partition,
+    /// The scopes of the kvars.
+    pub scope: Scope,
+}
+
+/// The solution of a kvar, by how it was solved.
+#[derive(Debug)]
+pub enum Solution<'a, L: Lang> {
+    /// Of a cut kvar: the conjunction of its alive candidates.
+    Cut(Vec<&'a Candidate<L>>),
+    /// Of an eliminated kvar: the disjunction of its cubes.
+    Acyclic(AcyclicSolution<'a, L>),
+    /// Of a pruned kvar: `false` if it is bot, and `true` otherwise. Every pruned head holds then: it assumes a bot
+    /// kvar, or is of a kvar that isn't bot, or is trivially true.
+    Pruned(bool),
 }
 
 impl<L: Lang> Outcome<L> {
     /// Checks whether every concrete head holds.
     pub fn is_safe(&self) -> bool {
         self.failed.is_empty()
+    }
+
+    /// Returns the solution of the kvar `k` of `cstr`, the constraint this is the outcome of.
+    pub fn solution<'a>(&'a self, cstr: &'a Constraint<L>, k: KVarId) -> Solution<'a, L> {
+        if !self.dep.is_live_kvar(k) {
+            Solution::Pruned(!self.dep.is_bot_kvar(k))
+        } else if self.partition.is_cut(k) {
+            Solution::Cut(self.assignment.alive(k).map(|(_, cand)| cand).collect())
+        } else {
+            Solution::Acyclic(acyclic_solution(cstr, &self.dep, &self.scope, k))
+        }
     }
 }
 
@@ -92,5 +121,11 @@ pub fn verify<L: Lang, S: Solver, T: Encoder<L, S::Cx>>(
     let mut quals = Quals::new(quals, encoder, config.keep_insts);
     let assignment = solve(lang, &chcs, config, solver, &mut quals)?;
     let failed = check(&chcs, &assignment, solver, &mut quals)?;
-    Ok(Outcome { assignment, failed })
+    Ok(Outcome {
+        assignment,
+        failed,
+        dep,
+        partition,
+        scope,
+    })
 }

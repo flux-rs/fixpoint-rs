@@ -520,6 +520,7 @@ impl<'a, C: SmtContext> ArenaEncoder<'a, C> {
                     self.apply(f, sort, &args, cx)?
                 }
             }
+            NodeKind::KVar { .. } => unreachable!("only the solution of a kvar applies kvars"),
             NodeKind::Lam(_) => return unsupported("a lambda", span),
             NodeKind::Quant(q, binders) => {
                 let inst = scope.params.clone();
@@ -945,7 +946,7 @@ impl Tarjan<'_> {
 impl Arena {
     /// Splits `e`, a chain of applications `((f x) y)`, into the function it starts with, `f`, and the arguments it
     /// is applied to, `[x, y]`. If `e` isn't an application, returns `e` and no arguments.
-    fn split_apply(&self, e: ExprId) -> (ExprId, Vec<ExprId>) {
+    pub(super) fn split_apply(&self, e: ExprId) -> (ExprId, Vec<ExprId>) {
         let mut head = e;
         let mut args = Vec::new();
         while self.kind(head) == NodeKind::Apply {

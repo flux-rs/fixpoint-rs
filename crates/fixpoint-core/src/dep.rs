@@ -113,6 +113,12 @@ impl Dep {
         self.live.as_ref().is_none_or(|live| live.kvar(k))
     }
 
+    /// Whether [`Dep::prune`] pruned the kvar `k` because it is bot: solved to `false`. The other kvars it prunes are
+    /// solved to `true`.
+    pub fn is_bot_kvar(&self, k: KVarId) -> bool {
+        self.live.as_ref().is_some_and(|live| live.bot(k))
+    }
+
     /// Whether the node `node` is live, with a live head under it: always, unless [`Dep::prune`] pruned it.
     pub fn is_live_node(&self, node: CstrId) -> bool {
         self.live.as_ref().is_none_or(|live| live.node(node))

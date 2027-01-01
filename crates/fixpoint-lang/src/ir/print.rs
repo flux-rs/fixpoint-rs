@@ -1,27 +1,49 @@
-//! A printer of elaborated expressions, for tests and debugging.
+//! A printer of elaborated expressions.
 //!
-//! The syntax is that of the source, with what elaboration resolved: a bound variable is written `^n`, its de
+//! For tests and debugging ([`Arena::display`]), the syntax is that of the source, with what elaboration resolved: a bound variable is written `^n`, its de
 //! Bruijn index; an instance of a polymorphic global or variable `f[sort..]`; and an application of a function-sorted
 //! value `(apply f e)`.
+//!
+//! For people ([`KVarSolution::display`](super::KVarSolution::display)), the syntax is that of the source, except that the
+//! bound variables are numbered from the outermost in: `z0`, `z1`..
 
-use std::fmt;
+use std::{fmt, iter};
 
+use fixpoint_core::Lang as _;
 use fixpoint_data_structures::Slice;
 
-use super::{Arena, Arith, Cmp, ExprId, Lit, LocalVar, NodeKind, Sort};
+use super::{Arena, Arith, Cmp, ExprId, Lit, LocalVar, NodeKind, Sort, SortKind};
+use crate::symbol::Symbol;
 use crate::syntax::lexer::{escape, fmt_bitvec};
 
 impl Arena {
     /// `id` written in the syntax of the source, with what elaboration resolved (see the module docs).
     pub fn display(&self, id: ExprId) -> impl fmt::Display + '_ {
-        Printer { arena: self }.expr(id)
+        let printer = Printer {
+            arena: self,
+            depth: None,
+        };
+        printer.expr(id)
+    }
+
+    /// `id`, which is under `depth` bound variables, written in the syntax of the source, with the bound variables
+    /// numbered.
+    pub(super) fn display_numbered(&self, id: ExprId, depth: usize) -> impl fmt::Display + '_ {
+        let printer = Printer {
+            arena: self,
+            depth: Some(depth),
+        };
+        printer.expr(id)
     }
 }
 
-/// What [`Arena::display`] prints with.
+/// What an expression is printed with.
 #[derive(Clone, Copy)]
 struct Printer<'a> {
     arena: &'a Arena,
+    /// The number of variables bound around the node, to number them. `None` to write their de Bruijn indices, and the rest
+    /// of what elaboration resolved.
+    depth: Option<usize>,
 }
 
 impl<'a> Printer<'a> {
@@ -40,23 +62,45 @@ impl<'a> Printer<'a> {
         self.arena.operands(id).iter().map(move |&op| self.expr(op))
     }
 
-    /// The variable of `b` and its sort, `(x sort)`.
+    /// The printer of what is under `n` more bound variables.
+    fn under(self, n: usize) -> Printer<'a> {
+        Printer {
+            depth: self.depth.map(|depth| depth + n),
+            ..self
+        }
+    }
+
+    /// The name of the next variable bound, whose name in the source is `name`.
+    fn name(self, name: Symbol) -> impl fmt::Display {
+        fmt::from_fn(move |f| match self.depth {
+            Some(depth) => write!(f, "z{depth}"),
+            None => write!(f, "{name}"),
+        })
+    }
+
+    /// The variable of `b`, the next one bound, and its sort, `(x sort)`.
     fn binder(self, b: LocalVar) -> impl fmt::Display + 'a {
         let sort = self.arena.display_sort(b.sort);
-        fmt::from_fn(move |f| write!(f, "({} {sort})", b.name))
+        fmt::from_fn(move |f| write!(f, "({} {sort})", self.name(b.name)))
     }
 
     /// Writes `id`.
     fn fmt_expr(self, f: &mut fmt::Formatter<'_>, id: ExprId) -> fmt::Result {
         let kind = self.arena.kind(id);
+        if self.depth.is_some() && kind == NodeKind::Apply {
+            return self.fmt_apply(f, id);
+        }
         if let Some(head) = head(kind) {
             return list(f, head, self.operands(id));
         }
         match kind {
-            NodeKind::Bound(n) => write!(f, "^{n}"),
-            NodeKind::Var { var, inst } => self.fmt_instance(f, self.arena.var(var).name, inst),
+            NodeKind::Bound(n) => match self.depth {
+                Some(depth) => write!(f, "z{}", depth - 1 - n as usize),
+                None => write!(f, "^{n}"),
+            },
+            NodeKind::Var { var, inst } => self.fmt_instance(f, id, self.arena.var(var).name, inst),
             NodeKind::Global { global, inst } => {
-                self.fmt_instance(f, self.arena.global(global).name, inst)
+                self.fmt_instance(f, id, self.arena.global(global).name, inst)
             }
             NodeKind::Lit(lit) => self.fmt_lit(f, lit),
             NodeKind::Call => list(f, "", self.operands(id)),
@@ -65,34 +109,77 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// Writes `id`, a quantifier, `lam` or `let`.
+    /// Writes `id`, a chain of applications `((f x) y)`, as the source does, `(f x y)`. If `f` is a call, its arguments
+    /// come first.
+    fn fmt_apply(self, f: &mut fmt::Formatter<'_>, id: ExprId) -> fmt::Result {
+        let (head, args) = self.arena.split_apply(id);
+        let mut items = match self.arena.kind(head) {
+            NodeKind::Call => self.arena.operands(head).to_vec(),
+            _ => vec![head],
+        };
+        items.extend(args);
+        list(f, "", items.into_iter().map(|e| self.expr(e)))
+    }
+
+    /// Writes `id`, a quantifier, `lam`, `let` or an application of a kvar.
     fn fmt_binder(self, f: &mut fmt::Formatter<'_>, id: ExprId) -> fmt::Result {
         match self.arena.kind(id) {
             NodeKind::Quant(q, binders) => {
-                let binders = self.arena.binders(binders).iter();
+                let binders = self.arena.binders(binders);
+                let body = self.under(binders.len()).operand(id, 0);
                 write!(f, "({} ", q.as_str())?;
-                list(f, "", binders.map(|&b| self.binder(b)))?;
-                write!(f, " {})", self.operand(id, 0))
+                let binders = binders.iter().enumerate();
+                list(f, "", binders.map(|(i, &b)| self.under(i).binder(b)))?;
+                write!(f, " {body})")
             }
-            NodeKind::Lam(b) => write!(f, "(lam {} {})", self.binder(b), self.operand(id, 0)),
+            NodeKind::Lam(b) => {
+                write!(
+                    f,
+                    "(lam {} {})",
+                    self.binder(b),
+                    self.under(1).operand(id, 0)
+                )
+            }
             NodeKind::Let(x) => {
-                let [value, body] = [0, 1].map(|i| self.operand(id, i));
-                write!(f, "(let (({x} {value})) {body})")
+                let value = self.operand(id, 0);
+                let body = self.under(1).operand(id, 1);
+                write!(f, "(let (({} {value})) {body})", self.name(x))
+            }
+            NodeKind::KVar { kvar, free, .. } => {
+                let ops = self.arena.operands(id);
+                let (args, values) = ops.split_at(ops.len() - free.len());
+                list(f, &format!("${kvar}"), args.iter().map(|&e| self.expr(e)))?;
+                // What isn't renamed stands for itself.
+                let free = iter::zip(self.arena.free(free), values);
+                for (&var, &value) in free.filter(|&(_, &e)| self.arena.as_var(&e).is_none()) {
+                    write!(f, "[{} := {}]", self.arena.var(var).name, self.expr(value))?;
+                }
+                Ok(())
             }
             _ => Ok(()),
         }
     }
 
-    /// Writes `name`, of a global or a variable, with the sorts of its instance `inst` if it has parameters.
+    /// Writes `name`, of the global or variable `id`, with the sorts of its instance `inst` if it has parameters. In the
+    /// syntax of the source, writes instead the sort of a constant, such as `nil`: that of a function shows in its
+    /// arguments.
     fn fmt_instance(
         self,
         f: &mut fmt::Formatter<'_>,
+        id: ExprId,
         name: impl fmt::Display,
         inst: Slice<Sort>,
     ) -> fmt::Result {
         let sorts = self.arena.sorts(inst);
         if sorts.is_empty() {
             return write!(f, "{name}");
+        }
+        if self.depth.is_some() {
+            let sort = self.arena.sort(id);
+            return match self.arena.sort_kind(sort) {
+                SortKind::Func { .. } => write!(f, "{name}"),
+                _ => write!(f, "(as {name} {})", self.arena.display_sort(sort)),
+            };
         }
         write!(f, "{name}[")?;
         for (i, &sort) in sorts.iter().enumerate() {

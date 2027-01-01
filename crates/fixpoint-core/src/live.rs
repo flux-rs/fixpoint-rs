@@ -19,6 +19,8 @@ pub(crate) struct Live {
     heads: BitSet<HeadId>,
     kvars: BitSet<KVarId>,
     nodes: BitSet<CstrId>,
+    /// The bot kvars, none of them live.
+    bot: BitSet<KVarId>,
 }
 
 impl Live {
@@ -38,6 +40,7 @@ impl Live {
                 live.mark_ancestors(cstr, cstr.head(h).node);
             }
         }
+        live.bot = bot;
         live
     }
 
@@ -46,6 +49,7 @@ impl Live {
             heads: BitSet::new_empty(cstr.heads().len()),
             kvars: BitSet::new_empty(cstr.kvars().len()),
             nodes: BitSet::new_empty(cstr.nodes().len()),
+            bot: BitSet::new_empty(cstr.kvars().len()),
         }
     }
 
@@ -84,6 +88,11 @@ impl Live {
     /// Whether the kvar `k` is live.
     pub(crate) fn kvar(&self, k: KVarId) -> bool {
         self.kvars.contains(k)
+    }
+
+    /// Whether the kvar `k` is bot.
+    pub(crate) fn bot(&self, k: KVarId) -> bool {
+        self.bot.contains(k)
     }
 
     /// Whether the node `node` is live: whether a live head is under it.

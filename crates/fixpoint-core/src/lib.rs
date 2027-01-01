@@ -43,7 +43,7 @@ pub use constraint::{
     KVarId, NodeKind, Pred, Printer,
 };
 pub use dep::Dep;
-pub use driver::{Config, Outcome, verify};
+pub use driver::{Config, Outcome, Solution, verify};
 pub use elim::{AcyclicSolution, Cube, acyclic_solution};
 pub use encode::{Encoder, Env};
 pub use fix::{Assignment, CandId, WeakenOrder, solve};

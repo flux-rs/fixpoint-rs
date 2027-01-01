@@ -8,11 +8,11 @@ pub mod syntax;
 
 use std::fmt;
 
-use fixpoint_core::{Config, verify};
+use fixpoint_core::{Config, Outcome, verify};
 use fixpoint_data_structures::Idx;
 use fixpoint_smt::Solver;
 
-use crate::ir::{ArenaEncoder, EncodeError, HeadTag, Task};
+use crate::ir::{Arena, ArenaEncoder, EncodeError, HeadTag, Task};
 
 /// A head that doesn't hold.
 ///
@@ -41,22 +41,37 @@ pub fn verify_task<S: Solver>(
     config: &Config,
     solver: &mut S,
 ) -> Result<Vec<FailedHead>, EncodeError> {
+    Ok(task.failed_heads(&solve_task(task, config, solver)?))
+}
+
+/// Solves `task` as [`verify_task`] does, and returns the outcome. [`Task::failed_heads`] are the heads that don't hold,
+/// and [`Task::solutions`] the solutions of the kvars.
+pub fn solve_task<S: Solver>(
+    task: &Task,
+    config: &Config,
+    solver: &mut S,
+) -> Result<Outcome<Arena>, EncodeError> {
     let (mut encoder, assertions) = ArenaEncoder::new(task, solver.cx())?;
     for a in assertions {
         solver.assert(a)?;
     }
-    let c = &task.constraint;
-    let outcome = verify(
+    verify(
         &task.arena,
-        c,
+        &task.constraint,
         &task.qualifiers,
         config,
         solver,
         &mut encoder,
-    )?;
-    let failed = outcome.failed.iter().map(|&h| FailedHead {
-        index: h.index(),
-        tag: c.head(h).tag.clone(),
-    });
-    Ok(failed.collect())
+    )
+}
+
+impl Task {
+    /// Returns the heads that don't hold in `outcome`, the outcome of this task.
+    pub fn failed_heads(&self, outcome: &Outcome<Arena>) -> Vec<FailedHead> {
+        let failed = outcome.failed.iter().map(|&h| FailedHead {
+            index: h.index(),
+            tag: self.constraint.head(h).tag.clone(),
+        });
+        failed.collect()
+    }
 }

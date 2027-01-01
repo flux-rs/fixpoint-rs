@@ -40,12 +40,14 @@
 mod encode;
 mod env;
 mod print;
+mod solution;
 mod sort;
 mod task;
 mod theory;
 
 pub use encode::{ArenaEncoder, EncodeError};
 pub use env::{DataCtor, Field, Global, GlobalId, GlobalKind};
+pub use solution::KVarSolution;
 pub use sort::{
     Binder, Domain, InferVar, ParamKind, ParamList, Placeholder, Sort, SortCtor, SortCtorDecl,
     SortCtorKind, SortKind, SortList, SortSubst, Substitute, UniverseIndex,
@@ -310,6 +312,20 @@ pub enum NodeKind {
     Lam(LocalVar),
     /// The second operand with the variable named here bound to the first.
     Let(Symbol),
+    /// The kvar `kvar`, at the instance `inst` of its sort parameters, applied to its first operands, one per parameter.
+    /// Only the solutions of kvars have it ([`KVarSolution`]): elaboration never makes one, since in a constraint a kvar
+    /// isn't part of an expression.
+    ///
+    /// It stands for the solution of `kvar` with the parameters replaced by those operands, and its free variables `free`
+    /// ([`Arena::free`]) by the other operands, in order.
+    KVar {
+        /// The kvar.
+        kvar: Symbol,
+        /// The sorts at which its parameters are instantiated.
+        inst: Slice<Sort>,
+        /// The free variables of its solution.
+        free: Slice<VarId>,
+    },
 }
 
 /// A node: what it is, and its operands.
@@ -347,6 +363,8 @@ pub struct Arena {
     binders: Pool<LocalVar>,
     /// The sorts of instances of globals.
     inst_sorts: Pool<Sort>,
+    /// The free variables of the solutions of the kvars applied in solutions.
+    free: Pool<VarId>,
     /// The free variables: the variables of the constraint's `forall`s.
     vars: IndexVec<VarId, FreeVar>,
     /// The signature of each kvar, by name: its sort parameters, bound over the sorts of its parameters.
@@ -375,6 +393,7 @@ impl Arena {
             operands: Pool::new(),
             binders: Pool::new(),
             inst_sorts: Pool::new(),
+            free: Pool::new(),
             vars: IndexVec::new(),
             kvars: FxHashMap::default(),
         };
@@ -428,6 +447,11 @@ impl Arena {
     /// The sorts of an instance of a [`NodeKind::Global`] or [`NodeKind::Var`].
     pub fn sorts(&self, slice: Slice<Sort>) -> &[Sort] {
         &self.inst_sorts[slice]
+    }
+
+    /// The free variables of a [`NodeKind::KVar`].
+    pub fn free(&self, slice: Slice<VarId>) -> &[VarId] {
+        &self.free[slice]
     }
 
     /// The free variable `var`: its name and sort.
@@ -490,5 +514,10 @@ impl Arena {
     /// Adds `sorts` to the table of sorts of instances.
     pub(crate) fn push_sorts(&mut self, sorts: &[Sort]) -> Slice<Sort> {
         self.inst_sorts.push_slice(sorts)
+    }
+
+    /// Adds `vars` to the table of free variables of solutions.
+    pub(crate) fn push_free(&mut self, vars: &[VarId]) -> Slice<VarId> {
+        self.free.push_slice(vars)
     }
 }
